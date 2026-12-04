@@ -1,0 +1,14 @@
+/bin/
+/dist/
+/data/
+/tokens/
+/config.json
+*.db
+*.db-*
+*.session
+*.session.*
+*.token
+.env
+.env.*
+.envrc
+.DS_Store
