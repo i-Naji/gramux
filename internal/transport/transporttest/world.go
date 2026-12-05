@@ -1,0 +1,108 @@
+// Package transporttest builds a fixture-backed service behind the real
+// HTTP handler, for the tests of both entry points.
+package transporttest
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/i-Naji/gramux/internal/app"
+	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/engine/fake"
+	"github.com/i-Naji/gramux/internal/fixture"
+	httpapi "github.com/i-Naji/gramux/internal/transport/admin"
+	mcpapi "github.com/i-Naji/gramux/internal/transport/mcp"
+)
+
+// Tokens of the three callers every test world has.
+const (
+	OwnerToken = "owner-token" // tenant T1, account U1, every scope
+	AgentToken = "agent-token" // tenant T1, account U1, no scopes
+	OtherToken = "other-token" // tenant T2, account U2, every scope
+	// ChatsToken may list and find chats on T1/U1, and nothing else.
+	ChatsToken = "chats-token"
+)
+
+var all = []string{app.ScopeChats, app.ScopeRead}
+
+// World is one running instance.
+type World struct {
+	T       testing.TB
+	Fixture *fixture.Fixture
+	Engine  *fake.Engine
+	Service *app.Service
+	Server  *httptest.Server
+	// Grants may be added to before a token is used.
+	Grants Grants
+	now    time.Time
+}
+
+// Grants maps each test token to its grant.
+type Grants map[string]app.Grant
+
+// Grant implements httpapi.Auth.
+func (g Grants) Grant(token string) (app.Grant, bool) {
+	grant, ok := g[token]
+	return grant, ok
+}
+
+// New starts an instance on the pinned fixture.
+func New(t testing.TB) *World { return NewTimed(t, 0) }
+
+// NewTimed starts an instance whose server gives up writing an answer after
+// writeTimeout, as the real one does; 0 never does.
+func NewTimed(t testing.TB, writeTimeout time.Duration) *World {
+	t.Helper()
+	f, err := fixture.Load(filepath.Join(root(t), "testdata", "fixture.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &World{T: t, Fixture: f, Engine: fake.New(f), now: f.Now}
+	w.Service = &app.Service{
+		Chats:    w.Engine,
+		Accounts: map[engine.Account]bool{{Tenant: "T1", User: "U1"}: true, {Tenant: "T2", User: "U2"}: true},
+	}
+	grants := Grants{
+		OwnerToken: {Name: "owner", Tenant: "T1", Accounts: []string{"U1"}, Scopes: all, ReadChats: []string{"user:501"}},
+		AgentToken: {Name: "agent", Tenant: "T1", Accounts: []string{"U1"}, Scopes: nil},
+		OtherToken: {Name: "other", Tenant: "T2", Accounts: []string{"U2"}, Scopes: all},
+		ChatsToken: {Name: "chats", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats}},
+	}
+	w.Grants = grants
+	w.Server = httptest.NewUnstartedServer(httpapi.New(grants, mcpapi.New(w.Service)))
+	w.Server.Config.WriteTimeout = writeTimeout
+	w.Server.Start()
+	t.Cleanup(func() {
+		w.Server.Close()
+	})
+	return w
+}
+
+// Request is the fixture's question as a caller would post it.
+func (w *World) Request() map[string]any {
+	return map[string]any{
+		"account": "U1", "question": w.Fixture.Question,
+		"sources": []string{"@a_channel", "https://t.me/+invB", "+invC"},
+		"terms":   w.Fixture.QueryTerms,
+		"start":   w.Fixture.Start.Format(time.RFC3339), "end": w.Fixture.EndExclusive.Format(time.RFC3339),
+		"join": true, "deliver_to": app.SavedMessages,
+	}
+}
+
+// Client returns an HTTP client that presents the token.
+func Client(token string) *http.Client {
+	return &http.Client{Transport: bearer{token}}
+}
+
+type bearer struct{ token string }
+
+func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	if b.token != "" {
+		r.Header.Set("Authorization", "Bearer "+b.token)
+	}
+	return http.DefaultTransport.RoundTrip(r)
+}

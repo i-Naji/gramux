@@ -1,0 +1,23 @@
+{
+  "listen": "127.0.0.1:8787",
+  "accounts": [
+    {"tenant": "T1", "id": "U1"}
+  ],
+  "tokens": [
+    {
+      "name": "owner",
+      "sha256": "REPLACE-WITH-THE-sha256-LINE-OF: gramux token",
+      "tenant": "T1",
+      "accounts": ["U1"],
+      "scopes": ["chats"]
+    },
+    {
+      "name": "agent",
+      "sha256": "REPLACE-WITH-A-SECOND-HASH",
+      "tenant": "T1",
+      "accounts": ["U1"],
+      "scopes": ["chats", "read"],
+      "read_chats": ["user:501"]
+    }
+  ]
+}

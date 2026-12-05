@@ -1,46 +1,92 @@
 package mcpapi_test
 
 import (
-	"net/http/httptest"
+	"context"
+	"encoding/json"
+	"sort"
 	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/i-Naji/gramux"
-	"github.com/i-Naji/gramux/internal/engine"
-	"github.com/i-Naji/gramux/internal/engine/fake"
-	"github.com/i-Naji/gramux/internal/fixture"
-	mcpapi "github.com/i-Naji/gramux/internal/transport/mcp"
+	. "github.com/i-Naji/gramux/internal/transport/transporttest"
 )
 
-func TestAnAgentListsAndReadsChats(t *testing.T) {
-	f, err := fixture.Parse(gramux.Fixture)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewServer(mcpapi.New(fake.New(f), engine.Account{Tenant: "T1", User: "U1"}))
-	defer srv.Close()
+var ctx = context.Background()
+
+func connect(t testing.TB, w *World, token string) *mcp.ClientSession {
+	t.Helper()
+	return connectQuery(t, w, token, "?tools=all")
+}
+func connectQuery(t testing.TB, w *World, token, query string) *mcp.ClientSession {
+	t.Helper()
 	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
-	s, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: srv.URL, DisableStandaloneSSE: true}, nil)
+	s, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint: w.Server.URL + "/mcp" + query, HTTPClient: Client(token), DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func call(t testing.TB, s *mcp.ClientSession, name string, args any) (map[string]any, *mcp.CallToolResult) {
+	t.Helper()
+	res, err := s.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	var out map[string]any
+	if raw, err := json.Marshal(res.StructuredContent); err == nil {
+		_ = json.Unmarshal(raw, &out)
+	}
+	return out, res
+}
+
+func text(res *mcp.CallToolResult) string {
+	var b strings.Builder
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok {
+			b.WriteString(tc.Text)
+		}
+	}
+	return b.String()
+}
+
+func TestTheToolListFollowsTheCallersScopes(t *testing.T) {
+	w := New(t)
+	list, err := connect(t, w, OwnerToken).ListTools(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
-	call := func(name string, args map[string]any) (string, bool) {
-		res, err := s.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args})
-		if err != nil {
-			t.Fatal(err)
+	var names []string
+	for _, tool := range list.Tools {
+		names = append(names, tool.Name)
+		if tool.Description == "" {
+			t.Errorf("%s has no description", tool.Name)
 		}
-		return res.Content[0].(*mcp.TextContent).Text, res.IsError
 	}
-	if text, failed := call("chats", map[string]any{"unread": true}); failed || !strings.Contains(text, "user:501") {
-		t.Errorf("chats: %s", text)
+	sort.Strings(names)
+	// The owner's token has every scope but interact.
+	if want := "access chats read"; strings.Join(names, " ") != want {
+		t.Errorf("tools = %v, want %s", names, want)
 	}
-	if text, failed := call("read", map[string]any{"chat": "user:501", "limit": 2}); failed || !strings.Contains(text, "message 4") {
-		t.Errorf("read: %s", text)
+	if got := strings.Join(toolNames(t, w, AgentToken), " "); got != "access" {
+		t.Errorf("tools of a caller without the scope: %s", got)
 	}
-	if text, failed := call("read", map[string]any{"chat": "user:1"}); !failed {
-		t.Errorf("a chat that is not there: %s", text)
+}
+
+func toolNames(t testing.TB, w *World, token string) []string {
+	t.Helper()
+	list, err := connect(t, w, token).ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
+	var names []string
+	for _, tool := range list.Tools {
+		names = append(names, tool.Name)
+	}
+	sort.Strings(names)
+	return names
 }

@@ -1,0 +1,94 @@
+package httpapi_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+
+	. "github.com/i-Naji/gramux/internal/transport/transporttest"
+)
+
+type reply struct {
+	status int
+	body   map[string]any
+	raw    string
+}
+
+func do(t *testing.T, w *World, token, method, path string, body any) reply {
+	t.Helper()
+	var rd io.Reader
+	if body != nil {
+		switch b := body.(type) {
+		case string:
+			rd = strings.NewReader(b)
+		default:
+			raw, err := json.Marshal(b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rd = bytes.NewReader(raw)
+		}
+	}
+	req, err := http.NewRequest(method, w.Server.URL+path, rd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Client(token).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	raw, _ := io.ReadAll(res.Body)
+	out := reply{status: res.StatusCode, raw: string(raw)}
+	_ = json.Unmarshal(raw, &out.body)
+	return out
+}
+
+func (r reply) code() string {
+	e, _ := r.body["error"].(map[string]any)
+	c, _ := e["code"].(string)
+	return c
+}
+
+func TestACallerWithoutAValidTokenGetsNothing(t *testing.T) {
+	w := New(t)
+	for _, token := range []string{"", "wrong"} {
+		if r := do(t, w, token, "POST", "/mcp", w.Request()); r.status != http.StatusUnauthorized {
+			t.Errorf("token %q POST /mcp = %d, want 401", token, r.status)
+		}
+	}
+}
+
+func TestTheMCPEndpointAnswersBehindAProxyAndCapsItsBody(t *testing.T) {
+	w := New(t)
+	post := func(host, body string) *http.Response {
+		req, err := http.NewRequest("POST", w.Server.URL+"/mcp", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = host
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		res, err := Client(OwnerToken).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	res := post("research.example.com", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	raw, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || !strings.Contains(string(raw), "read") {
+		t.Errorf("tools/list under a proxy's host name: %d %s", res.StatusCode, raw)
+	}
+	// The cap holds a file of 5 MB as base64, and no more.
+	big := post("", `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"pad":"`+strings.Repeat("x", 8<<20)+`"}}`)
+	raw, _ = io.ReadAll(big.Body)
+	big.Body.Close()
+	if big.StatusCode == http.StatusOK {
+		t.Errorf("an 8 MB MCP request was accepted: %s", raw[:min(len(raw), 200)])
+	}
+}
