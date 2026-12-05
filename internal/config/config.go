@@ -1,0 +1,200 @@
+// Package config loads the instance configuration. The file names accounts
+// and callers; it holds no secret. Telegram's API credentials come from the
+// environment, and a caller's token is stored only as its SHA-256.
+package config
+
+import (
+	"bytes"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"regexp"
+	"slices"
+	"time"
+
+	"github.com/i-Naji/gramux/internal/app"
+	"github.com/i-Naji/gramux/internal/engine"
+)
+
+// Account is one Telegram account the instance serves.
+type Account struct {
+	Tenant string `json:"tenant"`
+	ID     string `json:"id"`
+}
+
+// Token is one caller.
+type Token struct {
+	// ExpiresAt, when set, is when the access stops working (RFC 3339).
+	ExpiresAt string   `json:"expires_at,omitempty"`
+	Name      string   `json:"name"`
+	SHA256    string   `json:"sha256"`
+	Tenant    string   `json:"tenant"`
+	Accounts  []string `json:"accounts"`
+	Scopes    []string `json:"scopes"`
+	// ReadChats lists the chats a caller with the read scope may read, by
+	// their id in the chat list, such as "user:123"; "*" allows any chat.
+	ReadChats []string `json:"read_chats,omitempty"`
+}
+
+// Config is the content of the file.
+type Config struct {
+	Listen string `json:"listen"`
+	// AllowRemote permits a listen address that is not loopback. The
+	// service has no TLS of its own: put it behind something that does.
+	AllowRemote bool      `json:"allow_remote,omitempty"`
+	AccountList []Account `json:"accounts"`
+	Tokens      []Token   `json:"tokens"`
+
+	grants map[string]app.Grant // by token hash
+}
+
+var name = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+var botName = regexp.MustCompile(`^@[a-z0-9_]{3,32}$`)
+
+var chatID = regexp.MustCompile(`^(user|chat|channel):[1-9][0-9]{0,18}$`)
+
+// Hash is the form in which a token is stored.
+func Hash(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+// NewToken makes a caller token and the hash to put in the file.
+func NewToken() (token, hash string, err error) {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", "", err
+	}
+	token = "gmx_" + base64.RawURLEncoding.EncodeToString(raw)
+	return token, Hash(token), nil
+}
+
+// Load reads and checks the file.
+func Load(path string) (*Config, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return Parse(raw, path)
+}
+
+// Parse checks the content of a file that is, or will be, at path. Nothing is read from disk.
+func Parse(raw []byte, path string) (*Config, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var c Config
+	if err := dec.Decode(&c); err != nil {
+		return nil, fmt.Errorf("config %s: %w", path, err)
+	}
+	if err := c.check(); err != nil {
+		return nil, fmt.Errorf("config %s: %w", path, err)
+	}
+	return &c, nil
+}
+
+func (c *Config) check() error {
+	host, _, err := net.SplitHostPort(c.Listen)
+	if err != nil {
+		return fmt.Errorf("listen: %w", err)
+	}
+	if ip := net.ParseIP(host); !c.AllowRemote && host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		return fmt.Errorf("listen %s is not a loopback address; set allow_remote to serve other hosts", c.Listen)
+	}
+	if len(c.AccountList) == 0 {
+		return fmt.Errorf("accounts: at least one is required")
+	}
+	accounts := map[engine.Account]bool{}
+	for _, a := range c.AccountList {
+		if !name.MatchString(a.Tenant) || !name.MatchString(a.ID) {
+			return fmt.Errorf("account %q/%q: tenant and id are 1 to 64 letters, digits, _ or -", a.Tenant, a.ID)
+		}
+		key := engine.Account{Tenant: a.Tenant, User: a.ID}
+		if accounts[key] {
+			return fmt.Errorf("account %s is listed twice", key)
+		}
+		accounts[key] = true
+	}
+	c.grants = map[string]app.Grant{}
+	for _, t := range c.Tokens {
+		g := app.Grant{Name: t.Name, Tenant: t.Tenant, Accounts: t.Accounts, Scopes: t.Scopes}
+		if t.Name == "" {
+			return fmt.Errorf("a token has no name")
+		}
+		if raw, err := hex.DecodeString(t.SHA256); err != nil || len(raw) != sha256.Size {
+			return fmt.Errorf("token %s: sha256 must be the 64 hex digits the token command prints", t.Name)
+		}
+		if _, dup := c.grants[t.SHA256]; dup {
+			return fmt.Errorf("token %s: another token has the same hash", t.Name)
+		}
+		if len(t.Accounts) == 0 {
+			return fmt.Errorf("token %s: list the accounts it may use", t.Name)
+		}
+		for _, id := range t.Accounts {
+			if !accounts[engine.Account{Tenant: t.Tenant, User: id}] {
+				return fmt.Errorf("token %s: %s/%s is not an account of this instance", t.Name, t.Tenant, id)
+			}
+		}
+		if len(t.Scopes) == 0 {
+			return fmt.Errorf("token %s: list its scopes", t.Name)
+		}
+		for _, s := range t.Scopes {
+			if !slices.Contains(app.Scopes, s) {
+				return fmt.Errorf("token %s: unknown scope %q", t.Name, s)
+			}
+		}
+		if g.Can(app.ScopeRead) != (len(t.ReadChats) > 0) {
+			return fmt.Errorf("token %s: the %s scope and a read_chats list go together", t.Name, app.ScopeRead)
+		}
+		for _, c := range t.ReadChats {
+			if c != "*" && !chatID.MatchString(c) {
+				return fmt.Errorf("token %s: read_chats %q is not a chat id such as user:123, or *", t.Name, c)
+			}
+		}
+		g.ReadChats = t.ReadChats
+		if t.ExpiresAt != "" {
+			at, err := time.Parse(time.RFC3339, t.ExpiresAt)
+			if err != nil {
+				return fmt.Errorf("token %s: expires_at %q is not an RFC 3339 time", t.Name, t.ExpiresAt)
+			}
+			g.Expires = at
+		}
+		c.grants[t.SHA256] = g
+	}
+	return nil
+}
+
+// Grant implements the transport's Auth: it looks the token up by its hash.
+func (c *Config) Grant(token string) (app.Grant, bool) {
+	if token == "" {
+		return app.Grant{}, false
+	}
+	g, ok := c.grants[Hash(token)]
+	if ok && !g.Expires.IsZero() && !time.Now().Before(g.Expires) {
+		return app.Grant{}, false
+	}
+	return g, ok
+}
+
+// Expired says when a token's access expired, if it did.
+func (c *Config) Expired(token string) (time.Time, bool) {
+	g, ok := c.grants[Hash(token)]
+	if !ok || g.Expires.IsZero() || time.Now().Before(g.Expires) {
+		return time.Time{}, false
+	}
+	return g.Expires, true
+}
+
+// Accounts returns the accounts the instance serves.
+func (c *Config) Accounts() map[engine.Account]bool {
+	out := map[engine.Account]bool{}
+	for _, a := range c.AccountList {
+		out[engine.Account{Tenant: a.Tenant, User: a.ID}] = true
+	}
+	return out
+}
