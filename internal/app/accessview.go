@@ -1,0 +1,62 @@
+package app
+
+import (
+	"slices"
+	"time"
+)
+
+// AccessView is what a caller may do, as its own token says: for an agent
+// to read instead of finding out from refusals. It holds no secret and asks
+// Telegram nothing.
+type AccessView struct {
+	Token    string        `json:"token"`
+	Accounts []AccountView `json:"accounts"`
+	Scopes   []string      `json:"scopes"`
+	// ReadChats lists the chats as configured; aliases ("me",
+	// "@username") carry the chat they resolved to on each account, once
+	// used.
+	ReadChats []ChatRef `json:"read_chats,omitempty"`
+	// Account says how to name the account in calls.
+	Account string `json:"account"`
+	// Expires, when set, is when this token stops working.
+	Expires string `json:"expires,omitempty"`
+}
+
+// AccountView is one account of the caller.
+type AccountView struct {
+	ID string `json:"id"`
+}
+
+// ChatRef is a chat on a list.
+type ChatRef struct {
+	Chat string `json:"chat"`
+	// Resolved maps each account to the chat an alias stands for there.
+	Resolved map[string]string `json:"resolved,omitempty"`
+}
+
+// Access describes the grant.
+func (s *Service) Access(g Grant) AccessView {
+	v := AccessView{Token: g.Name, Scopes: slices.Clone(g.Scopes)}
+	for _, id := range g.Accounts {
+		view := AccountView{ID: id}
+		v.Accounts = append(v.Accounts, view)
+	}
+	if len(g.Accounts) == 1 {
+		v.Account = "every call uses " + g.Accounts[0] + ""
+	} else {
+		v.Account = "name the account in every call that takes one"
+	}
+	refs := func(list []string) []ChatRef {
+		var out []ChatRef
+		for _, c := range list {
+			r := ChatRef{Chat: c}
+			out = append(out, r)
+		}
+		return out
+	}
+	v.ReadChats = refs(g.ReadChats)
+	if !g.Expires.IsZero() {
+		v.Expires = g.Expires.UTC().Format(time.RFC3339)
+	}
+	return v
+}

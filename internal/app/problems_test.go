@@ -1,0 +1,52 @@
+package app_test
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/i-Naji/gramux/internal/app"
+	"github.com/i-Naji/gramux/internal/engine"
+)
+
+// A failure tells the caller what happened in a stable word, Telegram's
+// own reason when it has one, how long to wait and what to do next. A
+// model retries a vague error blindly.
+func TestAProblemSaysWhatToDoNext(t *testing.T) {
+	for _, c := range []struct {
+		err                    error
+		code, telegram, action string
+		retry                  int
+		field                  string
+	}{
+		{engine.FloodWait{Wait: 42 * time.Second, Reason: "FLOOD_WAIT"}, "flood_wait", "FLOOD_WAIT", "wait 42 s", 42, ""},
+		{fmt.Errorf("x: %w", engine.FloodWait{Wait: 1500 * time.Millisecond, Reason: "SLOWMODE_WAIT"}), "flood_wait", "SLOWMODE_WAIT", "wait 2 s", 2, ""},
+		{fmt.Errorf("x: %w", &engine.Refusal{Kind: engine.ErrDenied, Reason: "CHAT_WRITE_FORBIDDEN"}), "denied", "CHAT_WRITE_FORBIDDEN", "do not retry", 0, ""},
+		{&engine.Refusal{Kind: engine.ErrLimited, Reason: "PEER_FLOOD"}, "limited", "PEER_FLOOD", "do not retry", 0, ""},
+		{&engine.Refusal{Kind: engine.ErrUnavailable, Reason: "INTERNAL"}, "unavailable", "INTERNAL", "try again", 0, ""},
+		{&engine.Refusal{Kind: engine.ErrRejected, Reason: "MESSAGE_AUTHOR_REQUIRED"}, "rejected", "MESSAGE_AUTHOR_REQUIRED", "do not repeat", 0, ""},
+		{&app.InputError{Field: "q", Problem: "is required"}, "invalid_request", "", "correct", 0, "q"},
+		{fmt.Errorf("x: %w", engine.ErrUnknownCursor), "invalid_request", "", "correct", 0, "cursor"},
+		{engine.ErrDuplicateSend, "rejected", "", "", 0, ""},
+		{app.ErrForbidden, "forbidden", "", "do not retry", 0, ""},
+	} {
+		p := app.Explain(c.err)
+		if p.Code != c.code || p.Telegram != c.telegram || p.RetryAfter != c.retry || p.Field != c.field || !strings.Contains(p.Action, c.action) {
+			t.Errorf("%v: %+v", c.err, p)
+		}
+		if p.Message == "" {
+			t.Errorf("%v: no message", c.err)
+		}
+	}
+	// Internals are not shown.
+	p := app.Explain(errors.New("dial tcp 10.0.0.7:443: connection refused"))
+	if p.Code != "internal" || strings.Contains(p.Text(), "10.0.0.7") {
+		t.Errorf("an internal failure: %+v", p)
+	}
+	text := app.Explain(engine.FloodWait{Wait: 42 * time.Second, Reason: "FLOOD_WAIT"}).Text()
+	if !strings.HasPrefix(text, "flood_wait: ") || !strings.Contains(text, "FLOOD_WAIT") || !strings.Contains(text, "42 s") {
+		t.Errorf("the line for a tool result: %q", text)
+	}
+}
