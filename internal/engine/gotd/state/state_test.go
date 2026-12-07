@@ -1,0 +1,134 @@
+package state
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+
+	"github.com/gotd/td/telegram/updates"
+
+	"github.com/i-Naji/gramux/internal/store/sqlite"
+)
+
+var ctx = context.Background()
+
+func open(t *testing.T, path string) *Store {
+	t.Helper()
+	db, err := sqlite.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return New(db)
+}
+
+func TestSettersFailBeforeTheAccountStateExists(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "s.db"))
+	// gotd requires this: it tells "no state yet" apart from a stored zero.
+	if err := s.SetPts(ctx, 1, 5); err == nil {
+		t.Fatal("SetPts succeeded without a state row")
+	}
+}
+
+func TestStateAndChannelCheckpointsSurviveReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.db")
+	s := open(t, path)
+	if err := s.SetState(ctx, 1, updates.State{Pts: 10, Qts: 2, Date: 3, Seq: 4}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetPts(ctx, 1, 11); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetChannelPts(ctx, 1, 42, 7); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetChannelAccessHash(ctx, 1, 42, 999); err != nil {
+		t.Fatal(err)
+	}
+
+	r := open(t, path)
+	st, found, err := r.GetState(ctx, 1)
+	if err != nil || !found || st != (updates.State{Pts: 11, Qts: 2, Date: 3, Seq: 4}) {
+		t.Fatalf("state = %+v found=%v err=%v", st, found, err)
+	}
+	if pts, found, _ := r.GetChannelPts(ctx, 1, 42); !found || pts != 7 {
+		t.Fatalf("channel pts = %d found=%v", pts, found)
+	}
+	if h, found, _ := r.GetChannelAccessHash(ctx, 1, 42); !found || h != 999 {
+		t.Fatalf("hash = %d found=%v", h, found)
+	}
+}
+
+func TestCheckpointsAndHashesAreScopedToTheAuthorizedUser(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "s.db"))
+	_ = s.SetState(ctx, 1, updates.State{Pts: 1})
+	_ = s.SetChannelPts(ctx, 1, 42, 7)
+	_ = s.SetChannelAccessHash(ctx, 1, 42, 999)
+	_ = s.SetUserAccessHash(ctx, 1, 77, 555)
+
+	if _, found, _ := s.GetState(ctx, 2); found {
+		t.Fatal("user 2 sees user 1 state")
+	}
+	if _, found, _ := s.GetChannelPts(ctx, 2, 42); found {
+		t.Fatal("user 2 sees user 1 channel pts")
+	}
+	// An access hash is only valid for the account that received it.
+	if _, found, _ := s.GetChannelAccessHash(ctx, 2, 42); found {
+		t.Fatal("user 2 sees user 1 channel hash")
+	}
+	if _, found, _ := s.GetUserAccessHash(ctx, 2, 77); found {
+		t.Fatal("user 2 sees user 1 user hash")
+	}
+	var seen []int64
+	_ = s.ForEachChannels(ctx, 2, func(_ context.Context, id int64, _ int) error { seen = append(seen, id); return nil })
+	if len(seen) != 0 {
+		t.Fatalf("user 2 iterates %v", seen)
+	}
+	_ = s.ForEachChannels(ctx, 1, func(_ context.Context, id int64, _ int) error { seen = append(seen, id); return nil })
+	if len(seen) != 1 || seen[0] != 42 {
+		t.Fatalf("user 1 iterates %v", seen)
+	}
+}
+
+func TestARunThatDidNotEndCleanlyIsReportedOnTheNextStart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.db")
+	s := open(t, path)
+	if unclean, err := s.BeginRun(ctx, 1); err != nil || unclean {
+		t.Fatalf("first start: unclean=%v err=%v", unclean, err)
+	}
+	// No EndRun: the process died.
+	if unclean, _ := open(t, path).BeginRun(ctx, 1); !unclean {
+		t.Fatal("a crashed run was not reported")
+	}
+	_ = s.EndRun(ctx, 1)
+	if unclean, _ := s.BeginRun(ctx, 1); unclean {
+		t.Fatal("a clean stop was reported as a crash")
+	}
+	if unclean, _ := s.BeginRun(ctx, 2); unclean {
+		t.Fatal("user 2 inherited user 1's run state")
+	}
+}
+
+func TestHashPage(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "page.db"))
+	page := []PeerHash{{"user", 10, 11}, {"channel", 10, 12}}
+	if err := s.SaveHashes(ctx, 3, page); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `CREATE TRIGGER reject_page BEFORE INSERT ON access_hash WHEN NEW.hash=99 BEGIN SELECT RAISE(ABORT,'fail page'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveHashes(ctx, 3, []PeerHash{{"user", 10, 15}, {"channel", 10, 99}}); err == nil {
+		t.Fatal("accepted rejected page")
+	}
+	if h, ok, err := s.GetUserAccessHash(ctx, 3, 10); err != nil || !ok || h != 11 {
+		t.Fatal("partial write", h, ok, err)
+	}
+	page[1].Hash = 18
+	if err := s.SaveHashes(ctx, 3, page); err != nil {
+		t.Fatal(err)
+	}
+	if h, ok, err := s.GetChannelAccessHash(ctx, 3, 10); err != nil || !ok || h != 18 {
+		t.Fatal(h, ok, err)
+	}
+}

@@ -3,9 +3,12 @@
 package testkit
 
 import (
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/i-Naji/gramux/internal/store/sqlite"
 )
 
 // Start is when every test clock starts.
@@ -32,6 +35,25 @@ func (c *Clock) Add(d time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.t = c.t.Add(d)
+}
+
+// DB opens a new service database in the test's folder and closes it at
+// the end of the test.
+func DB(t testing.TB) *sqlite.DB {
+	t.Helper()
+	return DBAt(t, filepath.Join(t.TempDir(), "service.db"))
+}
+
+// DBAt opens the service database at path and closes it at the end of the
+// test.
+func DBAt(t testing.TB, path string) *sqlite.DB {
+	t.Helper()
+	db, err := sqlite.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
 }
 
 // Eventually waits up to five seconds for ok, and fails the test if it
