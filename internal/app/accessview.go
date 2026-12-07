@@ -45,7 +45,7 @@ func (s *Service) Access(g Grant) AccessView {
 		v.Accounts = append(v.Accounts, view)
 	}
 	if len(g.Accounts) == 1 {
-		v.Account = "every call uses " + g.Accounts[0] + ""
+		v.Account = "every call uses " + g.Accounts[0] + "; account may be left out"
 	} else {
 		v.Account = "name the account in every call that takes one"
 	}
