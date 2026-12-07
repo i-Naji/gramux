@@ -3,24 +3,122 @@
 package fake
 
 import (
+	"context"
+	"fmt"
 	"sync"
+	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/fixture"
 )
 
-// Engine serves the fixture. Calls counts every operation.
+// Engine serves the fixture. Calls counts every operation by "op:peer".
 type Engine struct {
-	mu      sync.Mutex
-	f       *fixture.Fixture
-	Calls   map[string]int
+	mu    sync.Mutex
+	f     *fixture.Fixture
+	Calls map[string]int
+	// ChatMessages holds the messages of chats other than Alice's, oldest first.
+	ChatMessages map[string][]engine.ChatMessage
+	// LastChatQuery is the last query of the chat list.
+	LastChatQuery engine.ChatQuery
+	// LastHistory is the last query of a chat's messages.
+	LastHistory engine.HistoryQuery
+	long        []engine.ChatMessage
+	failRead    error
+	readsLeft   int
+	// ExtraChats are added to the chat list. SlowHistory makes each read of
+	// a chat take this long, and MaxReads is the most at once.
+	ExtraChats        []engine.Chat
+	SlowHistory       time.Duration
+	MaxReads, reading int
+
+	fail map[string]error
+
 	offline map[engine.Account]bool
+	flood   map[string]time.Duration
+	login   map[engine.Account]engine.LoginState
+	codes   int
+	// Passwords gives an account two-step verification.
+	Passwords map[engine.Account]string
 }
 
-// gate refuses a call of a disconnected account.
-func (e *Engine) gate(a engine.Account) error {
+var _ engine.Login = (*Engine)(nil)
+
+// StartLogin offers a code to an account that is not connected.
+func (e *Engine) StartLogin(_ context.Context, a engine.Account) (engine.LoginState, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.offline[a] {
+		return engine.LoginState{State: engine.LoginDone}, nil
+	}
+	if e.login[a].State != engine.LoginPassword {
+		e.codes++
+		e.login[a] = engine.LoginState{
+			State: engine.LoginScan, URL: fmt.Sprintf("tg://login?token=fixture-%d", e.codes),
+			Expires: e.f.Now.Add(30 * time.Second),
+		}
+	}
+	return e.login[a], nil
+}
+
+// LoginStatus reports where the account's login stands.
+func (e *Engine) LoginStatus(_ context.Context, a engine.Account) (engine.LoginState, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.offline[a] {
+		return engine.LoginState{State: engine.LoginDone}, nil
+	}
+	if st, ok := e.login[a]; ok {
+		return st, nil
+	}
+	return engine.LoginState{State: engine.LoginNone}, nil
+}
+
+// SubmitPassword answers two-step verification.
+func (e *Engine) SubmitPassword(_ context.Context, a engine.Account, password string) (engine.LoginState, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.login[a].State != engine.LoginPassword {
+		return e.login[a], fmt.Errorf("%w: no password is expected for %s", engine.ErrRejected, a)
+	}
+	if password != e.Passwords[a] {
+		st := engine.LoginState{State: engine.LoginPassword, Reason: "password_invalid"}
+		e.login[a] = st
+		return st, nil
+	}
+	delete(e.login, a)
+	delete(e.offline, a)
+	return engine.LoginState{State: engine.LoginDone}, nil
+}
+
+// Scan is the owner scanning the code with their Telegram app.
+func (e *Engine) Scan(a engine.Account) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.login[a].State != engine.LoginScan {
+		return
+	}
+	if e.Passwords[a] != "" {
+		e.login[a] = engine.LoginState{State: engine.LoginPassword}
+		return
+	}
+	delete(e.login, a)
+	delete(e.offline, a)
+}
+
+// gate refuses a call of a disconnected account and applies an armed flood
+// wait.
+func (e *Engine) gate(a engine.Account, op string) error {
 	if e.offline[a] {
 		return engine.ErrNotAuthorized
+	}
+	if err, ok := e.fail[op]; ok {
+		delete(e.fail, op)
+		return err
+	}
+	if wait, ok := e.flood[op]; ok {
+		delete(e.flood, op)
+		return engine.FloodWait{Wait: wait}
 	}
 	return nil
 }
@@ -39,9 +137,24 @@ func (e *Engine) Connect(a engine.Account) {
 	delete(e.offline, a)
 }
 
-// New builds the adapter on a fixture.
+// Authorized reports whether the account is connected.
+func (e *Engine) Authorized(a engine.Account) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return !e.offline[a]
+}
+
+// New builds the adapter in the fixture's initial membership state.
 func New(f *fixture.Fixture) *Engine {
-	return &Engine{f: f, Calls: map[string]int{}, offline: map[engine.Account]bool{}}
+	e := &Engine{
+		f:     f,
+		Calls: map[string]int{},
+
+		offline: map[engine.Account]bool{},
+		flood:   map[string]time.Duration{},
+		login:   map[engine.Account]engine.LoginState{},
+	}
+	return e
 }
 
 var (

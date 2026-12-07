@@ -13,10 +13,12 @@ import (
 
 const valid = `{
   "listen": "127.0.0.1:8787",
+  "sessions": "data/sessions",
+  "engine": "gotd",
   "accounts": [{"tenant": "home", "id": "main"}],
   "tokens": [
     {"name": "owner", "sha256": "OWNER", "tenant": "home", "accounts": ["main"],
-     "scopes": ["chats", "read"], "read_chats": ["*"]},
+     "scopes": ["accounts"]},
     {"name": "agent", "sha256": "AGENT", "tenant": "home", "accounts": ["main"],
      "scopes": ["chats"]}
   ]
@@ -39,11 +41,11 @@ func TestATokenIsKnownOnlyByItsHash(t *testing.T) {
 		t.Fatal(err)
 	}
 	g, ok := c.Grant("owner-secret")
-	if !ok || g.Name != "owner" || g.Tenant != "home" || !g.Can(app.ScopeRead) {
+	if !ok || g.Name != "owner" || g.Tenant != "home" || !g.Can(app.ScopeAccounts) {
 		t.Fatalf("owner grant: %+v %v", g, ok)
 	}
 	agent, ok := c.Grant("agent-secret")
-	if !ok || agent.Can(app.ScopeRead) {
+	if !ok || agent.Can(app.ScopeAccounts) {
 		t.Fatalf("agent grant: %+v %v", agent, ok)
 	}
 	for _, wrong := range []string{"", "owner", config.Hash("owner-secret"), "owner-secret "} {
@@ -67,6 +69,7 @@ func TestAConfigThatWouldMisleadIsRefused(t *testing.T) {
      "scopes": ["chats"]`, `"accounts": [], "scopes": ["chats"]`},
 		"an account name with a path": {`"id": "main"`, `"id": "../main"`},
 		"listening beyond this host":  {`127.0.0.1:8787`, `0.0.0.0:8787`},
+		"an unknown engine":           {`"engine": "gotd"`, `"engine": "telethon"`},
 		"two tokens with one hash":    {`"sha256": "AGENT"`, `"sha256": "OWNER"`},
 		"no accounts":                 {`[{"tenant": "home", "id": "main"}]`, `[]`},
 	}

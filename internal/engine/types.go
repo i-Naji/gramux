@@ -9,6 +9,27 @@ type Account struct{ Tenant, User string }
 
 func (a Account) String() string { return a.Tenant + "/" + a.User }
 
+// Login states.
+const (
+	LoginNone     = "none"            // no authorization and no login in progress
+	LoginScan     = "waiting_scan"    // show URL as a QR code to the owner's Telegram app
+	LoginPassword = "password_needed" // the account has two-step verification
+	LoginDone     = "authorized"
+	LoginFailed   = "failed"
+)
+
+// LoginState is where an account stands in connecting to Telegram.
+type LoginState struct {
+	State string `json:"state"`
+	// URL is the login link to show as a QR code. It is a credential until
+	// it expires: it goes to the owner's own screen and nowhere else.
+	URL string `json:"url,omitempty"`
+	// Expires is when the login link stops working. It is set only while
+	// there is one.
+	Expires time.Time `json:"expires,omitzero"`
+	Reason  string    `json:"reason,omitempty"`
+}
+
 // Button kinds. Only a callback button can be pressed through the engine;
 // the others are reported so a caller can see them.
 const (

@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"errors"
+
+	"github.com/i-Naji/gramux/internal/engine"
 )
 
 // ErrUnsupported means this instance cannot do what was asked.
@@ -19,4 +21,46 @@ func WithGrant(ctx context.Context, g Grant) context.Context {
 func GrantFrom(ctx context.Context) (Grant, bool) {
 	g, ok := ctx.Value(grantKey{}).(Grant)
 	return g, ok
+}
+
+// loginAccount checks that the caller may connect the account.
+func (s *Service) loginAccount(g Grant, account string) (engine.Account, error) {
+	a := engine.Account{Tenant: g.Tenant, User: account}
+	switch {
+	case !g.Can(ScopeAccounts) || !g.account(account):
+		return a, ErrForbidden
+	case !s.Accounts[a]:
+		return a, ErrNotFound
+	case s.Login == nil:
+		return a, ErrUnsupported
+	}
+	return a, nil
+}
+
+// LoginStart begins connecting an account to Telegram and returns the link
+// to show as a QR code.
+func (s *Service) LoginStart(ctx context.Context, g Grant, account string) (engine.LoginState, error) {
+	a, err := s.loginAccount(g, account)
+	if err != nil {
+		return engine.LoginState{}, err
+	}
+	return s.Login.StartLogin(ctx, a)
+}
+
+// LoginStatus reports where an account's login stands.
+func (s *Service) LoginStatus(ctx context.Context, g Grant, account string) (engine.LoginState, error) {
+	a, err := s.loginAccount(g, account)
+	if err != nil {
+		return engine.LoginState{}, err
+	}
+	return s.Login.LoginStatus(ctx, a)
+}
+
+// LoginPassword answers two-step verification.
+func (s *Service) LoginPassword(ctx context.Context, g Grant, account, password string) (engine.LoginState, error) {
+	a, err := s.loginAccount(g, account)
+	if err != nil {
+		return engine.LoginState{}, err
+	}
+	return s.Login.SubmitPassword(ctx, a, password)
 }

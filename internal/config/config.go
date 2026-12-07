@@ -13,12 +13,19 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"time"
 
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/engine"
+)
+
+// Engines the command can run.
+const (
+	EngineGotd    = "gotd"    // live Telegram accounts
+	EngineFixture = "fixture" // the pinned fixture; no network
 )
 
 // Account is one Telegram account the instance serves.
@@ -47,6 +54,8 @@ type Config struct {
 	// AllowRemote permits a listen address that is not loopback. The
 	// service has no TLS of its own: put it behind something that does.
 	AllowRemote bool      `json:"allow_remote,omitempty"`
+	Sessions    string    `json:"sessions,omitempty"`
+	Engine      string    `json:"engine"`
 	AccountList []Account `json:"accounts"`
 	Tokens      []Token   `json:"tokens"`
 
@@ -75,7 +84,8 @@ func NewToken() (token, hash string, err error) {
 	return token, Hash(token), nil
 }
 
-// Load reads and checks the file.
+// Load reads and checks the file. Relative paths in it are taken from the
+// file's directory.
 func Load(path string) (*Config, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -84,7 +94,8 @@ func Load(path string) (*Config, error) {
 	return Parse(raw, path)
 }
 
-// Parse checks the content of a file that is, or will be, at path. Nothing is read from disk.
+// Parse checks the content of a file that is, or will be, at path. Relative
+// paths in it are taken from path's directory. Nothing is read from disk.
 func Parse(raw []byte, path string) (*Config, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -94,6 +105,13 @@ func Parse(raw []byte, path string) (*Config, error) {
 	}
 	if err := c.check(); err != nil {
 		return nil, fmt.Errorf("config %s: %w", path, err)
+	}
+	dir := filepath.Dir(path)
+	paths := []*string{&c.Sessions}
+	for _, p := range paths {
+		if *p != "" && !filepath.IsAbs(*p) {
+			*p = filepath.Join(dir, *p)
+		}
 	}
 	return &c, nil
 }
@@ -105,6 +123,15 @@ func (c *Config) check() error {
 	}
 	if ip := net.ParseIP(host); !c.AllowRemote && host != "localhost" && (ip == nil || !ip.IsLoopback()) {
 		return fmt.Errorf("listen %s is not a loopback address; set allow_remote to serve other hosts", c.Listen)
+	}
+	switch c.Engine {
+	case EngineFixture:
+	case EngineGotd:
+		if c.Sessions == "" {
+			return fmt.Errorf("sessions: a directory is required for the gotd engine")
+		}
+	default:
+		return fmt.Errorf("engine %q: want %s or %s", c.Engine, EngineGotd, EngineFixture)
 	}
 	if len(c.AccountList) == 0 {
 		return fmt.Errorf("accounts: at least one is required")

@@ -10,6 +10,9 @@ import (
 type Service struct {
 	// Accounts are the Telegram accounts this instance serves.
 	Accounts map[engine.Account]bool
+	// Login connects accounts to Telegram. It is nil when the engine has
+	// no login of its own.
+	Login engine.Login
 	// Chats is everything done in the accounts' own chats. It is nil when
 	// the engine has no such surface.
 	Chats engine.Chats

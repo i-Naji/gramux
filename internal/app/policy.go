@@ -5,6 +5,12 @@ import (
 	"time"
 )
 
+// Scopes a grant can carry.
+const (
+	// ScopeAccounts allows connecting an account to Telegram.
+	ScopeAccounts = "accounts"
+)
+
 var (
 	// ErrForbidden means the grant does not allow the request.
 	ErrForbidden = errors.New("app: not allowed by this grant")
@@ -47,4 +53,4 @@ func (g Grant) account(id string) bool {
 }
 
 // Scopes are all there are.
-var Scopes = []string{ScopeChats, ScopeRead}
+var Scopes = []string{ScopeAccounts, ScopeChats, ScopeRead}

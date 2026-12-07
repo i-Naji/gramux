@@ -7,6 +7,19 @@ import (
 	"context"
 )
 
+// Login connects an account to Telegram by QR code. The owner scans the
+// code with a Telegram app that is already signed in; no phone number or
+// login code passes through the service.
+type Login interface {
+	// StartLogin begins a login, or returns the one in progress with a
+	// fresh code if the last one expired.
+	StartLogin(ctx context.Context, a Account) (LoginState, error)
+	LoginStatus(ctx context.Context, a Account) (LoginState, error)
+	// SubmitPassword answers LoginPassword. The password is used for the
+	// one check and not kept.
+	SubmitPassword(ctx context.Context, a Account, password string) (LoginState, error)
+}
+
 // ChatList is the account's list of chats, kept locally as TDLib keeps it.
 type ChatList interface {
 	Chats(ctx context.Context, a Account, q ChatQuery) (ChatPage, error)

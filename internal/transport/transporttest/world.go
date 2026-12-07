@@ -26,7 +26,7 @@ const (
 	ChatsToken = "chats-token"
 )
 
-var all = []string{app.ScopeChats, app.ScopeRead}
+var all = []string{app.ScopeAccounts, app.ScopeChats, app.ScopeRead}
 
 // World is one running instance.
 type World struct {
@@ -62,7 +62,7 @@ func NewTimed(t testing.TB, writeTimeout time.Duration) *World {
 	}
 	w := &World{T: t, Fixture: f, Engine: fake.New(f), now: f.Now}
 	w.Service = &app.Service{
-		Chats:    w.Engine,
+		Login: w.Engine, Chats: w.Engine,
 		Accounts: map[engine.Account]bool{{Tenant: "T1", User: "U1"}: true, {Tenant: "T2", User: "U2"}: true},
 	}
 	grants := Grants{
@@ -72,7 +72,7 @@ func NewTimed(t testing.TB, writeTimeout time.Duration) *World {
 		ChatsToken: {Name: "chats", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats}},
 	}
 	w.Grants = grants
-	w.Server = httptest.NewUnstartedServer(httpapi.New(grants, mcpapi.New(w.Service)))
+	w.Server = httptest.NewUnstartedServer(httpapi.New(w.Service, grants, mcpapi.New(w.Service)))
 	w.Server.Config.WriteTimeout = writeTimeout
 	w.Server.Start()
 	t.Cleanup(func() {

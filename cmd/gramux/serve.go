@@ -6,28 +6,100 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"sort"
+	"strconv"
+	"sync"
 	"time"
 
 	"github.com/i-Naji/gramux"
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/config"
+	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/fake"
+	"github.com/i-Naji/gramux/internal/engine/gotd"
 	"github.com/i-Naji/gramux/internal/fixture"
 	httpapi "github.com/i-Naji/gramux/internal/transport/admin"
 	mcpapi "github.com/i-Naji/gramux/internal/transport/mcp"
 )
 
-func build(cfg *config.Config, log *slog.Logger) (http.Handler, error) {
-	f, err := fixture.Parse(gramux.Fixture)
-	if err != nil {
-		return nil, err
-	}
-	svc := &app.Service{Accounts: cfg.Accounts(), Chats: fake.New(f), Log: log}
-	return httpapi.New(cfg, mcpapi.New(svc)), nil
+// instance is one composed service: the entry points, the worker and, for
+// the live engine, the account connections.
+type instance struct {
+	handler  http.Handler
+	live     *gotd.Live
+	fixture  *fake.Engine // set for the fixture engine
+	accounts []engine.Account
+	log      *slog.Logger
 }
 
-func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
-	handler, err := build(cfg, log)
+func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*instance, error) {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	inst := &instance{log: log}
+	for a := range cfg.Accounts() {
+		inst.accounts = append(inst.accounts, a)
+	}
+	sort.Slice(inst.accounts, func(i, j int) bool { return inst.accounts[i].String() < inst.accounts[j].String() })
+
+	var apiID int
+	var apiHash string
+	if cfg.Engine == config.EngineGotd {
+		id, err := strconv.Atoi(getenv("TELEGRAM_API_ID"))
+		apiHash = getenv("TELEGRAM_API_HASH")
+		if err != nil || id <= 0 || apiHash == "" {
+			return nil, errors.New("the gotd engine needs TELEGRAM_API_ID (a number) and TELEGRAM_API_HASH in the environment; get them at my.telegram.org")
+		}
+		apiID = id
+		if err := os.MkdirAll(cfg.Sessions, 0o700); err != nil {
+			return nil, err
+		}
+	}
+
+	var login engine.Login
+	var chat engine.Chats
+	switch cfg.Engine {
+	case config.EngineFixture:
+		f, err := fixture.Parse(gramux.Fixture)
+		if err != nil {
+			return nil, err
+		}
+		inst.fixture = fake.New(f)
+		login, chat = inst.fixture, inst.fixture
+	case config.EngineGotd:
+		inst.live = &gotd.Live{AppID: apiID, AppHash: apiHash, Dir: cfg.Sessions, Now: time.Now, Log: log}
+		login = inst.live
+	}
+
+	svc := &app.Service{
+		Accounts: cfg.Accounts(),
+		Login:    login, Chats: chat,
+
+		Log: log,
+	}
+	var auth httpapi.Auth = cfg
+	inst.handler = httpapi.New(svc, auth, mcpapi.New(svc))
+	return inst, nil
+}
+
+// work runs the account connections until ctx ends.
+func (i *instance) work(ctx context.Context) {
+	var wg sync.WaitGroup
+	if i.live != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := i.live.Run(ctx, i.accounts); err != nil && ctx.Err() == nil {
+				i.log.Error("account connections stopped", "err", err)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func serve(ctx context.Context, cfg *config.Config, getenv func(string) string, log *slog.Logger, afterListen func(context.Context, string) error) error {
+	inst, err := build(cfg, getenv, log)
 	if err != nil {
 		return err
 	}
@@ -36,13 +108,24 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 		return err
 	}
 	srv := &http.Server{
-		Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
+		Handler: inst.handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
 		WriteTimeout: time.Minute, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 16 << 10,
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	worked := make(chan struct{})
+	go func() { defer close(worked); inst.work(ctx) }()
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
-	log.Info("serving", "address", ln.Addr().String(), "accounts", len(cfg.AccountList))
+	log.Info("serving", "address", ln.Addr().String(), "engine", cfg.Engine, "accounts", len(inst.accounts))
 
+	var startupErr error
+	if afterListen != nil {
+		startupErr = afterListen(ctx, "http://"+ln.Addr().String())
+		if startupErr != nil {
+			cancel()
+		}
+	}
 	select {
 	case err = <-served:
 	case <-ctx.Done():
@@ -50,8 +133,10 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 		err = srv.Shutdown(stop)
 		done()
 	}
+	cancel()
+	<-worked
 	if errors.Is(err, http.ErrServerClosed) {
 		err = nil
 	}
-	return err
+	return errors.Join(startupErr, err)
 }

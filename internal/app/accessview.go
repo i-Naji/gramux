@@ -18,6 +18,8 @@ type AccessView struct {
 	ReadChats []ChatRef `json:"read_chats,omitempty"`
 	// Account says how to name the account in calls.
 	Account string `json:"account"`
+	// Login says who connects accounts.
+	Login string `json:"login"`
 	// Expires, when set, is when this token stops working.
 	Expires string `json:"expires,omitempty"`
 }
@@ -36,7 +38,8 @@ type ChatRef struct {
 
 // Access describes the grant.
 func (s *Service) Access(g Grant) AccessView {
-	v := AccessView{Token: g.Name, Scopes: slices.Clone(g.Scopes)}
+	v := AccessView{Token: g.Name, Scopes: slices.Clone(g.Scopes),
+		Login: "Only the owner connects accounts, on the service host: gramux login --account ID. An agent cannot log in or add accounts."}
 	for _, id := range g.Accounts {
 		view := AccountView{ID: id}
 		v.Accounts = append(v.Accounts, view)

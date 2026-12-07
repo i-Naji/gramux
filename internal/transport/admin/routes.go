@@ -1,6 +1,9 @@
 package httpapi
 
 import (
+	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 
 	"strings"
@@ -41,9 +44,91 @@ func (rt *router) with(h func(w http.ResponseWriter, r *http.Request, g app.Gran
 	}
 }
 
+// answer writes what run returns, or its problem.
+func answer(w http.ResponseWriter, run func() (any, error)) {
+	v, err := run()
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	write(w, http.StatusOK, v)
+}
+
+// Login status accepts no query parameters.
+func get[Q any](rt *router, pattern string, call func(r *http.Request, g app.Grant, q Q) (any, error)) {
+	rt.mux.HandleFunc("GET "+pattern, rt.with(func(w http.ResponseWriter, r *http.Request, g app.Grant) {
+		var q Q
+		if r.URL.RawQuery != "" {
+			err := &app.InputError{Field: "query", Problem: "unexpected query parameters"}
+			fail(w, err)
+			return
+		}
+		answer(w, func() (any, error) { return call(r, g, q) })
+	}))
+}
+
+// post registers a route whose JSON body, at most maxBody, fills B.
+func post[B any](rt *router, pattern string, call func(r *http.Request, g app.Grant, b B) (any, error)) {
+	rt.mux.HandleFunc("POST "+pattern, rt.with(func(w http.ResponseWriter, r *http.Request, g app.Grant) {
+		var b B
+		if err := decode(w, r, maxBody, &b); err != nil {
+			fail(w, err)
+			return
+		}
+		answer(w, func() (any, error) { return call(r, g, b) })
+	}))
+}
+
+// none is the body of a route that takes none.
+type none struct{}
+
+// decode reads one JSON object of at most limit bytes into v. The
+// decoder's own words name Go types; they are said plainly instead.
+func decode(w http.ResponseWriter, r *http.Request, limit int64, v any) error {
+	if _, empty := v.(*none); empty {
+		return nil
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		var tooBig *http.MaxBytesError
+		var wrongType *json.UnmarshalTypeError
+		var noTime *time.ParseError
+		unknown, isUnknown := strings.CutPrefix(err.Error(), "json: unknown field ")
+		switch {
+		case errors.As(err, &tooBig):
+			return err
+		case errors.As(err, &wrongType) && wrongType.Field != "":
+			return &app.InputError{Field: wrongType.Field, Problem: "has the wrong type of value"}
+		case errors.As(err, &noTime):
+			return &app.InputError{Field: "body", Problem: "has a time that is not RFC 3339, such as 2026-12-13T08:00:00+03:30"}
+		case isUnknown:
+			return &app.InputError{Field: "body", Problem: "has a field this request does not take: " + unknown}
+		}
+		return &app.InputError{Field: "body", Problem: "is not valid JSON"}
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return &app.InputError{Field: "body", Problem: "must be one JSON object and nothing after it"}
+	}
+	return nil
+}
+
 // New builds the handler. mcp is served at /mcp for authenticated callers.
-func New(auth Auth, mcp http.Handler) http.Handler {
+func New(svc *app.Service, auth Auth, mcp http.Handler) http.Handler {
 	rt := &router{mux: http.NewServeMux(), auth: auth}
+	// Connecting an account.
+	const account = "/admin/accounts/{account}"
+	post(rt, account+"/login", func(r *http.Request, g app.Grant, _ none) (any, error) {
+		return svc.LoginStart(r.Context(), g, r.PathValue("account"))
+	})
+	get(rt, account+"/login", func(r *http.Request, g app.Grant, _ none) (any, error) {
+		return svc.LoginStatus(r.Context(), g, r.PathValue("account"))
+	})
+	post(rt, account+"/login/password", func(r *http.Request, g app.Grant, b struct {
+		Password string `json:"password"`
+	}) (any, error) {
+		return svc.LoginPassword(r.Context(), g, r.PathValue("account"), b.Password)
+	})
 	if mcp != nil {
 		serve := rt.with(func(w http.ResponseWriter, r *http.Request, g app.Grant) {
 			long(w)

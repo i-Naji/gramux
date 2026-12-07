@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/i-Naji/gramux/internal/engine"
 	. "github.com/i-Naji/gramux/internal/transport/transporttest"
 )
 
@@ -56,9 +57,33 @@ func (r reply) code() string {
 func TestACallerWithoutAValidTokenGetsNothing(t *testing.T) {
 	w := New(t)
 	for _, token := range []string{"", "wrong"} {
-		if r := do(t, w, token, "POST", "/mcp", w.Request()); r.status != http.StatusUnauthorized {
-			t.Errorf("token %q POST /mcp = %d, want 401", token, r.status)
+		if r := do(t, w, token, "POST", "/admin/accounts/U1/login", w.Request()); r.status != http.StatusUnauthorized {
+			t.Errorf("token %q POST /admin/accounts/U1/login = %d, want 401", token, r.status)
 		}
+	}
+}
+
+func TestAnAccountIsConnectedOverHTTP(t *testing.T) {
+	w := New(t)
+	u1 := engine.Account{Tenant: "T1", User: "U1"}
+	w.Engine.Disconnect(u1)
+	if r := do(t, w, AgentToken, "POST", "/admin/accounts/U1/login", nil); r.status != http.StatusForbidden {
+		t.Errorf("login without the accounts scope: %d %s", r.status, r.raw)
+	}
+	if r := do(t, w, OtherToken, "POST", "/admin/accounts/U1/login", nil); r.status != http.StatusForbidden {
+		t.Errorf("T2 started a login for T1's account: %d %s", r.status, r.raw)
+	}
+	r := do(t, w, OwnerToken, "POST", "/admin/accounts/U1/login", nil)
+	url, _ := r.body["url"].(string)
+	if r.status != http.StatusOK || r.body["state"] != engine.LoginScan || !strings.HasPrefix(url, "tg://login?token=") {
+		t.Fatalf("start login: %d %s", r.status, r.raw)
+	}
+	w.Engine.Scan(u1)
+	if r := do(t, w, OwnerToken, "GET", "/admin/accounts/U1/login", nil); r.body["state"] != engine.LoginDone {
+		t.Errorf("after the scan: %s", r.raw)
+	}
+	if r := do(t, w, OwnerToken, "POST", "/admin/accounts/U1/login/password", map[string]string{"password": "x"}); r.status != http.StatusConflict {
+		t.Errorf("a password nobody asked for: %d %s", r.status, r.raw)
 	}
 }
 

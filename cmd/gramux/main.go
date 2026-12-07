@@ -12,16 +12,21 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/configfile"
+	"github.com/i-Naji/gramux/internal/diag"
 	"github.com/i-Naji/gramux/internal/version"
 )
 
 const usage = `Connect your agent to Telegram.
 
 Get started
-  gramux serve                       run the service (MCP at /mcp)
+  gramux serve                       run the service (MCP at /mcp and administration)
+
+Accounts and access
+  gramux login --account ID          connect a managed account: scan a QR code with your phone
 
 More
   gramux demo                        the chats of a scripted account; no network
@@ -31,14 +36,22 @@ More
 
 Every command that reads the configuration takes --config FILE. The default is
 $GRAMUX_CONFIG, else $XDG_CONFIG_HOME/gramux/config.json, else ~/.config/gramux/config.json.
+The live engine reads TELEGRAM_API_ID and TELEGRAM_API_HASH from serve's environment.
 `
 
 // help is the detail of each command, shown by "help CMD" and "CMD --help"
 // before the command's flags.
 var help = map[string]string{
-	"serve":   "gramux serve [--config FILE]\n\nRuns the service in the foreground until interrupted.\nConfiguration changes take effect when serve restarts.",
+	"serve": "gramux serve [--config FILE]\n\nRuns the service in the foreground until interrupted.\nConfiguration changes take effect when serve restarts.",
+	"login": `gramux login --account ID [--config FILE] [--url URL] [--token-file FILE]
+
+Connects a managed account through the running service: shows a QR code to scan
+in Telegram (Settings, Devices, Link Desktop Device) and asks for the two-step
+password if the account has one. The owner token comes from --token-file,
+GRAMUX_TOKEN, TELEGRAM_SERVICE_TOKEN, or the owner token file next to the
+configuration, in that order.`,
 	"demo":    "gramux demo\n\nLists the chats of a scripted account with their newest messages. No network is needed.",
-	"token":   "gramux token\n\nPrints a new caller token and the hash to put in a configuration by hand.",
+	"token":   "gramux token\n\nPrints a new caller token and the hash to put in a configuration by hand.\nsetup and access add do this for you.",
 	"version": "gramux version",
 }
 
@@ -99,6 +112,8 @@ func (c *cli) dispatch(ctx context.Context, args []string) error {
 		return nil
 	case "serve":
 		return c.serveCmd(ctx, args[0], args[1:])
+	case "login":
+		return c.loginCmd(ctx, args[1:])
 	case "demo":
 		if err := noArgs(c, "demo", args[1:]); err != nil {
 			return err
@@ -167,6 +182,14 @@ func (c *cli) configPath(flag string) (string, error) {
 	return configfile.Resolve(flag, c.getenv)
 }
 
+// configArg is " --config PATH" unless path is the default.
+func (c *cli) configArg(path string) string {
+	if def, err := configfile.DefaultPath(c.getenv); err == nil && def == path {
+		return ""
+	}
+	return " --config " + configfile.Quote(path)
+}
+
 // loadConfig loads the configuration, explaining a missing one.
 func (c *cli) loadConfig(flag string) (*config.Config, string, error) {
 	path, err := c.configPath(flag)
@@ -180,6 +203,26 @@ func (c *cli) loadConfig(flag string) (*config.Config, string, error) {
 	return cfg, path, err
 }
 
+// tokenFrom returns the token of --token-file, else GRAMUX_TOKEN, else
+// TELEGRAM_SERVICE_TOKEN.
+func (c *cli) tokenFrom(file string) (string, error) {
+	if file != "" {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			return "", err
+		}
+		t := strings.TrimSpace(string(raw))
+		if t == "" {
+			return "", fmt.Errorf("%s is empty", file)
+		}
+		return t, nil
+	}
+	if t := strings.TrimSpace(c.getenv("GRAMUX_TOKEN")); t != "" {
+		return t, nil
+	}
+	return strings.TrimSpace(c.getenv("TELEGRAM_SERVICE_TOKEN")), nil
+}
+
 func (c *cli) serveCmd(ctx context.Context, name string, args []string) error {
 	fs := c.flags(name, c.out)
 	path := fs.String("config", "", "configuration file")
@@ -191,5 +234,48 @@ func (c *cli) serveCmd(ctx context.Context, name string, args []string) error {
 		return err
 	}
 	log := slog.New(slog.NewTextHandler(c.errOut, nil))
-	return serve(ctx, cfg, log)
+	return serve(ctx, cfg, c.getenv, log, nil)
+}
+
+func (c *cli) loginCmd(ctx context.Context, args []string) error {
+	fs := c.flags("login", c.out)
+	path := fs.String("config", "", "configuration file; supplies the address and the owner token file")
+	url := fs.String("url", "", "address of the running service (default from the configuration, else http://127.0.0.1:8787)")
+	account := fs.String("account", "", "account id, as in the configuration")
+	tokenFile := fs.String("token-file", "", "file holding a token with the accounts scope")
+	if done, err := parse(fs, args); done {
+		return err
+	}
+	if *account == "" {
+		return errors.New("login needs --account ID")
+	}
+	token, err := c.tokenFrom(*tokenFile)
+	if err != nil {
+		return err
+	}
+	base := *url
+	// The configuration supplies what was not given.
+	if file, err := c.configPath(*path); err == nil {
+		if cfg, err := config.Load(file); err == nil {
+			if base == "" {
+				base = diag.BaseURL(cfg.Listen)
+			}
+			if token == "" {
+				token = ownerToken(file, cfg, *account)
+			}
+		} else if *path != "" {
+			return err
+		}
+	}
+	if base == "" {
+		base = "http://127.0.0.1:8787"
+	}
+	if token == "" {
+		return errors.New("login needs an owner token: --token-file FILE, GRAMUX_TOKEN")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	return login(ctx, loginOptions{
+		URL: base, Account: *account, Token: token, Poll: 2 * time.Second, Out: c.out, Password: askPassword(c.out),
+	})
 }

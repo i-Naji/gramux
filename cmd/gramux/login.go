@@ -1,0 +1,191 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"golang.org/x/term"
+	"rsc.io/qr"
+
+	"github.com/i-Naji/gramux/internal/engine"
+)
+
+// loginOptions is what the login command needs to reach a running service.
+type loginOptions struct {
+	URL     string // base URL of the service
+	Account string
+	Token   string // a token with the accounts scope
+	Poll    time.Duration
+	Out     io.Writer
+	// Password asks the owner for the two-step verification password.
+	Password func() (string, error)
+}
+
+// drawQR writes text as a QR code in half-height blocks, light on dark with a
+// light border, which is what phone cameras expect on any terminal theme.
+func drawQR(w io.Writer, text string) error {
+	code, err := qr.Encode(text, qr.L)
+	if err != nil {
+		return err
+	}
+	const border = 2
+	dark := func(x, y int) bool {
+		x, y = x-border, y-border
+		return x >= 0 && y >= 0 && x < code.Size && y < code.Size && code.Black(x, y)
+	}
+	var b strings.Builder
+	for y := 0; y < code.Size+2*border; y += 2 {
+		b.WriteString("\x1b[40;97m")
+		for x := 0; x < code.Size+2*border; x++ {
+			switch top, bottom := dark(x, y), dark(x, y+1); {
+			case !top && !bottom:
+				b.WriteString("█")
+			case !top:
+				b.WriteString("▀")
+			case !bottom:
+				b.WriteString("▄")
+			default:
+				b.WriteString(" ")
+			}
+		}
+		b.WriteString("\x1b[0m\n")
+	}
+	_, err = io.WriteString(w, b.String())
+	return err
+}
+
+func (o loginOptions) call(ctx context.Context, method, path string, body any) (engine.LoginState, error) {
+	var rd io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return engine.LoginState{}, err
+		}
+		rd = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(o.URL, "/")+"/admin/accounts/"+o.Account+path, rd)
+	if err != nil {
+		return engine.LoginState{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+o.Token)
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	res, err := client.Do(req)
+	if err != nil {
+		return engine.LoginState{}, err
+	}
+	defer res.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	if err != nil {
+		return engine.LoginState{}, err
+	}
+	if res.StatusCode != http.StatusOK {
+		var failed struct {
+			Error struct{ Code, Message string } `json:"error"`
+		}
+		_ = json.Unmarshal(raw, &failed)
+		return engine.LoginState{}, fmt.Errorf("the service answered %d %s: %s", res.StatusCode, failed.Error.Code, failed.Error.Message)
+	}
+	var st engine.LoginState
+	return st, json.Unmarshal(raw, &st)
+}
+
+// login walks the owner through connecting an account: it shows the code,
+// replaces it when it expires, asks for the two-step password if the account
+// has one, and returns when the account is connected.
+func login(ctx context.Context, o loginOptions) error {
+	p := func(format string, args ...any) { fmt.Fprintf(o.Out, format+"\n", args...) }
+	pause := func() error {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("gave up waiting: %w", ctx.Err())
+		case <-time.After(o.Poll):
+			return nil
+		}
+	}
+	shown, waiting := "", false
+	path := "/login"
+	for {
+		st, err := o.call(ctx, http.MethodPost, path, nil)
+		path = "/login"
+		if err != nil {
+			return err
+		}
+		switch st.State {
+		case engine.LoginDone:
+			p("%s is connected.", o.Account)
+			return nil
+		case engine.LoginPassword:
+			if st.Reason == "password_invalid" {
+				p("That is not the right password.")
+			}
+			p("This account has two-step verification.")
+			password, err := o.Password()
+			if err != nil {
+				return err
+			}
+			st, err = o.call(ctx, http.MethodPost, "/login/password", map[string]string{"password": password})
+			if err != nil {
+				return err
+			}
+			if st.State == engine.LoginPassword {
+				p("That is not the right password.")
+			}
+			continue
+		case engine.LoginScan:
+			if st.URL != shown {
+				shown = st.URL
+				p("")
+				if err := drawQR(o.Out, st.URL); err != nil {
+					return err
+				}
+				p("On your phone: Telegram, Settings, Devices, Link Desktop Device, then scan this code.")
+				p("The code is replaced when it expires.")
+			}
+			// Watch without asking Telegram until the code is used or runs out.
+			for st.State == engine.LoginScan && time.Now().Before(st.Expires) {
+				if err := pause(); err != nil {
+					return err
+				}
+				if st, err = o.call(ctx, http.MethodGet, "/login", nil); err != nil {
+					return err
+				}
+			}
+			if st.State == engine.LoginScan {
+				// Past its time by this clock; let the service decide.
+				if err := pause(); err != nil {
+					return err
+				}
+			}
+		default:
+			if !waiting {
+				waiting = true
+				p("Waiting for the service to reach Telegram (%s)...", strings.ReplaceAll(st.Reason, "_", " "))
+			}
+			if err := pause(); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// askPassword reads a password from the terminal without showing it.
+func askPassword(out io.Writer) func() (string, error) {
+	return func() (string, error) {
+		fd := int(os.Stdin.Fd())
+		if !term.IsTerminal(fd) {
+			return "", errors.New("the two-step password must be typed at a terminal")
+		}
+		fmt.Fprint(out, "Password: ")
+		raw, err := term.ReadPassword(fd)
+		fmt.Fprintln(out)
+		return string(raw), err
+	}
+}

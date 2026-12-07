@@ -11,24 +11,25 @@ import (
 // chatList is every fixture account's chat list.
 func (e *Engine) chatList() []engine.Chat {
 	at := func(min int) time.Time { return e.f.Now.Add(-time.Duration(min) * time.Minute) }
-	return []engine.Chat{
+	return append([]engine.Chat{
 		{ID: "user:501", Kind: "user", Title: "Alice", Username: "alice", Unread: 2, LastMessageID: 12, LastReadID: 10, LastDate: at(5)},
 		{ID: "user:502", Kind: "user", Title: "Bob", LastMessageID: 20, LastReadID: 20, LastDate: at(30)},
 		{ID: "chat:601", Kind: "group", Title: "Family", Unread: 3, LastMessageID: 40, LastReadID: 37, LastDate: at(60), Pinned: true,
 			MutedUntil: e.f.Now.Add(10 * time.Hour)},
 		{ID: "user:7777", Kind: "bot", Title: "Shop", Username: "shop_bot", LastMessageID: 5001, LastDate: at(90)},
 		{ID: "channel:702", Kind: "channel", Title: "Old news", LastMessageID: 80, LastDate: at(120), Archived: true},
-	}
+	}, e.ExtraChats...)
 }
 
 // Chats implements engine.ChatList.
 func (e *Engine) Chats(_ context.Context, a engine.Account, q engine.ChatQuery) (engine.ChatPage, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if err := e.gate(a); err != nil {
+	if err := e.gate(a, "chats"); err != nil {
 		return engine.ChatPage{}, err
 	}
 	e.Calls["chats"]++
+	e.LastChatQuery = q
 	all := e.chatList()
 	page := engine.ChatPage{Counts: map[string]int{}, Updated: e.f.Now, Chats: []engine.Chat{}}
 	for _, c := range all {
