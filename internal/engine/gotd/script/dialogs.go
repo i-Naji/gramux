@@ -225,6 +225,21 @@ func itoa(n int64) string {
 	return string(b)
 }
 
+func (s *Server) post(peerID int64, m *tg.Message) int {
+	key := "user:" + itoa(peerID)
+	d := s.dialogs[key]
+	var from tg.PeerClass = &tg.PeerUser{UserID: 502}
+	if d == nil {
+		d = s.dialogs["chat:"+itoa(peerID)]
+	} else {
+		from = d.peer
+	}
+	s.nextMsg++
+	m.ID, m.PeerID, m.FromID, m.Date = s.nextMsg, d.peer, from, int(s.f.Now.Unix())
+	d.msgs = append(d.msgs, m)
+	return m.ID
+}
+
 func isChat(p tg.PeerClass) bool { _, ok := p.(*tg.PeerChat); return ok }
 
 // dialogChannel returns a supergroup or channel of the list; handled is

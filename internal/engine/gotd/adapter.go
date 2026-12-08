@@ -21,6 +21,12 @@ type Client struct {
 	UserID  int64
 	API     *tg.Client
 	Store   *state.Store
+	// Light makes the account run functions and nothing else: see light.go.
+	Light    bool
+	recentMu sync.RWMutex
+	recent   [2]map[string]chats.Chat
+	glanceMu sync.Mutex
+	glanced  time.Time // the last look for a chat not met before
 	// Chats keeps the account's chat list. Nil leaves the list out.
 	Chats *chats.Store
 	// Sleep waits out a short flood wait. Tests replace it.

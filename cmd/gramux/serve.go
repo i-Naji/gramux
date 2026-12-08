@@ -65,6 +65,7 @@ func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*i
 	if err := os.MkdirAll(filepath.Dir(cfg.Database), 0700); err != nil {
 		return nil, err
 	}
+	light := cfg.Light()
 	db, err := sqlite.Open(cfg.Database)
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", cfg.Database, err)
@@ -88,9 +89,16 @@ func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*i
 			Store: state.New(db), Chats: chats.New(db, time.Now), Engine: gotd.New(), Now: time.Now, Log: log,
 		}
 		inst.live.Idle = cfg.Idle()
-		inst.live.Engine.TrackUsage = func(a engine.Account) bool { return inst.live.Idle > 0 }
-		if inst.live.Idle > 0 {
+		inst.live.Light = light
+		inst.live.Engine.TrackUsage = func(a engine.Account) bool { return inst.live.Idle > 0 || inst.live.Light[a] }
+		if inst.live.Idle > 0 || len(inst.live.Light) > 0 {
 			inst.live.Engine.Demand = inst.live.Demand
+		}
+		inst.live.Sources = map[engine.Account]gotd.AuthSource{}
+		for a, src := range cfg.SessionSources() {
+			inst.live.Sources[a] = gotd.AuthSource{
+				TData: src.TData, TDataAccount: src.TDataAccount, PasscodeFile: src.PasscodeFile, StringFile: src.StringFile,
+			}
 		}
 		login, chat = inst.live, inst.live.Engine
 	}
@@ -100,6 +108,9 @@ func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*i
 		Login:    login, Chats: chat,
 
 		Log: log,
+	}
+	if inst.live != nil {
+		svc.Light = inst.live.Light
 	}
 	var auth httpapi.Auth = cfg
 	inst.handler = httpapi.New(svc, auth, mcpapi.New(svc))

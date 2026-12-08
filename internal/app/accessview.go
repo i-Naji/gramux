@@ -3,6 +3,8 @@ package app
 import (
 	"slices"
 	"time"
+
+	"github.com/i-Naji/gramux/internal/engine"
 )
 
 // AccessView is what a caller may do, as its own token says: for an agent
@@ -27,6 +29,9 @@ type AccessView struct {
 // AccountView is one account of the caller.
 type AccountView struct {
 	ID string `json:"id"`
+	// Mode is normal (follows updates while connected) or light (reads on
+	// demand; the chat list can be partial and wait_all is not offered).
+	Mode string `json:"mode"`
 }
 
 // ChatRef is a chat on a list.
@@ -41,7 +46,11 @@ func (s *Service) Access(g Grant) AccessView {
 	v := AccessView{Token: g.Name, Scopes: slices.Clone(g.Scopes),
 		Login: "Only the owner connects accounts, on the service host: gramux login --account ID. An agent cannot log in or add accounts."}
 	for _, id := range g.Accounts {
-		view := AccountView{ID: id}
+		mode := "normal"
+		if s.Light[engine.Account{Tenant: g.Tenant, User: id}] {
+			mode = "light"
+		}
+		view := AccountView{ID: id, Mode: mode}
 		v.Accounts = append(v.Accounts, view)
 	}
 	if len(g.Accounts) == 1 {

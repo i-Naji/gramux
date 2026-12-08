@@ -32,6 +32,21 @@ const (
 type Account struct {
 	Tenant string `json:"tenant"`
 	ID     string `json:"id"`
+	// Session, when set, is an existing authorization the account uses in
+	// place of a session file of its own.
+	Session *SessionSource `json:"session,omitempty"`
+	// Mode defaults to light for external sessions and normal for managed logins.
+	Mode string `json:"mode,omitempty"`
+}
+
+// SessionSource names an existing authorization: Telegram Desktop's tdata
+// folder, or a file holding a session string of Telethon, Pyrogram, GramJS
+// or gogram. It is read on every connection and never written.
+type SessionSource struct {
+	TData        string `json:"tdata,omitempty"`
+	TDataAccount int    `json:"tdata_account,omitempty"`
+	PasscodeFile string `json:"passcode_file,omitempty"`
+	StringFile   string `json:"string_file,omitempty"`
 }
 
 // Connection says when accounts are connected.
@@ -118,6 +133,11 @@ func Parse(raw []byte, path string) (*Config, error) {
 	}
 	dir := filepath.Dir(path)
 	paths := []*string{&c.Database, &c.Sessions}
+	for _, a := range c.AccountList {
+		if s := a.Session; s != nil {
+			paths = append(paths, &s.TData, &s.PasscodeFile, &s.StringFile)
+		}
+	}
 	for _, p := range paths {
 		if *p != "" && !filepath.IsAbs(*p) {
 			*p = filepath.Join(dir, *p)
@@ -139,6 +159,30 @@ func (c *Config) Idle() time.Duration {
 		return DefaultIdle
 	}
 	return time.Duration(*c.Connection.IdleMinutes) * time.Minute
+}
+
+// SessionSources are the accounts that use an existing authorization in
+// place.
+func (c *Config) SessionSources() map[engine.Account]SessionSource {
+	out := map[engine.Account]SessionSource{}
+	for _, a := range c.AccountList {
+		if a.Session != nil {
+			out[engine.Account{Tenant: a.Tenant, User: a.ID}] = *a.Session
+		}
+	}
+	return out
+}
+
+// Light are the accounts that run functions and nothing else.
+func (c *Config) Light() map[engine.Account]bool {
+	out := map[engine.Account]bool{}
+	for _, a := range c.AccountList {
+		_, imported := os.Stat(filepath.Join(c.Sessions, a.Tenant, a.ID+".session.imported"))
+		if a.Mode == "light" || a.Mode == "" && (a.Session != nil || imported == nil) {
+			out[engine.Account{Tenant: a.Tenant, User: a.ID}] = true
+		}
+	}
+	return out
 }
 
 func (c *Config) check() error {
@@ -176,7 +220,20 @@ func (c *Config) check() error {
 		if accounts[key] {
 			return fmt.Errorf("account %s is listed twice", key)
 		}
+		if s := a.Session; s != nil {
+			switch {
+			case (s.TData == "") == (s.StringFile == ""):
+				return fmt.Errorf("account %s: session names either tdata or string_file", key)
+			case s.TData == "" && (s.PasscodeFile != "" || s.TDataAccount != 0):
+				return fmt.Errorf("account %s: passcode_file and tdata_account go with tdata", key)
+			case s.TDataAccount < 0:
+				return fmt.Errorf("account %s: tdata_account counts from 0", key)
+			}
+		}
 		accounts[key] = true
+		if a.Mode != "" && a.Mode != "normal" && a.Mode != "light" {
+			return fmt.Errorf("account %s: invalid mode", key)
+		}
 	}
 	c.grants = map[string]app.Grant{}
 	for _, t := range c.Tokens {

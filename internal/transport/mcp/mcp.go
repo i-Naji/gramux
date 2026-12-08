@@ -11,6 +11,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/i-Naji/gramux/internal/app"
+	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/version"
 )
 
@@ -146,6 +147,11 @@ func New(svc *app.Service) http.Handler {
 		key := grantKey(g) + choice
 		return cache.get(key, func() *mcp.Server {
 			s := server(svc, g, choice)
+			for _, id := range g.Accounts {
+				if !svc.Light[engine.Account{Tenant: g.Tenant, User: id}] {
+					break
+				}
+			}
 			s.AddReceivingMiddleware(brief(g, s.inputs))
 			return s.Server
 		})

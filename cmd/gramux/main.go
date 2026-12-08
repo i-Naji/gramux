@@ -27,6 +27,8 @@ Get started
 
 Accounts and access
   gramux login --account ID          connect a managed account: scan a QR code with your phone
+  gramux import --account ID ...     copy an existing authorization (Telethon, Pyrogram, GramJS,
+                                     gogram session string, or Telegram Desktop tdata)
 
 More
   gramux demo                        the chats of a scripted account; no network
@@ -50,6 +52,11 @@ in Telegram (Settings, Devices, Link Desktop Device) and asks for the two-step
 password if the account has one. The owner token comes from --token-file,
 GRAMUX_TOKEN, TELEGRAM_SERVICE_TOKEN, or the owner token file next to the
 configuration, in that order.`,
+	"import": `gramux import --account ID (--session-file FILE | --tdata DIR) [--config FILE]
+             [--tenant ID] [--passcode-file FILE] [--tdata-account N] [--force]
+
+Copies an existing authorization into the account's own session file. Stop the
+service first. The credential is read from a file, never from the command line.`,
 	"demo":    "gramux demo\n\nLists the chats of a scripted account with their newest messages. No network is needed.",
 	"token":   "gramux token\n\nPrints a new caller token and the hash to put in a configuration by hand.\nsetup and access add do this for you.",
 	"version": "gramux version",
@@ -114,6 +121,8 @@ func (c *cli) dispatch(ctx context.Context, args []string) error {
 		return c.serveCmd(ctx, args[0], args[1:])
 	case "login":
 		return c.loginCmd(ctx, args[1:])
+	case "import":
+		return c.importCmd(ctx, args[1:])
 	case "demo":
 		if err := noArgs(c, "demo", args[1:]); err != nil {
 			return err
@@ -278,4 +287,31 @@ func (c *cli) loginCmd(ctx context.Context, args []string) error {
 	return login(ctx, loginOptions{
 		URL: base, Account: *account, Token: token, Poll: 2 * time.Second, Out: c.out, Password: askPassword(c.out),
 	})
+}
+
+func (c *cli) importCmd(ctx context.Context, args []string) error {
+	// import keeps its own flags; the configuration defaults like the rest.
+	has := false
+	for _, a := range args {
+		if a == "--config" || a == "-config" || strings.HasPrefix(a, "--config=") || strings.HasPrefix(a, "-config=") {
+			has = true
+		}
+	}
+	if !has && !containsHelp(args) {
+		path, err := c.configPath("")
+		if err != nil {
+			return err
+		}
+		args = append([]string{"--config", path}, args...)
+	}
+	return importSession(ctx, args, c.out)
+}
+
+func containsHelp(args []string) bool {
+	for _, a := range args {
+		if a == "-h" || a == "--help" || a == "-help" {
+			return true
+		}
+	}
+	return false
 }

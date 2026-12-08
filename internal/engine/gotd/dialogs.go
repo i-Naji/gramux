@@ -35,6 +35,9 @@ func (e *Engine) Chats(ctx context.Context, a engine.Account, q engine.ChatQuery
 	if c.Chats == nil {
 		return engine.ChatPage{}, errors.New("gotd: this client keeps no chat list")
 	}
+	if c.Light {
+		return c.lightChats(ctx, q)
+	}
 	st, err := c.Chats.Status(ctx, c.UserID)
 	if err != nil {
 		return engine.ChatPage{}, err

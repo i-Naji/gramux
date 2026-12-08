@@ -129,11 +129,15 @@ func (e *Engine) target(ctx context.Context, a engine.Account, chatID string) (*
 		return nil, nil, err
 	}
 	kind := kindOf(ns)
-	in, ok, err := c.chatInput(ctx, kind, id)
-	if err == nil && ok && kind == chats.Group {
-		// A basic group needs no access hash: only the list knows it.
-		_, ok, err = c.Chats.Get(ctx, c.UserID, kind, id)
-	}
+	var in tg.InputPeerClass
+	ok, err := c.known(ctx, func() (ok bool, err error) {
+		in, ok, err = c.chatInput(ctx, kind, id)
+		if err == nil && ok && kind == chats.Group {
+			// A basic group needs no access hash: only the list knows it.
+			_, ok, err = c.cachedChat(ctx, kind, id)
+		}
+		return ok, err
+	})
 	if err != nil {
 		return nil, nil, err
 	}

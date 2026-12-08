@@ -96,6 +96,13 @@ func (s *Server) dialogHistory(req *tg.MessagesGetHistoryRequest) (tg.MessagesMe
 	return out, true, nil
 }
 
+// Say puts a text message in a private chat and returns its ID.
+func (s *Server) Say(peerID int64, text string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.post(peerID, &tg.Message{Message: text})
+}
+
 // dialogMessages answers messages.getMessages for messages of the list's
 // private chats and groups.
 func (s *Server) dialogMessages(req *tg.MessagesGetMessagesRequest) (tg.MessagesMessagesClass, bool) {

@@ -1,11 +1,13 @@
 package config_test
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/i-Naji/gramux/internal/config"
+	"github.com/i-Naji/gramux/internal/engine"
 )
 
 func TestAccountsConnectOnDemandUnlessToldOtherwise(t *testing.T) {
@@ -30,6 +32,42 @@ func TestAccountsConnectOnDemandUnlessToldOtherwise(t *testing.T) {
 	}
 }
 
+func TestAnAccountMayUseAnAuthorizationInPlace(t *testing.T) {
+	body := strings.Replace(valid, `"accounts": [{"tenant": "home", "id": "main"}]`,
+		`"accounts": [{"tenant": "home", "id": "main", "session": {"tdata": "desktop/tdata", "tdata_account": 1, "passcode_file": "pass.txt"}},
+		              {"tenant": "home", "id": "second", "session": {"string_file": "/abs/session.txt"}},
+		              {"tenant": "home", "id": "third"}]`, 1)
+	path := write(t, body)
+	c, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := c.SessionSources()
+	dir := filepath.Dir(path)
+	main := src[engine.Account{Tenant: "home", User: "main"}]
+	if main.TData != filepath.Join(dir, "desktop/tdata") || main.TDataAccount != 1 || main.PasscodeFile != filepath.Join(dir, "pass.txt") {
+		t.Errorf("main: %+v", main)
+	}
+	if second := src[engine.Account{Tenant: "home", User: "second"}]; second.StringFile != "/abs/session.txt" {
+		t.Errorf("second: %+v", second)
+	}
+	if _, ok := src[engine.Account{Tenant: "home", User: "third"}]; ok || len(src) != 2 {
+		t.Errorf("an account with its own session file has a source: %+v", src)
+	}
+	for name, session := range map[string]string{
+		"both":                     `{"tdata": "a", "string_file": "b"}`,
+		"neither":                  `{}`,
+		"a passcode without tdata": `{"string_file": "b", "passcode_file": "p"}`,
+		"a negative tdata account": `{"tdata": "a", "tdata_account": -1}`,
+	} {
+		bad := strings.Replace(valid, `"accounts": [{"tenant": "home", "id": "main"}]`,
+			`"accounts": [{"tenant": "home", "id": "main", "session": `+session+`}]`, 1)
+		if _, err := config.Load(write(t, bad)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
 func TestATokenThatReadsChatsListsThem(t *testing.T) {
 	body := strings.Replace(valid, `"scopes": ["chats"]}`,
 		`"scopes": ["chats", "read"], "read_chats": ["user:501", "chat:7"]}`, 1)
@@ -49,5 +87,22 @@ func TestATokenThatReadsChatsListsThem(t *testing.T) {
 		if _, err := config.Load(write(t, bad)); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// A light account shares a session with an app, so it names one.
+func TestALightAccountSharesASession(t *testing.T) {
+	body := strings.Replace(valid, `"accounts": [{"tenant": "home", "id": "main"}]`,
+		`"accounts": [{"tenant": "home", "id": "main"}, {"tenant": "home", "id": "desktop", "session": {"tdata": "t"}}]`, 1)
+	c, err := config.Load(write(t, body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if light := c.Light(); len(light) != 1 || !light[engine.Account{Tenant: "home", User: "desktop"}] {
+		t.Errorf("light accounts: %v", light)
+	}
+	alone := strings.Replace(valid, `"accounts": [{"tenant": "home", "id": "main"}]`, `"accounts": [{"tenant": "home", "id": "main", "mode": "invalid"}]`, 1)
+	if _, err := config.Load(write(t, alone)); err == nil {
+		t.Error("an invalid mode was accepted")
 	}
 }
