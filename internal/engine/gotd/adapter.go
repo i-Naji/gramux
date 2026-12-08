@@ -45,6 +45,9 @@ type Client struct {
 	follow    func(ctx context.Context, channelID, accessHash int64, pts int) error
 	hookOwner any
 
+	// news wakes the waits for new messages, by chat.
+	pollMu  sync.Mutex
+	polls   map[pollKey]*poll
 	newsMu  sync.Mutex
 	news    map[string]map[chan struct{}]bool
 	anyNews map[chan engine.FoundMessage]bool
@@ -69,6 +72,9 @@ type Engine struct {
 	// Demand, when set, is asked to connect an account that has no live
 	// client. It returns once the account is usable, or with why not.
 	Demand func(ctx context.Context, a engine.Account) error
+	// WaitLook is how often a wait for messages looks at its chat when no
+	// update has come. Zero means 10 seconds.
+	WaitLook time.Duration
 
 	// Usage says who uses which account. New makes one.
 	Usage      *usage.Book
@@ -129,4 +135,12 @@ func (e *Engine) client(ctx context.Context, a engine.Account) (*Client, error) 
 		return nil, fmt.Errorf("%w: %s has no live client", engine.ErrNotAuthorized, a)
 	}
 	return c, nil
+}
+
+func messages(res tg.MessagesMessagesClass) ([]tg.MessageClass, error) {
+	mod, ok := res.AsModified()
+	if !ok {
+		return nil, fmt.Errorf("gotd: unexpected messages reply %T", res)
+	}
+	return mod.GetMessages(), nil
 }

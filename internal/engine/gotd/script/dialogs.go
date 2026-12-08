@@ -225,6 +225,29 @@ func itoa(n int64) string {
 	return string(b)
 }
 
+// dialogKey names the chat of the list an input peer addresses: handled is
+// false for a peer that is no person or basic group of the list.
+func (s *Server) dialogKey(peer tg.InputPeerClass) (key string, handled bool, err error) {
+	switch v := peer.(type) {
+	case *tg.InputPeerUser:
+		key = "user:" + itoa(v.UserID)
+		if d := s.dialogs[key]; d == nil || d.bot {
+			return "", false, nil
+		}
+		if v.AccessHash != hashOf(v.UserID) {
+			return "", true, rpc("PEER_ID_INVALID")
+		}
+	case *tg.InputPeerChat:
+		key = "chat:" + itoa(v.ChatID)
+		if s.dialogs[key] == nil {
+			return "", true, rpc("PEER_ID_INVALID")
+		}
+	default:
+		return "", false, nil
+	}
+	return key, true, nil
+}
+
 func (s *Server) post(peerID int64, m *tg.Message) int {
 	key := "user:" + itoa(peerID)
 	d := s.dialogs[key]

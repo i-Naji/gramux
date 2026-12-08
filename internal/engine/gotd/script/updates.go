@@ -246,3 +246,17 @@ func (s *Server) difference(req *tg.UpdatesGetDifferenceRequest) tg.UpdatesDiffe
 	}
 	return out
 }
+
+// OwnWrites is the account writing to a person from another of its devices.
+func (s *Server) OwnWrites(userID int64, text string) {
+	s.mu.Lock()
+	key := "user:" + itoa(userID)
+	d := s.dialogs[key]
+	s.nextMsg++
+	s.pts++
+	m := &tg.Message{ID: s.nextMsg, Out: true, PeerID: d.peer, Message: text, Date: int(s.f.Now.Unix())}
+	d.msgs = append(d.msgs, m)
+	u := &tg.UpdateNewMessage{Message: m, Pts: s.pts, PtsCount: 1}
+	s.mu.Unlock()
+	s.pushCommon(u, key)
+}

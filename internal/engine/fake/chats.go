@@ -58,3 +58,15 @@ func (e *Engine) Chats(_ context.Context, a engine.Account, q engine.ChatQuery) 
 	}
 	return page, nil
 }
+
+func (e *Engine) listed(chatID string) bool {
+	if chatID == SelfID {
+		return true // Saved Messages
+	}
+	for _, c := range e.chatList() {
+		if c.ID == chatID {
+			return true
+		}
+	}
+	return false
+}

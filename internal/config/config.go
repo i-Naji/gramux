@@ -91,6 +91,10 @@ var name = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 var botName = regexp.MustCompile(`^@[a-z0-9_]{3,32}$`)
 
+// Me in read_chats or send_to stands for each account's own chat: its Saved
+// Messages.
+const Me = app.Me
+
 var chatID = regexp.MustCompile(`^(user|chat|channel):[1-9][0-9]{0,18}$`)
 
 // Hash is the form in which a token is stored.
@@ -267,8 +271,8 @@ func (c *Config) check() error {
 			return fmt.Errorf("token %s: the %s scope and a read_chats list go together", t.Name, app.ScopeRead)
 		}
 		for _, c := range t.ReadChats {
-			if c != "*" && !chatID.MatchString(c) {
-				return fmt.Errorf("token %s: read_chats %q is not a chat id such as user:123, or *", t.Name, c)
+			if c != "*" && !app.IsAlias(c) && !chatID.MatchString(c) {
+				return fmt.Errorf("token %s: read_chats %q is not a chat id such as user:123, me, @username, or *", t.Name, c)
 			}
 		}
 		g.ReadChats = t.ReadChats

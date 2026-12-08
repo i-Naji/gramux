@@ -46,6 +46,9 @@ func (s *Service) enter(what string, g Grant, account string, n need) (*call, er
 	if !g.Can(n.scope) || !g.account(account) || !s.Accounts[c.a] {
 		return c, ErrForbidden
 	}
+	// Aliases on the grant's lists, "me" and "@username", stand for the chats they resolved to.
+	c.g = s.withAliases(g, c.a)
+	g = c.g
 	if n.on != noChat {
 		if !chatID.MatchString(n.chat) {
 			return c, bad("chat", "is an id from the chat list, such as user:123")

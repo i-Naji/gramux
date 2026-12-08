@@ -62,6 +62,16 @@ func (s *Service) Access(g Grant) AccessView {
 		var out []ChatRef
 		for _, c := range list {
 			r := ChatRef{Chat: c}
+			if IsAlias(c) {
+				for _, id := range g.Accounts {
+					if got, ok := s.aliases.Load(aliasKey{engine.Account{Tenant: g.Tenant, User: id}, aliasKeyOf(c)}); ok {
+						if r.Resolved == nil {
+							r.Resolved = map[string]string{}
+						}
+						r.Resolved[id] = got.(string)
+					}
+				}
+			}
 			out = append(out, r)
 		}
 		return out

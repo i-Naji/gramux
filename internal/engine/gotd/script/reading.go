@@ -1,6 +1,9 @@
 package script
 
 import (
+	"sort"
+	"strings"
+
 	"github.com/gotd/td/tg"
 )
 
@@ -94,6 +97,80 @@ func (s *Server) dialogHistory(req *tg.MessagesGetHistoryRequest) (tg.MessagesMe
 	}
 	out.Users, out.Chats = s.entities("user:501", "user:502", key)
 	return out, true, nil
+}
+
+// dialogSearch answers messages.search in a person's or basic group's chat:
+// newest first, below OffsetID, plain substring match.
+func (s *Server) dialogSearch(req *tg.MessagesSearchRequest) (tg.MessagesMessagesClass, bool, error) {
+	key, handled, err := s.dialogKey(req.Peer)
+	if !handled || err != nil {
+		return nil, handled, err
+	}
+	s.calls["dialog_search"]++
+	d := s.dialogs[key]
+	_, pinnedOnly := req.Filter.(*tg.InputMessagesFilterPinned)
+	out := &tg.MessagesMessagesSlice{}
+	for i := len(d.msgs) - 1; i >= 0; i-- {
+		m := d.msgs[i]
+		if (req.OffsetID != 0 && m.ID >= req.OffsetID) || !strings.Contains(strings.ToLower(m.Message), strings.ToLower(req.Q)) {
+			continue
+		}
+		if pinnedOnly && !d.pins[m.ID] {
+			continue
+		}
+		out.Count++
+		if len(out.Messages) < req.Limit {
+			out.Messages = append(out.Messages, m)
+		}
+	}
+	out.Users, out.Chats = s.entities("user:501", "user:502", key)
+	return out, true, nil
+}
+
+// searchGlobal answers messages.searchGlobal over every chat of the list:
+// newest first, continuing below (OffsetRate, OffsetID).
+func (s *Server) searchGlobal(req *tg.MessagesSearchGlobalRequest) *tg.MessagesMessagesSlice {
+	s.calls["search_global"]++
+	type hit struct {
+		key string
+		m   *tg.Message
+	}
+	var hits []hit
+	for k, d := range s.dialogs {
+		_, user := d.peer.(*tg.PeerUser)
+		switch {
+		case req.UsersOnly && !user,
+			req.GroupsOnly && !(isChat(d.peer) || (d.pts > 0 && !d.channel)),
+			req.BroadcastsOnly && !d.channel:
+			continue
+		}
+		for _, m := range d.msgs {
+			if strings.Contains(strings.ToLower(m.Message), strings.ToLower(req.Q)) {
+				hits = append(hits, hit{k, m})
+			}
+		}
+	}
+	sort.Slice(hits, func(i, j int) bool {
+		if hits[i].m.Date != hits[j].m.Date {
+			return hits[i].m.Date > hits[j].m.Date
+		}
+		return hits[i].m.ID > hits[j].m.ID
+	})
+	out := &tg.MessagesMessagesSlice{Count: len(hits)}
+	keys := []string{"user:501", "user:502"}
+	for _, h := range hits {
+		if req.OffsetRate != 0 && (h.m.Date > req.OffsetRate || (h.m.Date == req.OffsetRate && h.m.ID >= req.OffsetID)) {
+			continue
+		}
+		if len(out.Messages) == req.Limit {
+			break
+		}
+		out.Messages = append(out.Messages, h.m)
+		keys = append(keys, h.key)
+		out.SetNextRate(h.m.Date)
+	}
+	out.Users, out.Chats = s.entities(keys...)
+	return out
 }
 
 // Say puts a text message in a private chat and returns its ID.

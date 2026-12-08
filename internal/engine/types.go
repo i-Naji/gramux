@@ -172,6 +172,18 @@ type HistoryQuery struct {
 	BeforeDate time.Time
 }
 
+// SearchQuery selects the messages of one chat that contain Text: at most
+// Limit, older than BeforeID when it is set.
+type SearchQuery struct {
+	Text     string
+	BeforeID int
+	Limit    int
+	// From keeps to messages from one person, "user:N".
+	From string
+	// Filter keeps to one kind: a SearchFilters key.
+	Filter string
+}
+
 // FoundMessage is a message found by a search across chats.
 type FoundMessage struct {
 	// Chat is the id of the chat the message is in, as in the chat list.
@@ -182,7 +194,50 @@ type FoundMessage struct {
 	ChatMessage
 }
 
+// GlobalQuery selects messages across all the account's chats that contain
+// Text. Kind, when set, keeps to chats with people ("user"), groups
+// ("group") or broadcast channels ("channel"). Cursor continues an earlier
+// page.
+type GlobalQuery struct {
+	Text string
+	Kind string
+	// Filter keeps to one kind of media: a SearchFilters key that is not
+	// mentions or pinned.
+	Filter string
+	Cursor string
+	Limit  int
+}
+
+// GlobalPage is one page of a search across chats, newest first. Next is
+// empty when there is nothing more.
+type GlobalPage struct {
+	Messages []FoundMessage
+	Next     string
+}
+
+// Found is a person, bot, group or channel found by name.
+type Found struct {
+	ID       string `json:"id"`
+	Kind     string `json:"kind"` // user, bot, group, supergroup or channel
+	Title    string `json:"title"`
+	Username string `json:"username,omitempty"`
+	// Members is how many a group or channel has, when Telegram says.
+	Members int `json:"members,omitempty"`
+	// InList is true when the chat is in the account's chat list, where
+	// the other chat tools can reach it.
+	InList bool `json:"in_list"`
+	// Access is what the caller may do in the chat; nil is nothing.
+	Access *ChatAccess `json:"access,omitempty"`
+}
+
 // ChatAccess is what a caller may do in a chat beyond seeing it.
 type ChatAccess struct {
 	Read bool `json:"read,omitempty"`
+}
+
+// SearchFilters are the kinds a search can keep to, with what each keeps.
+var SearchFilters = map[string]string{
+	"photo": "photos", "video": "videos", "voice": "voice notes", "round": "video notes", "file": "files",
+	"link": "messages with links", "music": "music", "gif": "GIFs",
+	"mentions": "messages that mention the account", "pinned": "pinned messages",
 }

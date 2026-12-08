@@ -25,6 +25,8 @@ const (
 	// lightAgain is how long a chat that was not among them is taken as
 	// not there.
 	lightAgain = time.Minute
+	// lightLook is how often a wait reads its chat.
+	lightLook = time.Second
 )
 
 // glance reads the newest chats of the main list or the archive with one

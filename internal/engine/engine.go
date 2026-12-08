@@ -5,6 +5,7 @@ package engine
 
 import (
 	"context"
+	"time"
 )
 
 // Login connects an account to Telegram by QR code. The owner scans the
@@ -33,9 +34,54 @@ type ChatReader interface {
 	ChatHistory(ctx context.Context, a Account, chatID string, q HistoryQuery) ([]ChatMessage, error)
 }
 
+// ChatSearcher searches messages on Telegram's servers. Nothing found is
+// kept, and nothing is marked as read.
+type ChatSearcher interface {
+	// SearchChat returns messages of a chat of the list, newest first. A
+	// chat that is not in the list answers ErrNotFound.
+	SearchChat(ctx context.Context, a Account, chatID string, q SearchQuery) ([]ChatMessage, error)
+	// SearchAll searches every chat the account is in. A cursor that was
+	// not issued by SearchAll answers ErrUnknownCursor.
+	SearchAll(ctx context.Context, a Account, q GlobalQuery) (GlobalPage, error)
+}
+
+// ChatWaiter waits for new messages in a chat of the list.
+type ChatWaiter interface {
+	// WaitMessages returns the messages of a chat newer than afterID,
+	// oldest first, as soon as there are any, or none when wait has passed.
+	// With afterID 0 it waits for a message newer than the chat's newest.
+	// newest is the newest message ID seen, to wait on from.
+	WaitMessages(ctx context.Context, a Account, chatID string, afterID int, wait time.Duration) (msgs []ChatMessage, newest int, err error)
+}
+
+// ChatExtras is the rest of what the service does in the account's chats.
+type ChatExtras interface {
+	// WaitAny returns the new messages the account's updates bring to the
+	// chats keep accepts, as soon as there are any, or none when wait has
+	// passed.
+	WaitAny(ctx context.Context, a Account, keep func(chatID string) bool, wait time.Duration) ([]FoundMessage, error)
+}
+
+// Directory finds people and chats by name. It reads only.
+type Directory interface {
+	// ResolveName looks up a public username, with or without "@".
+	// ErrNotFound means no one has it.
+	ResolveName(ctx context.Context, a Account, username string) (Found, error)
+}
+
+// Self is an engine that knows an account's own user. Its chat, "user:N",
+// is the account's Saved Messages.
+type Self interface {
+	SelfChat(ctx context.Context, a Account) (string, error)
+}
+
 // Chats is everything the service does in the account's own chats. Both
 // engines implement all of it.
 type Chats interface {
 	ChatList
 	ChatReader
+	ChatSearcher
+	ChatWaiter
+	Directory
+	ChatExtras
 }

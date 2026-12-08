@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/i-Naji/gramux/internal/engine"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -84,6 +85,115 @@ func (e *Engine) alice() []engine.ChatMessage {
 		out = append(out, m)
 	}
 	return out
+}
+
+// SearchChat implements engine.ChatSearcher over Alice's chat.
+func (e *Engine) SearchChat(_ context.Context, a engine.Account, chatID string, q engine.SearchQuery) ([]engine.ChatMessage, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.gate(a, "search"); err != nil {
+		return nil, err
+	}
+	e.Calls["chat_search"]++
+	e.LastSearch = q
+	if !e.listed(chatID) {
+		return nil, fmt.Errorf("%w: %s is not in the chat list", engine.ErrNotFound, chatID)
+	}
+	out := []engine.ChatMessage{}
+	if chatID != "user:501" {
+		return out, nil
+	}
+	ms := e.alice()
+	for i := len(ms) - 1; i >= 0; i-- {
+		m := ms[i]
+		if (q.BeforeID == 0 || m.ID < q.BeforeID) && strings.Contains(m.Text, q.Text) && (q.Limit == 0 || len(out) < q.Limit) {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+// SearchAll implements engine.ChatSearcher: Alice's chat, two messages from
+// Bob and one in the family group, in one page.
+func (e *Engine) SearchAll(_ context.Context, a engine.Account, q engine.GlobalQuery) (engine.GlobalPage, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.gate(a, "search"); err != nil {
+		return engine.GlobalPage{}, err
+	}
+	e.Calls["search_all"]++
+	e.LastGlobal = q
+	if q.Cursor != "" {
+		return engine.GlobalPage{}, engine.ErrUnknownCursor
+	}
+	var all []engine.FoundMessage
+	for _, m := range e.alice() {
+		all = append(all, engine.FoundMessage{Chat: "user:501", ChatTitle: "Alice", ChatMessage: m})
+	}
+	for i, text := range []string{"a message for Bob", "another message for Bob"} {
+		all = append(all, engine.FoundMessage{Chat: "user:502", ChatTitle: "Bob", ChatMessage: engine.ChatMessage{ID: 20 + i, Date: e.f.Now, Text: text, From: "Bob"}})
+	}
+	all = append(all, engine.FoundMessage{Chat: "chat:601", ChatTitle: "Family", ChatMessage: engine.ChatMessage{ID: 40, Date: e.f.Now, Text: "a message to the family", From: "Bob"}})
+	page := engine.GlobalPage{Messages: []engine.FoundMessage{}}
+	for i := len(all) - 1; i >= 0; i-- {
+		f := all[i]
+		kind := map[byte]string{'u': "user", 'c': "group"}[f.Chat[0]]
+		if strings.Contains(f.Text, q.Text) && (q.Kind == "" || q.Kind == kind) {
+			page.Messages = append(page.Messages, f)
+		}
+	}
+	return page, nil
+}
+
+// WaitMessages implements engine.ChatWaiter without waiting: it returns
+// Alice's messages after afterID, and none for any other chat or for
+// afterID 0, which waits from her newest message.
+func (e *Engine) WaitMessages(_ context.Context, a engine.Account, chatID string, afterID int, wait time.Duration) ([]engine.ChatMessage, int, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.gate(a, "wait"); err != nil {
+		return nil, 0, err
+	}
+	e.LastWait = wait
+	if !e.listed(chatID) {
+		return nil, 0, fmt.Errorf("%w: %s is not in the chat list", engine.ErrNotFound, chatID)
+	}
+	out := []engine.ChatMessage{}
+	newest := afterID
+	for _, m := range e.alice() {
+		if chatID != "user:501" {
+			break
+		}
+		if afterID == 0 {
+			newest = m.ID
+			continue
+		}
+		if m.ID > afterID {
+			out = append(out, m)
+			newest = m.ID
+		}
+	}
+	return out, newest, nil
+}
+
+// WaitAny implements engine.ChatExtras without waiting: one message from
+// Alice and one from Bob have just arrived. Like a careless engine it
+// returns both whatever keep says, so the caller's own check is what holds.
+func (e *Engine) WaitAny(_ context.Context, a engine.Account, _ func(string) bool, wait time.Duration) ([]engine.FoundMessage, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.gate(a, "wait_any"); err != nil {
+		return nil, err
+	}
+	e.LastWait = wait
+	out := []engine.FoundMessage{}
+	for _, f := range []engine.FoundMessage{
+		{Chat: "user:501", ChatTitle: "Alice", ChatMessage: engine.ChatMessage{ID: 13, Date: e.f.Now, Text: "are you there?", From: "Alice"}},
+		{Chat: "user:502", ChatTitle: "Bob", ChatMessage: engine.ChatMessage{ID: 21, Date: e.f.Now, Text: "lunch?", From: "Bob"}},
+	} {
+		out = append(out, f)
+	}
+	return out, nil
 }
 
 // within reports whether t is in [since, until), either bound optional.

@@ -298,23 +298,3 @@ func chatMessage(m *tg.Message) engine.ChatMessage {
 	}
 	return out
 }
-
-// pollOf describes a poll and its results.
-func pollOf(m *tg.MessageMediaPoll) *engine.Poll {
-	p := &engine.Poll{Question: m.Poll.Question.Text, Multiple: m.Poll.MultipleChoice, Quiz: m.Poll.Quiz,
-		Public: m.Poll.PublicVoters, Closed: m.Poll.Closed, Voters: m.Results.TotalVoters}
-	for _, ac := range m.Poll.Answers {
-		a, ok := ac.(*tg.PollAnswer)
-		if !ok {
-			continue
-		}
-		opt := engine.PollOption{Text: a.Text.Text}
-		for _, r := range m.Results.Results {
-			if string(r.Option) == string(a.Option) {
-				opt.Voters, opt.Chosen, opt.Correct = r.Voters, r.Chosen, r.Correct
-			}
-		}
-		p.Options = append(p.Options, opt)
-	}
-	return p
-}

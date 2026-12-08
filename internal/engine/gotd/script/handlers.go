@@ -64,6 +64,8 @@ func handlers() map[uint32][]handler {
 		})
 		// Reading.
 		on(t, maybe((*Server).dialogHistory))
+		on(t, maybe((*Server).dialogSearch))
+		on(t, always((*Server).searchGlobal))
 		on(t, func(s *Server, req *tg.MessagesGetMessagesRequest) (bin.Encoder, bool, error) {
 			res, found := s.dialogMessages(req)
 			return res, found, nil
@@ -79,6 +81,13 @@ func handlers() map[uint32][]handler {
 			}
 			s.calls["get_self"]++
 			return &tg.UserClassVector{Elems: []tg.UserClass{&tg.User{Self: true, ID: 1, FirstName: "Me", Premium: s.premium}}}, true, nil
+		})
+		on(t, func(s *Server, req *tg.ContactsResolveUsernameRequest) (bin.Encoder, bool, error) {
+			res, ok := s.resolveDialog(req.Username)
+			if ok {
+				s.calls["resolve_dialog"]++
+			}
+			return res, ok, nil
 		})
 		table = t
 	})

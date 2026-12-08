@@ -23,9 +23,15 @@ type Engine struct {
 	LastChatQuery engine.ChatQuery
 	// LastHistory is the last query of a chat's messages.
 	LastHistory engine.HistoryQuery
-	long        []engine.ChatMessage
-	failRead    error
-	readsLeft   int
+	// LastSearch and LastGlobal are the last searches of a chat and across
+	// chats.
+	LastSearch engine.SearchQuery
+	LastGlobal engine.GlobalQuery
+	// LastWait is how long the last wait for messages was asked to last.
+	LastWait  time.Duration
+	long      []engine.ChatMessage
+	failRead  error
+	readsLeft int
 	// ExtraChats are added to the chat list. SlowHistory makes each read of
 	// a chat take this long, and MaxReads is the most at once.
 	ExtraChats        []engine.Chat
@@ -158,6 +164,10 @@ func New(f *fixture.Fixture) *Engine {
 }
 
 var (
-	_ engine.ChatList   = (*Engine)(nil)
-	_ engine.ChatReader = (*Engine)(nil)
+	_ engine.ChatList     = (*Engine)(nil)
+	_ engine.ChatReader   = (*Engine)(nil)
+	_ engine.ChatSearcher = (*Engine)(nil)
+	_ engine.ChatWaiter   = (*Engine)(nil)
+	_ engine.Directory    = (*Engine)(nil)
+	_ engine.ChatExtras   = (*Engine)(nil)
 )

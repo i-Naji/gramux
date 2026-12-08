@@ -2,6 +2,7 @@ package app
 
 import (
 	"log/slog"
+	"sync"
 
 	"github.com/i-Naji/gramux/internal/engine"
 )
@@ -20,4 +21,7 @@ type Service struct {
 	// Log receives one line for every call that reads or changes a chat or
 	// a membership, and the failures a caller is not shown. It may be nil.
 	Log *slog.Logger
+
+	// aliases holds the chats "me" and "@username" resolved to: see ResolveChat.
+	aliases sync.Map
 }

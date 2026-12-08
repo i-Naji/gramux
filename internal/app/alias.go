@@ -1,0 +1,129 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/i-Naji/gramux/internal/engine"
+)
+
+// Me names an account's own chat, its Saved Messages, in a request or on a
+// grant's chat lists.
+const Me = "me"
+
+// chatName is a public username standing for a person, bot, group or
+// channel, written with its "@".
+var chatName = regexp.MustCompile(`^@[A-Za-z0-9_]{4,32}$`)
+
+// IsAlias reports whether a chat is named by "me" or "@username" rather
+// than by its id. The transport resolves aliases before a request reaches
+// the service; on a grant's lists they stand for the chats they resolve to.
+func IsAlias(chat string) bool { return chat == Me || chatName.MatchString(chat) }
+
+type aliasKey struct {
+	a    engine.Account
+	name string // "me" or the username in lower case, with "@"
+}
+
+func aliasKeyOf(alias string) string { return strings.ToLower(alias) }
+
+// ResolveChat returns the id of the chat an alias names, "me" or
+// "@username", for the account, and remembers it, so that the same alias
+// on the grant's lists stands for it too. A username can be resolved by a
+// caller with the chats scope, or when it is on the caller's own lists.
+// Usernames can change hands: a resolution holds until the service
+// restarts.
+func (s *Service) ResolveChat(ctx context.Context, g Grant, account, alias string) (string, error) {
+	a := engine.Account{Tenant: g.Tenant, User: account}
+	if !g.account(account) || !s.Accounts[a] {
+		return "", ErrForbidden
+	}
+	if !IsAlias(alias) {
+		return "", bad("chat", "is an id such as user:123, me, or a username such as @name")
+	}
+	key := aliasKey{a, aliasKeyOf(alias)}
+	if v, ok := s.aliases.Load(key); ok {
+		return v.(string), nil
+	}
+	if s.Chats == nil {
+		return "", ErrUnsupported
+	}
+	var id string
+	if alias == Me {
+		self, ok := s.Chats.(engine.Self)
+		if !ok {
+			return "", ErrUnsupported
+		}
+		got, err := self.SelfChat(ctx, a)
+		if err != nil {
+			return "", err
+		}
+		if !strings.HasPrefix(got, "user:") || !chatID.MatchString(got) {
+			return "", fmt.Errorf("app: the engine named %q as the account's own chat", got)
+		}
+		id = got
+	} else {
+		if !g.Can(ScopeChats) && !g.lists(key.name) {
+			return "", ErrForbidden
+		}
+		found, err := s.Chats.ResolveName(ctx, a, alias)
+		if err != nil {
+			return "", err
+		}
+		if !chatID.MatchString(found.ID) {
+			return "", fmt.Errorf("app: %s resolved to %q", alias, found.ID)
+		}
+		id = found.ID
+	}
+	s.aliases.Store(key, id)
+	return id, nil
+}
+
+// lists reports whether an alias, in lower case, is on the grant's lists.
+func (g Grant) lists(name string) bool {
+	for _, c := range g.ReadChats {
+		if aliasKeyOf(c) == name {
+			return true
+		}
+	}
+	return false
+}
+
+// Aliases are the aliases on the grant's chat lists.
+func (g Grant) Aliases() []string {
+	var out []string
+	for _, c := range g.ReadChats {
+		if IsAlias(c) && !slices.Contains(out, aliasKeyOf(c)) {
+			out = append(out, aliasKeyOf(c))
+		}
+	}
+	return out
+}
+
+// withAliases is the grant with each alias on its lists replaced by the
+// chat it resolved to for the account. An alias not resolved yet matches no
+// chat.
+func (s *Service) withAliases(g Grant, a engine.Account) Grant {
+	if len(g.Aliases()) == 0 {
+		return g
+	}
+	swap := func(list []string) []string {
+		out := make([]string, 0, len(list))
+		for _, c := range list {
+			if IsAlias(c) {
+				if v, ok := s.aliases.Load(aliasKey{a, aliasKeyOf(c)}); ok {
+					c = v.(string)
+				}
+			}
+			if !slices.Contains(out, c) {
+				out = append(out, c)
+			}
+		}
+		return out
+	}
+	g.ReadChats = swap(g.ReadChats)
+	return g
+}
