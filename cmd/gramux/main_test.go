@@ -20,7 +20,7 @@ func writeConfig(t *testing.T, engine string, extra ...map[string]any) (path, to
 		t.Fatal(err)
 	}
 	body := map[string]any{
-		"listen": "127.0.0.1:0", "sessions": "sessions", "engine": engine,
+		"listen": "127.0.0.1:0", "database": "service.db", "sessions": "sessions", "engine": engine,
 		"accounts": []map[string]string{{"tenant": "T1", "id": "U1"}},
 		"tokens": []map[string]any{{
 			"name": "owner", "sha256": hash, "tenant": "T1", "accounts": []string{"U1"},
@@ -51,9 +51,11 @@ func TestTheLiveEngineNeedsItsCredentialsFromTheEnvironment(t *testing.T) {
 		t.Fatalf("build without credentials: %v", err)
 	}
 	env := map[string]string{"TELEGRAM_API_ID": "12345", "TELEGRAM_API_HASH": "x"}
-	if _, err := build(cfg, func(k string) string { return env[k] }, nil); err != nil {
+	inst, err := build(cfg, func(k string) string { return env[k] }, nil)
+	if err != nil {
 		t.Fatalf("build with credentials: %v", err)
 	}
+	inst.close()
 	env["TELEGRAM_API_ID"] = "not-a-number"
 	if _, err := build(cfg, func(k string) string { return env[k] }, nil); err == nil {
 		t.Error("an API id that is not a number was accepted")

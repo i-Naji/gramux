@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"sync"
@@ -14,11 +16,14 @@ import (
 
 	"github.com/i-Naji/gramux"
 	"github.com/i-Naji/gramux/internal/app"
+	"github.com/i-Naji/gramux/internal/chats"
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/fake"
 	"github.com/i-Naji/gramux/internal/engine/gotd"
+	"github.com/i-Naji/gramux/internal/engine/gotd/state"
 	"github.com/i-Naji/gramux/internal/fixture"
+	"github.com/i-Naji/gramux/internal/store/sqlite"
 	httpapi "github.com/i-Naji/gramux/internal/transport/admin"
 	mcpapi "github.com/i-Naji/gramux/internal/transport/mcp"
 )
@@ -27,6 +32,7 @@ import (
 // the live engine, the account connections.
 type instance struct {
 	handler  http.Handler
+	db       *sqlite.DB
 	live     *gotd.Live
 	fixture  *fake.Engine // set for the fixture engine
 	accounts []engine.Account
@@ -56,6 +62,14 @@ func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*i
 			return nil, err
 		}
 	}
+	if err := os.MkdirAll(filepath.Dir(cfg.Database), 0700); err != nil {
+		return nil, err
+	}
+	db, err := sqlite.Open(cfg.Database)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", cfg.Database, err)
+	}
+	inst.db = db
 
 	var login engine.Login
 	var chat engine.Chats
@@ -63,13 +77,22 @@ func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*i
 	case config.EngineFixture:
 		f, err := fixture.Parse(gramux.Fixture)
 		if err != nil {
+			db.Close()
 			return nil, err
 		}
 		inst.fixture = fake.New(f)
 		login, chat = inst.fixture, inst.fixture
 	case config.EngineGotd:
-		inst.live = &gotd.Live{AppID: apiID, AppHash: apiHash, Dir: cfg.Sessions, Now: time.Now, Log: log}
-		login = inst.live
+		inst.live = &gotd.Live{
+			AppID: apiID, AppHash: apiHash, Dir: cfg.Sessions,
+			Store: state.New(db), Chats: chats.New(db, time.Now), Engine: gotd.New(), Now: time.Now, Log: log,
+		}
+		inst.live.Idle = cfg.Idle()
+		inst.live.Engine.TrackUsage = func(a engine.Account) bool { return inst.live.Idle > 0 }
+		if inst.live.Idle > 0 {
+			inst.live.Engine.Demand = inst.live.Demand
+		}
+		login, chat = inst.live, inst.live.Engine
 	}
 
 	svc := &app.Service{
@@ -82,6 +105,8 @@ func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*i
 	inst.handler = httpapi.New(svc, auth, mcpapi.New(svc))
 	return inst, nil
 }
+
+func (i *instance) close() { i.db.Close() }
 
 // work runs the account connections until ctx ends.
 func (i *instance) work(ctx context.Context) {
@@ -103,6 +128,7 @@ func serve(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 	if err != nil {
 		return err
 	}
+	defer inst.close()
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		return err

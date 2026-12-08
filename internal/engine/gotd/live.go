@@ -2,6 +2,7 @@ package gotd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -15,7 +16,10 @@ import (
 	"github.com/gotd/td/telegram/auth/qrlogin"
 	"github.com/gotd/td/tg"
 
+	"github.com/i-Naji/gramux/internal/chats"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/engine/gotd/state"
+	"github.com/i-Naji/gramux/internal/usage"
 )
 
 // Conn is one connection of an account to Telegram: what Serve needs from
@@ -27,26 +31,47 @@ type Conn interface {
 	Password(ctx context.Context, password string) (*tg.AuthAuthorization, error)
 }
 
-// Live keeps one connection per account. It implements engine.Login.
+// Live keeps one connection per account and makes an account available to
+// the engine while it is signed in. It implements engine.Login.
 type Live struct {
 	AppID   int
 	AppHash string
 	// Dir holds one session file per account. A session file is the
 	// account's authorization: it is written with mode 0600 and must not
 	// leave the host.
-	Dir string
-	Now func() time.Time
-	Log *slog.Logger
+	Dir   string
+	Store *state.Store
+	// Chats keeps each account's chat list. Nil leaves it out.
+	Chats  *chats.Store
+	Engine *Engine
+	Now    func() time.Time
+	Log    *slog.Logger
+	// PageSize is the history page asked of Telegram; 0 means 100.
+	PageSize int
+	// Idle, when positive, connects an account only when it is used and
+	// disconnects it after this long without use. Zero keeps every account
+	// connected.
+	Idle time.Duration
+	// IdleCheck is how often idleness is checked at least; 0 means 30
+	// seconds.
+	IdleCheck time.Duration
+	// ConnectWait is how long a call waits for its account to connect; 0
+	// means 30 seconds.
+	ConnectWait time.Duration
 
 	mu       sync.Mutex
 	accounts map[engine.Account]*liveAccount
 }
 
 type liveAccount struct {
+	account engine.Account
 	scanned chan struct{} // latch: Telegram said the code was accepted
+	wake    chan struct{} // latch: someone wants the account connected
 
-	mu    sync.Mutex
-	login *Login // set while a connection is up
+	mu      sync.Mutex
+	revoked bool
+	login   *Login   // set while a connection is up
+	updates *Updates // set while the account is signed in
 }
 
 func (l *Live) log() *slog.Logger {
@@ -64,14 +89,15 @@ func (l *Live) account(a engine.Account, create bool) *liveAccount {
 		if l.accounts == nil {
 			l.accounts = map[engine.Account]*liveAccount{}
 		}
-		s = &liveAccount{scanned: make(chan struct{}, 1)}
+		s = &liveAccount{account: a, scanned: make(chan struct{}, 1), wake: make(chan struct{}, 1)}
 		l.accounts[a] = s
 	}
 	return s
 }
 
-// Updates returns the handler to give the account's connection. It watches
-// for the notice that the login code was scanned.
+// Updates returns the handler to give the account's connection. Before the
+// account is signed in it only watches for the notice that the login code
+// was scanned; afterwards it feeds the update loop.
 func (l *Live) Updates(a engine.Account) telegram.UpdateHandler {
 	s := l.account(a, true)
 	return telegram.UpdateHandlerFunc(func(ctx context.Context, u tg.UpdatesClass) error {
@@ -81,7 +107,13 @@ func (l *Live) Updates(a engine.Account) telegram.UpdateHandler {
 			default:
 			}
 		}
-		return nil
+		s.mu.Lock()
+		loop := s.updates
+		s.mu.Unlock()
+		if loop == nil {
+			return nil
+		}
+		return loop.Handle(ctx, u)
 	})
 }
 
@@ -103,8 +135,10 @@ func hasLoginToken(u tg.UpdatesClass) bool {
 	return false
 }
 
-// Serve runs the account on one connection until ctx ends. It waits for the
-// owner to sign in if needed.
+// Serve runs the account on one connection until the connection or ctx
+// ends. It waits for the owner to sign in if needed, then starts the update
+// loop and makes the account available to the engine. On return the account
+// is unavailable again.
 func (l *Live) Serve(ctx context.Context, a engine.Account, c Conn) error {
 	s := l.account(a, true)
 	st, err := c.Status(ctx)
@@ -148,9 +182,48 @@ func (l *Live) Serve(ctx context.Context, a engine.Account, c Conn) error {
 		}
 	}
 
-	l.log().Info("account connected", "account", a.String(), "user", user.ID)
-	<-ctx.Done()
-	return ctx.Err()
+	size := l.PageSize
+	if size <= 0 {
+		size = 100
+	}
+	revoked := make(chan error, 1)
+	api := c.API()
+	client := &Client{Account: a, UserID: user.ID, API: api, Store: l.Store, Chats: l.Chats}
+	// The account can then address its own chat without looking it up.
+	if err := client.remember(ctx, index([]tg.UserClass{user}, nil)); err != nil {
+		return err
+	}
+	loop, err := client.StartUpdates(ctx, RunOptions{})
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.updates = loop
+	s.mu.Unlock()
+	l.Engine.Add(client)
+	l.log().Info("account connected", "account", a.String())
+
+	ended := make(chan error, 1)
+	go func() { ended <- loop.Wait() }()
+	select {
+	case <-ctx.Done():
+		err = ctx.Err()
+	case lost := <-revoked:
+		err = fmt.Errorf("Telegram ended the session of %s: %w", a, classify(lost))
+	case err = <-ended:
+		if err == nil {
+			err = errors.New("gotd: the update loop ended")
+		}
+	}
+	l.Engine.Remove(a)
+	s.mu.Lock()
+	s.updates = nil
+	s.mu.Unlock()
+	if stopErr := loop.Stop(); stopErr != nil && !errors.Is(stopErr, context.Canceled) {
+		// Not a clean stop: the next start marks every source unverified.
+		l.log().Warn("update loop stopped with an error", "account", a.String(), "err", stopErr)
+	}
+	return err
 }
 
 // session returns the login of the account's current connection.
@@ -166,9 +239,34 @@ func (l *Live) session(a engine.Account) (*Login, error) {
 
 var connecting = engine.LoginState{State: engine.LoginNone, Reason: "connecting"}
 
+// wakeUp asks for the account's connection and waits up to ConnectWait for
+// its login to be at hand. Login calls count as use.
+func (l *Live) wakeUp(ctx context.Context, a engine.Account) (*Login, error) {
+	if l.onDemand(a) {
+		l.Engine.Usage.Use(ctx, a)
+	}
+	login, err := l.session(a)
+	if err != nil || login != nil || !l.onDemand(a) {
+		return login, err
+	}
+	l.signal(a)
+	deadline := time.Now().Add(l.connectWait())
+	for login == nil && time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
+		if login, err = l.session(a); err != nil {
+			return nil, err
+		}
+	}
+	return login, nil
+}
+
 // StartLogin implements engine.Login.
 func (l *Live) StartLogin(ctx context.Context, a engine.Account) (engine.LoginState, error) {
-	login, err := l.session(a)
+	login, err := l.wakeUp(ctx, a)
 	if err != nil || login == nil {
 		return connecting, err
 	}
@@ -177,7 +275,7 @@ func (l *Live) StartLogin(ctx context.Context, a engine.Account) (engine.LoginSt
 
 // LoginStatus implements engine.Login.
 func (l *Live) LoginStatus(ctx context.Context, a engine.Account) (engine.LoginState, error) {
-	login, err := l.session(a)
+	login, err := l.wakeUp(ctx, a)
 	if err != nil || login == nil {
 		return connecting, err
 	}
@@ -186,7 +284,7 @@ func (l *Live) LoginStatus(ctx context.Context, a engine.Account) (engine.LoginS
 
 // SubmitPassword implements engine.Login.
 func (l *Live) SubmitPassword(ctx context.Context, a engine.Account, password string) (engine.LoginState, error) {
-	login, err := l.session(a)
+	login, err := l.wakeUp(ctx, a)
 	if err != nil {
 		return connecting, err
 	}
@@ -216,15 +314,93 @@ func (l *Live) SessionPath(a engine.Account) string {
 	return filepath.Join(l.Dir, a.Tenant, a.User+".session")
 }
 
-// keep runs one account's connections until ctx ends, reconnecting after a
-// failure. dial runs one connection.
-func (l *Live) keep(ctx context.Context, a engine.Account, dial func(ctx context.Context) error) {
+func (l *Live) connectWait() time.Duration {
+	if l.ConnectWait > 0 {
+		return l.ConnectWait
+	}
+	return 30 * time.Second
+}
+
+func (l *Live) signal(a engine.Account) {
+	s := l.account(a, true)
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Demand connects an account that is used while it has no connection, and
+// waits for it to be usable. It is the engine's Demand.
+func (l *Live) Demand(ctx context.Context, a engine.Account) error {
+	state := l.account(a, false)
+	if state == nil {
+		return fmt.Errorf("%w: %s is not an account of this instance", engine.ErrNotFound, a)
+	}
+	if !l.onDemand(a) {
+		return fmt.Errorf("%w: %s has no live client", engine.ErrNotAuthorized, a)
+	}
+	l.signal(a)
+	deadline := time.Now().Add(l.connectWait())
+	for !l.Engine.Connected(a) {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%w: %s did not connect within %v", engine.ErrNotAuthorized, a, l.connectWait())
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	return nil
+}
+
+// busy reports whether the account's connection is needed although nothing
+// uses the account: a login waiting for its scan or password.
+func (l *Live) busy(a engine.Account) bool {
+	login, _ := l.session(a)
+	if login == nil {
+		return false
+	}
+	st := login.Status().State
+	return st == engine.LoginScan || st == engine.LoginPassword
+}
+
+// Keep runs one account's connections until ctx ends. dial runs one
+// connection until its context ends. With Idle set, a connection is made
+// only when the account is wanted and ends after Idle without use; it ends
+// cleanly, so the next one resumes from the saved update position. Without
+// Idle the account stays connected, reconnecting after a failure.
+func (l *Live) Keep(ctx context.Context, a engine.Account, dial func(ctx context.Context) error) {
+	s := l.account(a, true)
 	pause := time.Second
 	for ctx.Err() == nil {
+		// A signal can be left over from a call that found the account on its
+		// way up, so each one only means to look again.
+		for l.onDemand(a) && !l.wanted(a) {
+			select {
+			case <-ctx.Done():
+				return
+			case <-s.wake:
+			}
+		}
+		conn, cancel := context.WithCancel(ctx)
+		idled := make(chan struct{})
+		if l.onDemand(a) {
+			l.Engine.Usage.Use(ctx, a)
+			go l.watchIdle(conn, a, func() { close(idled); cancel() })
+		}
 		began := time.Now()
-		err := dial(ctx)
+		err := dial(conn)
+		cancel()
 		if ctx.Err() != nil {
 			return
+		}
+		select {
+		case <-idled:
+			l.log().Info("account disconnected: no one uses it", "account", a.String())
+			pause = time.Second
+			continue
+		default:
 		}
 		l.log().Warn("connection ended", "account", a.String(), "err", err)
 		if time.Since(began) > time.Minute {
@@ -235,12 +411,57 @@ func (l *Live) keep(ctx context.Context, a engine.Account, dial func(ctx context
 			return
 		case <-time.After(pause):
 		}
-		pause = min(2*pause, 2*time.Minute)
+		if pause *= 2; pause > 2*time.Minute {
+			pause = 2 * time.Minute
+		}
+	}
+}
+
+func (l *Live) watchIdle(ctx context.Context, a engine.Account, idle func()) {
+	every := l.IdleCheck
+	if every <= 0 {
+		every = 30 * time.Second
+	}
+	// The account is not given up before it had time to connect for the
+	// call that asked for it.
+	for wait := every; ; {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		if !l.busy(a) && !l.wanted(a) {
+			idle()
+			return
+		}
+		left := time.Until(l.Engine.Usage.Until(a, l.windows()))
+		wait = min(every, max(left, 5*time.Millisecond))
+	}
+}
+
+func (l *Live) windows() usage.Windows {
+	return usage.Windows{Plain: l.Idle, Open: l.Idle, Closed: l.Idle}
+}
+
+// onDemand reports whether an account is connected only while it is used.
+func (l *Live) onDemand(a engine.Account) bool { return l.Idle > 0 }
+
+// wanted reports whether an account's connection is worth keeping now.
+func (l *Live) wanted(a engine.Account) bool {
+	return l.Engine.Usage.Until(a, l.windows()).After(time.Now())
+}
+
+// Register makes accounts known before any of them connects, so a call
+// that comes first can ask for its connection.
+func (l *Live) Register(accounts ...engine.Account) {
+	for _, a := range accounts {
+		l.account(a, true)
 	}
 }
 
 // Run keeps the accounts' connections until ctx ends.
 func (l *Live) Run(ctx context.Context, accounts []engine.Account) error {
+	l.Register(accounts...)
 	for _, a := range accounts {
 		if err := os.MkdirAll(filepath.Dir(l.SessionPath(a)), 0o700); err != nil {
 			return err
@@ -252,7 +473,7 @@ func (l *Live) Run(ctx context.Context, accounts []engine.Account) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			l.keep(ctx, a, func(ctx context.Context) error {
+			l.Keep(ctx, a, func(ctx context.Context) error {
 				opts := telegram.Options{SessionStorage: &session.FileStorage{Path: l.SessionPath(a)}, UpdateHandler: handler}
 				client := telegram.NewClient(l.AppID, l.AppHash, opts)
 				return client.Run(ctx, func(ctx context.Context) error {

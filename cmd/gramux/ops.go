@@ -1,9 +1,8 @@
 package main
 
 import (
-	"slices"
-
 	"github.com/i-Naji/gramux/internal/app"
+	"slices"
 
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/configfile"

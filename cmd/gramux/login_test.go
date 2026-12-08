@@ -55,7 +55,7 @@ func startLogin(t *testing.T, edit func(*loginRig)) *loginRig {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(inst.handler)
-	t.Cleanup(srv.Close)
+	t.Cleanup(func() { srv.Close(); inst.close() })
 	inst.fixture.Disconnect(fixtureAccount)
 	r := &loginRig{inst: inst, out: &safeBuffer{}, done: make(chan error, 1)}
 	r.opts = loginOptions{

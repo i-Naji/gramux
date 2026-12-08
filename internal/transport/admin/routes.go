@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/app"
+	"github.com/i-Naji/gramux/internal/usage"
 )
 
 // router registers routes behind the token check.
@@ -40,7 +41,10 @@ func (rt *router) with(h func(w http.ResponseWriter, r *http.Request, g app.Gran
 			write(w, http.StatusUnauthorized, map[string]any{"error": apiError{Code: "unauthorized", Message: msg}})
 			return
 		}
-		h(w, r, g)
+		// What the request uses counts as in use until it is answered.
+		ctx, end := usage.Begin(r.Context(), nil)
+		defer end()
+		h(w, r.WithContext(ctx), g)
 	}
 }
 

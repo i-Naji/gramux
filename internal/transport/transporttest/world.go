@@ -13,6 +13,7 @@ import (
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/fake"
 	"github.com/i-Naji/gramux/internal/fixture"
+	"github.com/i-Naji/gramux/internal/store/sqlite"
 	httpapi "github.com/i-Naji/gramux/internal/transport/admin"
 	mcpapi "github.com/i-Naji/gramux/internal/transport/mcp"
 )
@@ -35,6 +36,7 @@ type World struct {
 	Engine  *fake.Engine
 	Service *app.Service
 	Server  *httptest.Server
+	DB      *sqlite.DB
 	// Grants may be added to before a token is used.
 	Grants Grants
 	now    time.Time
@@ -60,7 +62,11 @@ func NewTimed(t testing.TB, writeTimeout time.Duration) *World {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &World{T: t, Fixture: f, Engine: fake.New(f), now: f.Now}
+	db, err := sqlite.Open(filepath.Join(t.TempDir(), "service.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &World{T: t, Fixture: f, Engine: fake.New(f), DB: db, now: f.Now}
 	w.Service = &app.Service{
 		Login: w.Engine, Chats: w.Engine,
 		Accounts: map[engine.Account]bool{{Tenant: "T1", User: "U1"}: true, {Tenant: "T2", User: "U2"}: true},
@@ -77,6 +83,7 @@ func NewTimed(t testing.TB, writeTimeout time.Duration) *World {
 	w.Server.Start()
 	t.Cleanup(func() {
 		w.Server.Close()
+		db.Close()
 	})
 	return w
 }

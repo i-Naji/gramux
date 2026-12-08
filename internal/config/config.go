@@ -34,6 +34,14 @@ type Account struct {
 	ID     string `json:"id"`
 }
 
+// Connection says when accounts are connected.
+type Connection struct {
+	// IdleMinutes, when positive, connects an account only when it is used
+	// and disconnects it after this many minutes without use. Zero keeps
+	// every account connected. Absent means 20.
+	IdleMinutes *int `json:"idle_minutes,omitempty"`
+}
+
 // Token is one caller.
 type Token struct {
 	// ExpiresAt, when set, is when the access stops working (RFC 3339).
@@ -53,11 +61,13 @@ type Config struct {
 	Listen string `json:"listen"`
 	// AllowRemote permits a listen address that is not loopback. The
 	// service has no TLS of its own: put it behind something that does.
-	AllowRemote bool      `json:"allow_remote,omitempty"`
-	Sessions    string    `json:"sessions,omitempty"`
-	Engine      string    `json:"engine"`
-	AccountList []Account `json:"accounts"`
-	Tokens      []Token   `json:"tokens"`
+	AllowRemote bool        `json:"allow_remote,omitempty"`
+	Database    string      `json:"database"`
+	Sessions    string      `json:"sessions,omitempty"`
+	Engine      string      `json:"engine"`
+	AccountList []Account   `json:"accounts"`
+	Tokens      []Token     `json:"tokens"`
+	Connection  *Connection `json:"connection,omitempty"`
 
 	grants map[string]app.Grant // by token hash
 }
@@ -107,13 +117,28 @@ func Parse(raw []byte, path string) (*Config, error) {
 		return nil, fmt.Errorf("config %s: %w", path, err)
 	}
 	dir := filepath.Dir(path)
-	paths := []*string{&c.Sessions}
+	paths := []*string{&c.Database, &c.Sessions}
 	for _, p := range paths {
 		if *p != "" && !filepath.IsAbs(*p) {
 			*p = filepath.Join(dir, *p)
 		}
 	}
 	return &c, nil
+}
+
+// DefaultIdle is how long an unused account stays connected unless the file
+// says otherwise. It is longer than the 15 minutes after which a Telegram
+// client asks for missed updates anyway, so a connection in steady use is
+// never dropped between two such checks.
+const DefaultIdle = 20 * time.Minute
+
+// Idle is how long an unused account stays connected; zero keeps accounts
+// connected.
+func (c *Config) Idle() time.Duration {
+	if c.Connection == nil || c.Connection.IdleMinutes == nil {
+		return DefaultIdle
+	}
+	return time.Duration(*c.Connection.IdleMinutes) * time.Minute
 }
 
 func (c *Config) check() error {
@@ -124,6 +149,9 @@ func (c *Config) check() error {
 	if ip := net.ParseIP(host); !c.AllowRemote && host != "localhost" && (ip == nil || !ip.IsLoopback()) {
 		return fmt.Errorf("listen %s is not a loopback address; set allow_remote to serve other hosts", c.Listen)
 	}
+	if c.Database == "" {
+		return fmt.Errorf("database: a path is required")
+	}
 	switch c.Engine {
 	case EngineFixture:
 	case EngineGotd:
@@ -132,6 +160,9 @@ func (c *Config) check() error {
 		}
 	default:
 		return fmt.Errorf("engine %q: want %s or %s", c.Engine, EngineGotd, EngineFixture)
+	}
+	if c.Connection != nil && c.Connection.IdleMinutes != nil && *c.Connection.IdleMinutes < 0 {
+		return fmt.Errorf("connection: idle_minutes must not be negative")
 	}
 	if len(c.AccountList) == 0 {
 		return fmt.Errorf("accounts: at least one is required")

@@ -1,0 +1,86 @@
+package script
+
+import (
+	"sync"
+
+	"github.com/gotd/td/bin"
+	"github.com/gotd/td/tg"
+)
+
+// handler answers one kind of request. handled false passes the request to
+// the next handler of its kind, and in the end to the research channels.
+type handler func(s *Server, in bin.Encoder) (out bin.Encoder, handled bool, err error)
+
+type typed interface {
+	bin.Encoder
+	TypeID() uint32
+}
+
+// on registers f for the requests of type T.
+func on[T typed](table map[uint32][]handler, f func(s *Server, req T) (bin.Encoder, bool, error)) {
+	var zero T
+	id := zero.TypeID()
+	table[id] = append(table[id], func(s *Server, in bin.Encoder) (bin.Encoder, bool, error) { return f(s, in.(T)) })
+}
+
+// always wraps a handler that answers every request of its kind.
+func always[T typed, R bin.Encoder](f func(s *Server, req T) R) func(*Server, T) (bin.Encoder, bool, error) {
+	return func(s *Server, req T) (bin.Encoder, bool, error) { return f(s, req), true, nil }
+}
+
+// maybe wraps a handler that may pass a request on.
+func maybe[T typed, R bin.Encoder](f func(s *Server, req T) (R, bool, error)) func(*Server, T) (bin.Encoder, bool, error) {
+	return func(s *Server, req T) (bin.Encoder, bool, error) {
+		res, handled, err := f(s, req)
+		return res, handled, err
+	}
+}
+
+var (
+	tableOnce sync.Once
+	table     map[uint32][]handler
+)
+
+// handlers is the dispatch table of the scripted server, by request type.
+func handlers() map[uint32][]handler {
+	tableOnce.Do(func() {
+		t := map[uint32][]handler{}
+		// The chat list and the account's updates.
+		on(t, always((*Server).difference))
+		on(t, func(s *Server, req *tg.UpdatesGetStateRequest) (bin.Encoder, bool, error) {
+			return &tg.UpdatesState{Pts: s.pts, Date: 1}, true, nil
+		})
+		on(t, func(s *Server, req *tg.MessagesGetDialogsRequest) (bin.Encoder, bool, error) {
+			res, err := s.getDialogs(req)
+			return res, true, err
+		})
+		on(t, func(s *Server, req *tg.MessagesGetPeerDialogsRequest) (bin.Encoder, bool, error) {
+			res, err := s.getPeerDialogs(req)
+			return res, true, err
+		})
+		on(t, func(s *Server, req *tg.UpdatesGetChannelDifferenceRequest) (bin.Encoder, bool, error) {
+			res, listed := s.channelDifference(req)
+			return res, listed, nil
+		})
+		// Reading.
+		on(t, maybe((*Server).dialogHistory))
+		on(t, func(s *Server, req *tg.MessagesGetMessagesRequest) (bin.Encoder, bool, error) {
+			res, found := s.dialogMessages(req)
+			return res, found, nil
+		})
+		on(t, maybe((*Server).channelMessages))
+		// The account, its contacts and its chats' places.
+		on(t, func(s *Server, req *tg.UsersGetUsersRequest) (bin.Encoder, bool, error) {
+			if len(req.ID) != 1 {
+				return nil, false, nil
+			}
+			if _, self := req.ID[0].(*tg.InputUserSelf); !self {
+				return nil, false, nil
+			}
+			s.calls["get_self"]++
+			return &tg.UserClassVector{Elems: []tg.UserClass{&tg.User{Self: true, ID: 1, FirstName: "Me", Premium: s.premium}}}, true, nil
+		})
+		table = t
+	})
+	return table
+}

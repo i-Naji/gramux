@@ -3,10 +3,9 @@ package fake
 import (
 	"context"
 	"fmt"
+	"github.com/i-Naji/gramux/internal/engine"
 	"strconv"
 	"time"
-
-	"github.com/i-Naji/gramux/internal/engine"
 )
 
 // ChatHistory implements engine.ChatReader: Alice's chat has six messages,

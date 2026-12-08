@@ -122,8 +122,3 @@ func (r route) ChatHistory(_ context.Context, a engine.Account, chat string, _ e
 	*r.seen = a.User
 	return nil, nil
 }
-
-// chats is engine.Chats under a name that does not hide its Chats method.
-type chats = engine.Chats
-
-const infoCall = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read","arguments":{"account":"U1","chat":"user:501"}}}`

@@ -1,0 +1,88 @@
+package gotd_test
+
+import (
+	"errors"
+	"path/filepath"
+	"testing"
+
+	"github.com/i-Naji/gramux/internal/engine"
+)
+
+// A chat of the list is read from Telegram when asked, page by page, and
+// nothing of it is kept.
+func TestAChatOfTheListIsReadOnDemand(t *testing.T) {
+	l := lane(t, filepath.Join(t.TempDir(), "svc.db"))
+	srv := l.Servers[t1]
+	if _, err := l.Engine.Chats(ctx, t1, engine.ChatQuery{}); err != nil {
+		t.Fatal(err)
+	}
+	srv.GiveHistory(501, 30) // Alice: 30 messages, with a photo and a voice note
+	page, err := l.Engine.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{Limit: 10})
+	if err != nil || len(page) != 10 {
+		t.Fatalf("newest ten: %d %v", len(page), err)
+	}
+	if page[0].ID >= page[9].ID {
+		t.Errorf("not oldest first: %d .. %d", page[0].ID, page[9].ID)
+	}
+	older, err := l.Engine.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{BeforeID: page[0].ID, Limit: 10})
+	if err != nil || len(older) != 10 || older[9].ID >= page[0].ID {
+		t.Fatalf("the ten before: %d %v", len(older), err)
+	}
+	kinds := map[string]bool{}
+	from := map[string]bool{}
+	for _, m := range append(older, page...) {
+		kinds[m.Media] = true
+		if !m.Out {
+			from[m.From] = true
+		}
+	}
+	if !kinds["photo"] || !kinds["voice"] {
+		t.Errorf("media named: %v", kinds)
+	}
+	if !from["Alice"] {
+		t.Errorf("senders named: %v", from)
+	}
+	// Reading marks nothing as read.
+	if n := srv.Calls()["read_history"]; n != 0 {
+		t.Errorf("reading sent %d read receipts", n)
+	}
+	// A group names each sender.
+	srv.GiveHistory(601, 4)
+	group, err := l.Engine.ChatHistory(ctx, t1, "chat:601", engine.HistoryQuery{})
+	if err != nil || len(group) != 4 || group[0].From == "" {
+		t.Errorf("the group: %+v %v", group, err)
+	}
+}
+
+func TestAChatNotInTheListIsNotRead(t *testing.T) {
+	l := lane(t, filepath.Join(t.TempDir(), "svc.db"))
+	if _, err := l.Engine.Chats(ctx, t1, engine.ChatQuery{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"user:999", "channel:5", "chat:999", "nonsense", "user:-1"} {
+		if _, err := l.Engine.ChatHistory(ctx, t1, id, engine.HistoryQuery{}); !errors.Is(err, engine.ErrNotFound) {
+			t.Errorf("%s: %v", id, err)
+		}
+	}
+}
+
+func TestForwardBurst(t *testing.T) {
+	l := lane(t, filepath.Join(t.TempDir(), "burst.db"))
+	if _, err := l.Engine.Chats(ctx, t1, engine.ChatQuery{}); err != nil {
+		t.Fatal(err)
+	}
+	l.Servers[t1].GiveHistory(501, 250)
+	after := 1
+	for _, want := range []int{100, 100, 50, 0} {
+		page, err := l.Engine.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{AfterID: after, Limit: 100})
+		if err != nil || len(page) != want {
+			t.Fatalf("after %d got %d want %d: %v", after, len(page), want, err)
+		}
+		for _, msg := range page {
+			if msg.ID <= after {
+				t.Fatal(msg.ID)
+			}
+			after = msg.ID
+		}
+	}
+}

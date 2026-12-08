@@ -3,9 +3,32 @@ package config_test
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/i-Naji/gramux/internal/config"
 )
+
+func TestAccountsConnectOnDemandUnlessToldOtherwise(t *testing.T) {
+	c, err := config.Load(write(t, valid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Idle() != 20*time.Minute {
+		t.Errorf("default idle: %v, want 20m", c.Idle())
+	}
+	always := strings.Replace(valid, `"engine": "gotd",`, `"engine": "gotd", "connection": {"idle_minutes": 0},`, 1)
+	if c, err := config.Load(write(t, always)); err != nil || c.Idle() != 0 {
+		t.Errorf("idle_minutes 0: %v %v", c, err)
+	}
+	five := strings.Replace(valid, `"engine": "gotd",`, `"engine": "gotd", "connection": {"idle_minutes": 5},`, 1)
+	if c, err := config.Load(write(t, five)); err != nil || c.Idle() != 5*time.Minute {
+		t.Errorf("idle_minutes 5: %v", err)
+	}
+	negative := strings.Replace(valid, `"engine": "gotd",`, `"engine": "gotd", "connection": {"idle_minutes": -1},`, 1)
+	if _, err := config.Load(write(t, negative)); err == nil {
+		t.Error("a negative idle time was accepted")
+	}
+}
 
 func TestATokenThatReadsChatsListsThem(t *testing.T) {
 	body := strings.Replace(valid, `"scopes": ["chats"]}`,

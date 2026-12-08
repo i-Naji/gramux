@@ -127,7 +127,9 @@ func server(svc *app.Service, g app.Grant, choice string) *toolbox {
 var schemas = mcp.NewSchemaCache()
 
 // New returns the MCP handler. It must sit behind the HTTP layer's token
-// check: a request with no grant in its context gets no tools. Each request is served by a server; the server
+// check: a request with no grant in its context gets no tools. The SDK
+// keeps no state between requests; see session.go for what an agent's
+// session is here. Each request is served by a server; the server
 // of a grant is built on its first request and kept, since a grant's tools
 // do not change while the service runs.
 func New(svc *app.Service) http.Handler {
@@ -148,14 +150,14 @@ func New(svc *app.Service) http.Handler {
 			return s.Server
 		})
 	}
-	handler := mcp.NewStreamableHTTPHandler(factory, &mcp.StreamableHTTPOptions{
+	handler := withSessions(mcp.NewStreamableHTTPHandler(factory, &mcp.StreamableHTTPOptions{
 		Stateless: true, JSONResponse: true,
 		// The SDK refuses a request that reaches a loopback listener under
 		// another host name, to stop DNS rebinding from a browser. Here
 		// every request carries a bearer token a web page does not have,
 		// and the service is meant to sit behind a proxy with its own name.
 		DisableLocalhostProtection: true,
-	})
+	}))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, err := chosen(r.URL.Query().Get("tools"))
 		if err == nil {

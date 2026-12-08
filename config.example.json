@@ -1,5 +1,6 @@
 {
   "listen": "127.0.0.1:8787",
+  "database": "data/service.db",
   "sessions": "data/sessions",
   "engine": "fixture",
   "accounts": [

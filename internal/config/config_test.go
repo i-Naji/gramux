@@ -13,6 +13,7 @@ import (
 
 const valid = `{
   "listen": "127.0.0.1:8787",
+  "database": "data/service.db",
   "sessions": "data/sessions",
   "engine": "gotd",
   "accounts": [{"tenant": "home", "id": "main"}],
@@ -55,6 +56,17 @@ func TestATokenIsKnownOnlyByItsHash(t *testing.T) {
 	}
 	if !c.Accounts()[engine.Account{Tenant: "home", User: "main"}] {
 		t.Errorf("accounts: %v", c.Accounts())
+	}
+}
+
+func TestPathsAreRelativeToTheConfigFile(t *testing.T) {
+	path := write(t, valid)
+	c, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(filepath.Dir(path), "data", "service.db"); c.Database != want {
+		t.Errorf("database %s, want %s", c.Database, want)
 	}
 }
 

@@ -3,11 +3,28 @@ package mcpapi
 import (
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+func TestSessionBound(t *testing.T) {
+	s := &sessions{open: map[sessionKey]*agent{}}
+	for i := 0; i < 10000; i++ {
+		s.get(sessionKey{"a", strconv.Itoa(i)})
+	}
+	if len(s.open) != 1024 {
+		t.Fatal(len(s.open))
+	}
+	for _, a := range s.open {
+		a.last = time.Time{}
+	}
+	s.nextSweep = time.Time{}
+	if s.get(sessionKey{"a", "new"}) == nil || len(s.open) != 1 {
+		t.Fatal(len(s.open))
+	}
+}
 func TestCatalogMatchesTypedTools(t *testing.T) {
 	// A token with a bot and a person, whose sends wait for approval, has
 	// every tool.
