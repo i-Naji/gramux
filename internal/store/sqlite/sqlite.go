@@ -24,6 +24,14 @@ CREATE TABLE IF NOT EXISTS access_hash (
 	user_id INTEGER NOT NULL, kind TEXT NOT NULL, id INTEGER NOT NULL, hash INTEGER NOT NULL,
 	PRIMARY KEY (user_id, kind, id)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS bot_action (
+	id TEXT PRIMARY KEY, tenant TEXT NOT NULL, account TEXT NOT NULL, caller TEXT NOT NULL,
+	idem_key TEXT NOT NULL, kind TEXT NOT NULL, bot TEXT NOT NULL, request_hash TEXT NOT NULL,
+	random_id INTEGER NOT NULL, state TEXT NOT NULL, result TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL,
+	finished_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS bot_action_caller_key ON bot_action (tenant, account, caller, idem_key) WHERE idem_key <> '';
+CREATE INDEX IF NOT EXISTS action_age ON bot_action (created_at);
 CREATE TABLE IF NOT EXISTS chat (
 	user_id INTEGER NOT NULL, ns TEXT NOT NULL, peer_id INTEGER NOT NULL, kind TEXT NOT NULL,
 	title TEXT NOT NULL DEFAULT '', username TEXT NOT NULL DEFAULT '',
