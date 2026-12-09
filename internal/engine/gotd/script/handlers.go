@@ -36,6 +36,14 @@ func maybe[T typed, R bin.Encoder](f func(s *Server, req T) (R, bool, error)) fu
 	}
 }
 
+// done answers true for a handler that answers with a bool.
+func done[T typed](f func(s *Server, req T) (bool, error)) func(*Server, T) (bin.Encoder, bool, error) {
+	return func(s *Server, req T) (bin.Encoder, bool, error) {
+		handled, err := f(s, req)
+		return &tg.BoolTrue{}, handled, err
+	}
+}
+
 var (
 	tableOnce sync.Once
 	table     map[uint32][]handler
@@ -71,6 +79,9 @@ func handlers() map[uint32][]handler {
 			return res, found, nil
 		})
 		on(t, maybe((*Server).channelMessages))
+		on(t, maybe((*Server).readHistory))
+		on(t, done((*Server).channelReadHistory))
+		on(t, done((*Server).markDialogUnread))
 		// The account, its contacts and its chats' places.
 		on(t, func(s *Server, req *tg.UsersGetUsersRequest) (bin.Encoder, bool, error) {
 			if len(req.ID) != 1 {

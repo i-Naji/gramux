@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gotd/td/tg"
 
@@ -22,6 +23,7 @@ func (e *Engine) SearchChat(ctx context.Context, a engine.Account, chatID string
 	}
 	req := &tg.MessagesSearchRequest{
 		Peer: in, Q: q.Text, Filter: messagesFilter(q.Filter), OffsetID: q.BeforeID, Limit: pageOf(q.Limit),
+		MinDate: unixTime(q.Since), MaxDate: unixTime(q.Until),
 	}
 	if q.From != "" {
 		_, id, err := ParseChatID(q.From)
@@ -58,6 +60,7 @@ func pageOf(limit int) int {
 func (e *Engine) SearchAll(ctx context.Context, a engine.Account, q engine.GlobalQuery) (engine.GlobalPage, error) {
 	req := &tg.MessagesSearchGlobalRequest{
 		Q: q.Text, Filter: messagesFilter(q.Filter), OffsetPeer: &tg.InputPeerEmpty{}, Limit: pageOf(q.Limit),
+		MinDate: unixTime(q.Since), MaxDate: unixTime(q.Until),
 	}
 	switch q.Kind {
 	case "user":
@@ -169,6 +172,14 @@ func (c *Client) foundPage(ctx context.Context, res tg.MessagesMessagesClass, li
 		page.Next = next.String()
 	}
 	return page, nil
+}
+
+// unixTime is a time as Telegram takes it in a date bound: 0 for none.
+func unixTime(t time.Time) int {
+	if t.IsZero() {
+		return 0
+	}
+	return int(t.Unix())
 }
 
 // messagesFilter is Telegram's filter for an engine.SearchFilters key.

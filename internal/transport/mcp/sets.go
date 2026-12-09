@@ -24,9 +24,9 @@ import (
 const defaultSet = "core"
 
 var sets = map[string][]string{
-	defaultSet: {"chats", "read", "search", "wait"},
-	"manage":   {},
-	"watch":    {"wait", "wait_all", "pending_replies"},
+	defaultSet: {"chats", "read", "search", "wait", "inbox"},
+	"manage":   {"chat_mark"},
+	"watch":    {"wait", "wait_all", "inbox", "pending_replies"},
 }
 
 // everything is the choice of every tool the token allows.

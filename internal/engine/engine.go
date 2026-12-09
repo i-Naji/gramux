@@ -54,6 +54,16 @@ type ChatWaiter interface {
 	WaitMessages(ctx context.Context, a Account, chatID string, afterID int, wait time.Duration) (msgs []ChatMessage, newest int, err error)
 }
 
+// ChatMarker marks chats of the list as read or unread, as the owner does
+// in their own app. Marking as read sends read receipts: the other side
+// sees its messages read.
+type ChatMarker interface {
+	// MarkRead marks the messages up to upToID as read; 0 marks them all.
+	MarkRead(ctx context.Context, a Account, chatID string, upToID int) error
+	// MarkUnread sets the chat's "mark as unread".
+	MarkUnread(ctx context.Context, a Account, chatID string) error
+}
+
 // ChatExtras is the rest of what the service does in the account's chats.
 type ChatExtras interface {
 	// WaitAny returns the new messages the account's updates bring to the
@@ -82,6 +92,7 @@ type Chats interface {
 	ChatReader
 	ChatSearcher
 	ChatWaiter
+	ChatMarker
 	Directory
 	ChatExtras
 }

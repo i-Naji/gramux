@@ -90,6 +90,26 @@ func TestATokenThatReadsChatsListsThem(t *testing.T) {
 	}
 }
 
+// Each scope that acts on chats needs the list it acts on.
+func TestChatScopesNeedTheirLists(t *testing.T) {
+	for _, c := range []struct {
+		scope, list string
+	}{
+		{"mark", `"read_chats": ["user:5"]`},
+	} {
+		with := strings.Replace(valid, `"scopes": ["chats"]}`,
+			`"scopes": ["chats", "read", "`+c.scope+`"], "read_chats": ["user:5"]}`, 1)
+		if _, err := config.Load(write(t, with)); err != nil {
+			t.Errorf("%s with its list: %v", c.scope, err)
+		}
+		without := strings.Replace(valid, `"scopes": ["chats"]}`,
+			`"scopes": ["chats", "`+c.scope+`"]}`, 1)
+		if _, err := config.Load(write(t, without)); err == nil {
+			t.Errorf("%s without %s was accepted", c.scope, c.list)
+		}
+	}
+}
+
 // A light account shares a session with an app, so it names one.
 func TestALightAccountSharesASession(t *testing.T) {
 	body := strings.Replace(valid, `"accounts": [{"tenant": "home", "id": "main"}]`,

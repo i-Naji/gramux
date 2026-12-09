@@ -11,6 +11,7 @@ import (
 type waitAllArgs struct {
 	Account     string `json:"account" jsonschema:"the Telegram account"`
 	WaitSeconds int    `json:"wait_seconds,omitempty" jsonschema:"default 30, at most 50"`
+	outputArgs
 }
 
 // others and asked end a description; the server's instructions say it in full.

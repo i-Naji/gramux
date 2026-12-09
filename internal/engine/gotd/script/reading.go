@@ -173,6 +173,69 @@ func (s *Server) searchGlobal(req *tg.MessagesSearchGlobalRequest) *tg.MessagesM
 	return out
 }
 
+// readHistory answers messages.readHistory for a person or a basic group.
+func (s *Server) readHistory(req *tg.MessagesReadHistoryRequest) (*tg.MessagesAffectedMessages, bool, error) {
+	key, handled, err := s.dialogKey(req.Peer)
+	if !handled || err != nil {
+		return nil, handled, err
+	}
+	s.calls["read_history"]++
+	d := s.dialogs[key]
+	d.readIn = max(d.readIn, req.MaxID)
+	d.unread = d.unreadAfter(d.readIn)
+	s.pts++
+	return &tg.MessagesAffectedMessages{Pts: s.pts, PtsCount: 1}, true, nil
+}
+
+// channelReadHistory answers channels.readHistory for a supergroup or
+// channel of the list.
+func (s *Server) channelReadHistory(req *tg.ChannelsReadHistoryRequest) (bool, error) {
+	in, ok := req.Channel.(*tg.InputChannel)
+	if !ok {
+		return false, nil
+	}
+	d := s.dialogs["channel:"+itoa(in.ChannelID)]
+	if d == nil {
+		return false, nil
+	}
+	if in.AccessHash != hashOf(in.ChannelID) {
+		return true, rpc("CHANNEL_INVALID")
+	}
+	s.calls["read_history"]++
+	d.readIn = max(d.readIn, req.MaxID)
+	d.unread = d.unreadAfter(d.readIn)
+	return true, nil
+}
+
+// markDialogUnread answers messages.markDialogUnread for a chat of the list.
+func (s *Server) markDialogUnread(req *tg.MessagesMarkDialogUnreadRequest) (bool, error) {
+	in, ok := req.Peer.(*tg.InputDialogPeer)
+	if !ok {
+		return true, rpc("PEER_ID_INVALID")
+	}
+	key, handled, err := s.dialogKey(in.Peer)
+	if !handled || err != nil {
+		return handled, err
+	}
+	s.calls["mark_unread"]++
+	s.dialogs[key].marked = req.Unread
+	return true, nil
+}
+
+// Unread is how many messages Telegram counts as unread in a chat.
+func (s *Server) Unread(key string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.dialogs[key].unread
+}
+
+// Marked reports whether a chat carries the owner's "mark as unread".
+func (s *Server) Marked(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.dialogs[key].marked
+}
+
 // Say puts a text message in a private chat and returns its ID.
 func (s *Server) Say(peerID int64, text string) int {
 	s.mu.Lock()

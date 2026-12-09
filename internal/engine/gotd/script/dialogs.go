@@ -248,6 +248,17 @@ func (s *Server) dialogKey(peer tg.InputPeerClass) (key string, handled bool, er
 	return key, true, nil
 }
 
+// unreadAfter counts the messages of a chat the account received after an ID.
+func (d *dialog) unreadAfter(id int) int {
+	n := 0
+	for _, m := range d.msgs {
+		if m.ID > id && !m.Out {
+			n++
+		}
+	}
+	return n
+}
+
 func (s *Server) post(peerID int64, m *tg.Message) int {
 	key := "user:" + itoa(peerID)
 	d := s.dialogs[key]

@@ -182,6 +182,9 @@ type SearchQuery struct {
 	From string
 	// Filter keeps to one kind: a SearchFilters key.
 	Filter string
+	// Since and Until, when set, keep to messages sent from Since and
+	// before Until.
+	Since, Until time.Time
 }
 
 // FoundMessage is a message found by a search across chats.
@@ -206,6 +209,9 @@ type GlobalQuery struct {
 	Filter string
 	Cursor string
 	Limit  int
+	// Since and Until, when set, keep to messages sent from Since and
+	// before Until.
+	Since, Until time.Time
 }
 
 // GlobalPage is one page of a search across chats, newest first. Next is

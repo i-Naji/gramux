@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
 )
@@ -16,12 +17,14 @@ type SearchQuery struct {
 	Text string `json:"q"`
 	// From keeps to one person's messages; Media, MentionsMe and Pinned
 	// to one kind, at most one of them.
-	From       string `json:"from,omitempty"`
-	Media      string `json:"media,omitempty"`
-	MentionsMe bool   `json:"mentions_me,omitempty"`
-	Pinned     bool   `json:"pinned,omitempty"`
-	BeforeID   int    `json:"before_id,omitempty"`
-	Limit      int    `json:"limit,omitempty"`
+	From       string    `json:"from,omitempty"`
+	Media      string    `json:"media,omitempty"`
+	MentionsMe bool      `json:"mentions_me,omitempty"`
+	Pinned     bool      `json:"pinned,omitempty"`
+	BeforeID   int       `json:"before_id,omitempty"`
+	Limit      int       `json:"limit,omitempty"`
+	Since      time.Time `json:"since,omitzero"`
+	Until      time.Time `json:"until,omitzero"`
 }
 
 // SearchView is a page of a search in one chat, newest first. Pass
@@ -34,11 +37,13 @@ type SearchView struct {
 
 // GlobalSearch selects messages across the account's chats.
 type GlobalSearch struct {
-	Text   string `json:"q"`
-	Media  string `json:"media,omitempty"`
-	Kind   string `json:"kind,omitempty"`
-	Cursor string `json:"cursor,omitempty"`
-	Limit  int    `json:"limit,omitempty"`
+	Text   string    `json:"q"`
+	Media  string    `json:"media,omitempty"`
+	Kind   string    `json:"kind,omitempty"`
+	Cursor string    `json:"cursor,omitempty"`
+	Limit  int       `json:"limit,omitempty"`
+	Since  time.Time `json:"since,omitzero"`
+	Until  time.Time `json:"until,omitzero"`
 }
 
 // FoundMessage is a message found across chats, with the chat it is in.
@@ -124,7 +129,7 @@ func (s *Service) ChatSearch(ctx context.Context, g Grant, account, chat string,
 	if limit == 0 {
 		limit = HistoryPage
 	}
-	ms, err := s.Chats.SearchChat(ctx, a, chat, engine.SearchQuery{Text: q.Text, BeforeID: q.BeforeID, Limit: min(limit, MaxHistoryPage),
+	ms, err := s.Chats.SearchChat(ctx, a, chat, engine.SearchQuery{Text: q.Text, BeforeID: q.BeforeID, Limit: min(limit, MaxHistoryPage), Since: q.Since, Until: q.Until,
 		From: q.From, Filter: filter})
 	if err != nil {
 		return SearchView{}, err
@@ -175,7 +180,7 @@ func (s *Service) SearchAll(ctx context.Context, g Grant, account string, q Glob
 	if limit == 0 {
 		limit = HistoryPage
 	}
-	page, err := s.Chats.SearchAll(ctx, a, engine.GlobalQuery{Text: q.Text, Kind: q.Kind, Cursor: q.Cursor, Limit: min(limit, MaxHistoryPage),
+	page, err := s.Chats.SearchAll(ctx, a, engine.GlobalQuery{Text: q.Text, Kind: q.Kind, Cursor: q.Cursor, Limit: min(limit, MaxHistoryPage), Since: q.Since, Until: q.Until,
 		Filter: filter})
 	if errors.Is(err, engine.ErrUnknownCursor) {
 		return GlobalView{}, bad("cursor", "is not a cursor this service gave")

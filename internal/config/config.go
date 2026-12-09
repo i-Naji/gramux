@@ -283,6 +283,9 @@ func (c *Config) check() error {
 			}
 			g.Expires = at
 		}
+		if g.Can(app.ScopeMark) && len(t.ReadChats) == 0 {
+			return fmt.Errorf("token %s: the %s scope marks the chats on read_chats; list them", t.Name, app.ScopeMark)
+		}
 		c.grants[t.SHA256] = g
 	}
 	return nil

@@ -30,6 +30,8 @@ type chatReadArgs struct {
 	BeforeID int    `json:"before_id,omitempty" jsonschema:"older than this id; pass oldest_id for more"`
 	AfterID  int    `json:"after_id,omitempty" jsonschema:"newer than this id"`
 	Limit    int    `json:"limit,omitempty" jsonschema:"default 20, at most 100"`
+	windowArgs
+	outputArgs
 }
 
 type accessArgs struct {
@@ -54,9 +56,20 @@ func tool[In any](s *toolbox, t *mcp.Tool, call func(ctx context.Context, in In)
 		return
 	}
 	mcp.AddTool(s.Server, t, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
+		sh, shaped := any(in).(shaper)
+		if shaped {
+			if err := sh.output().check(); err != nil {
+				return s.failed(err)
+			}
+		}
 		v, err := call(ctx, in)
 		if err != nil {
 			return s.failed(err)
+		}
+		if shaped {
+			if v, err = sh.output().shape(v); err != nil {
+				return s.failed(err)
+			}
 		}
 		return done(v)
 	})
@@ -117,13 +130,23 @@ func server(svc *app.Service, g app.Grant, choice string) *toolbox {
 			Description: "A page of a chat's messages, oldest first: the newest page unless before_id or after_id is given. Says who wrote each and what media it carries. Marks nothing read." + others,
 			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: yes()},
 		}, func(ctx context.Context, in chatReadArgs) (any, error) {
-			return svc.ChatRead(ctx, g, in.Account, in.Chat, app.HistoryQuery{BeforeID: in.BeforeID, AfterID: in.AfterID, Limit: in.Limit})
+			since, until, err := in.window(svc)
+			if err != nil {
+				return nil, err
+			}
+			return svc.ChatRead(ctx, g, in.Account, in.Chat, app.HistoryQuery{BeforeID: in.BeforeID, AfterID: in.AfterID, Limit: in.Limit, Since: since, Until: until})
 		})
 	}
 	extraTools(s, svc, g)
 	if g.Can(app.ScopeRead) {
 		searchTools(s, svc, g)
 		waitTool(s, svc, g)
+	}
+	if g.Can(app.ScopeChats) && g.Can(app.ScopeRead) {
+		inboxTool(s, svc, g)
+	}
+	if g.Can(app.ScopeMark) {
+		markTool(s, svc, g)
 	}
 	return s
 }

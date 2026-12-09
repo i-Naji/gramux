@@ -144,3 +144,20 @@ func (c *Client) cachedChat(ctx context.Context, kind string, id int64) (chats.C
 	}
 	return chats.Chat{}, false, nil
 }
+
+// Forget stale metadata after a light-mode mutation. The next listing
+// comes from Telegram and a targeted lookup can refresh it immediately.
+func (c *Client) invalidateLight(id string) bool {
+	if !c.Light {
+		return false
+	}
+	c.glanceMu.Lock()
+	defer c.glanceMu.Unlock()
+	c.glanced = time.Time{}
+	c.recentMu.Lock()
+	defer c.recentMu.Unlock()
+	for _, page := range c.recent {
+		delete(page, id)
+	}
+	return true
+}

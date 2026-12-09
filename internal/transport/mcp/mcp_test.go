@@ -69,7 +69,7 @@ func TestTheToolListFollowsTheCallersScopes(t *testing.T) {
 	}
 	sort.Strings(names)
 	// The owner's token has every scope but interact.
-	if want := "access chats read search search_global wait wait_all"; strings.Join(names, " ") != want {
+	if want := "access chat_mark chats inbox read search search_global wait wait_all"; strings.Join(names, " ") != want {
 		t.Errorf("tools = %v, want %s", names, want)
 	}
 	if got := strings.Join(toolNames(t, w, AgentToken), " "); got != "access" {

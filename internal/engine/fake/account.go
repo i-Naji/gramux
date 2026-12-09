@@ -4,8 +4,32 @@ import (
 	"context"
 	"fmt"
 	"github.com/i-Naji/gramux/internal/engine"
+	"strconv"
 	"strings"
 )
+
+// MarkRead implements engine.ChatMarker; LastMark records it.
+func (e *Engine) MarkRead(_ context.Context, a engine.Account, chatID string, upToID int) error {
+	return e.mark(a, chatID, "read:"+strconv.Itoa(upToID))
+}
+
+// MarkUnread implements engine.ChatMarker; LastMark records it.
+func (e *Engine) MarkUnread(_ context.Context, a engine.Account, chatID string) error {
+	return e.mark(a, chatID, "unread")
+}
+
+func (e *Engine) mark(a engine.Account, chatID, how string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.gate(a, "mark"); err != nil {
+		return err
+	}
+	if !e.listed(chatID) {
+		return fmt.Errorf("%w: %s is not in the chat list", engine.ErrNotFound, chatID)
+	}
+	e.LastMark = chatID + " " + how
+	return nil
+}
 
 // public is a channel outside the list that names find.
 var public = engine.Found{ID: "channel:900", Kind: "channel", Title: "News", Username: "news_channel"}

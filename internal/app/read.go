@@ -26,6 +26,10 @@ type HistoryQuery struct {
 	BeforeID int `json:"before_id,omitempty"`
 	AfterID  int `json:"after_id,omitempty"`
 	Limit    int `json:"limit,omitempty"`
+	// Since and Until, when set, read the messages sent in that window:
+	// see Window.
+	Since time.Time `json:"since,omitzero"`
+	Until time.Time `json:"until,omitzero"`
 }
 
 // ChatView is a page of a chat, oldest first. Pass OldestID as before_id to
@@ -37,6 +41,8 @@ type ChatView struct {
 	Messages []ChatMessage `json:"messages"`
 	OldestID int           `json:"oldest_id,omitempty"`
 	NewestID int           `json:"newest_id,omitempty"`
+	// Window is the coverage of a read over a time window.
+	Window *Window `json:"window,omitempty"`
 }
 
 func (g Grant) readable(chat string) bool {
@@ -60,6 +66,10 @@ func (s *Service) ChatRead(ctx context.Context, g Grant, account, chat string, q
 	}
 	if q.AfterID > 0 && q.BeforeID > 0 {
 		return ChatView{}, bad("after_id", "cannot combine with before_id")
+	}
+	if !q.Since.IsZero() || !q.Until.IsZero() {
+		view, err = s.windowRead(ctx, a, chat, q)
+		return view, err
 	}
 	asked, err := q.ask()
 	if err != nil {
@@ -167,11 +177,4 @@ func (s *Service) WaitAll(ctx context.Context, g Grant, account string, q WaitAl
 		}
 	}
 	return view, nil
-}
-
-func size(asked, byDefault, most int) int {
-	if asked == 0 {
-		return byDefault
-	}
-	return min(asked, most)
 }

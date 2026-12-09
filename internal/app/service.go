@@ -3,6 +3,7 @@ package app
 import (
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
 )
@@ -12,6 +13,7 @@ type Service struct {
 	// Accounts are the Telegram accounts this instance serves.
 	Accounts map[engine.Account]bool
 	Light    map[engine.Account]bool
+	Now      func() time.Time
 	// Login connects accounts to Telegram. It is nil when the engine has
 	// no login of its own.
 	Login engine.Login

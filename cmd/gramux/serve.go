@@ -104,8 +104,8 @@ func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*i
 	}
 
 	svc := &app.Service{
-		Accounts: cfg.Accounts(),
-		Login:    login, Chats: chat,
+		Accounts: cfg.Accounts(), Now: time.Now,
+		Login: login, Chats: chat,
 
 		Log: log,
 	}

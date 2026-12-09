@@ -106,7 +106,7 @@ func (e *Engine) SearchChat(_ context.Context, a engine.Account, chatID string, 
 	ms := e.alice()
 	for i := len(ms) - 1; i >= 0; i-- {
 		m := ms[i]
-		if (q.BeforeID == 0 || m.ID < q.BeforeID) && strings.Contains(m.Text, q.Text) && (q.Limit == 0 || len(out) < q.Limit) {
+		if (q.BeforeID == 0 || m.ID < q.BeforeID) && strings.Contains(m.Text, q.Text) && (q.Limit == 0 || len(out) < q.Limit) && within(m.Date, q.Since, q.Until) {
 			out = append(out, m)
 		}
 	}
@@ -138,7 +138,7 @@ func (e *Engine) SearchAll(_ context.Context, a engine.Account, q engine.GlobalQ
 	for i := len(all) - 1; i >= 0; i-- {
 		f := all[i]
 		kind := map[byte]string{'u': "user", 'c': "group"}[f.Chat[0]]
-		if strings.Contains(f.Text, q.Text) && (q.Kind == "" || q.Kind == kind) {
+		if strings.Contains(f.Text, q.Text) && (q.Kind == "" || q.Kind == kind) && within(f.Date, q.Since, q.Until) {
 			page.Messages = append(page.Messages, f)
 		}
 	}

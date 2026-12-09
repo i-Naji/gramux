@@ -27,6 +27,8 @@ type Engine struct {
 	// chats.
 	LastSearch engine.SearchQuery
 	LastGlobal engine.GlobalQuery
+	// LastMark is the last chat marked, and how: "user:501 read:0".
+	LastMark string
 	// LastWait is how long the last wait for messages was asked to last.
 	LastWait  time.Duration
 	long      []engine.ChatMessage
@@ -168,6 +170,7 @@ var (
 	_ engine.ChatReader   = (*Engine)(nil)
 	_ engine.ChatSearcher = (*Engine)(nil)
 	_ engine.ChatWaiter   = (*Engine)(nil)
+	_ engine.ChatMarker   = (*Engine)(nil)
 	_ engine.Directory    = (*Engine)(nil)
 	_ engine.ChatExtras   = (*Engine)(nil)
 )

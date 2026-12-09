@@ -16,6 +16,8 @@ type chatSearchArgs struct {
 	BeforeID int    `json:"before_id,omitempty" jsonschema:"pass next_before_id for more"`
 	Limit    int    `json:"limit,omitempty" jsonschema:"default 20, at most 100"`
 	searchFilterArgs
+	windowArgs
+	outputArgs
 }
 
 // searchFilterArgs keep a search to one person or one kind of message.
@@ -31,6 +33,7 @@ type waitArgs struct {
 	Chat        string `json:"chat,omitempty" jsonschema:"id, such as user:123"`
 	AfterID     int    `json:"after_id,omitempty" jsonschema:"pass newest_id of the last wait; without it, from now"`
 	WaitSeconds int    `json:"wait_seconds,omitempty" jsonschema:"default 30, at most 50"`
+	outputArgs
 }
 
 type globalSearchArgs struct {
@@ -39,6 +42,8 @@ type globalSearchArgs struct {
 	Kind    string `json:"kind,omitempty" jsonschema:"user, group or channel"`
 	Cursor  string `json:"cursor,omitempty" jsonschema:"next of the page before"`
 	Limit   int    `json:"limit,omitempty" jsonschema:"default 20, at most 100"`
+	windowArgs
+	outputArgs
 }
 
 // searchTools offers searches on Telegram's servers to a caller with the
@@ -50,13 +55,17 @@ func searchTools(s *toolbox, svc *app.Service, g app.Grant) {
 		Description: "Search one chat, or all without chat. q is optional with a filter; from, mentions_me, pinned need chat." + others,
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: yes()},
 	}, func(ctx context.Context, in chatSearchArgs) (any, error) {
+		since, until, err := in.window(svc)
+		if err != nil {
+			return nil, err
+		}
 		if in.Chat == "" {
 			if in.From != "" || in.MentionsMe || in.Pinned {
 				return nil, &app.InputError{Field: "chat", Problem: "is needed for from, mentions_me and pinned"}
 			}
-			return svc.SearchAll(ctx, g, in.Account, app.GlobalSearch{Text: in.Text, Media: in.Media, Cursor: in.Cursor, Limit: in.Limit})
+			return svc.SearchAll(ctx, g, in.Account, app.GlobalSearch{Text: in.Text, Media: in.Media, Cursor: in.Cursor, Limit: in.Limit, Since: since, Until: until})
 		}
-		return svc.ChatSearch(ctx, g, in.Account, in.Chat, app.SearchQuery{Text: in.Text, BeforeID: in.BeforeID, Limit: in.Limit,
+		return svc.ChatSearch(ctx, g, in.Account, in.Chat, app.SearchQuery{Text: in.Text, BeforeID: in.BeforeID, Limit: in.Limit, Since: since, Until: until,
 			From: in.From, Media: in.Media, MentionsMe: in.MentionsMe, Pinned: in.Pinned})
 	})
 	tool(s, &mcp.Tool{
@@ -66,7 +75,11 @@ func searchTools(s *toolbox, svc *app.Service, g app.Grant) {
 			"still have next." + others,
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: yes()},
 	}, func(ctx context.Context, in globalSearchArgs) (any, error) {
-		return svc.SearchAll(ctx, g, in.Account, app.GlobalSearch{Text: in.Text, Kind: in.Kind, Cursor: in.Cursor, Limit: in.Limit})
+		since, until, err := in.window(svc)
+		if err != nil {
+			return nil, err
+		}
+		return svc.SearchAll(ctx, g, in.Account, app.GlobalSearch{Text: in.Text, Kind: in.Kind, Cursor: in.Cursor, Limit: in.Limit, Since: since, Until: until})
 	})
 }
 
