@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 	"unicode"
+	"unicode/utf16"
 
 	"github.com/i-Naji/gramux/internal/actions"
 	"github.com/i-Naji/gramux/internal/engine"
@@ -40,7 +41,7 @@ type ActionResult struct {
 	// again and this is the first outcome.
 	Repeated  bool `json:"repeated,omitempty"`
 	MessageID int  `json:"message_id,omitempty"` // the message sent
-	// MessageIDs are the parts of a long text that went out as several messages.
+	// MessageIDs are the messages a forward made, in the order asked.
 	MessageIDs []int `json:"message_ids,omitempty"`
 	// Messages are the bot's messages that arrived or changed since.
 	Messages []ChatMessage `json:"messages,omitempty"`
@@ -161,3 +162,5 @@ func (s *Service) note(what string, err error, attrs ...any) {
 		s.Log.Error(what, append(attrs, "err", err)...)
 	}
 }
+
+func units(s string) int { return len(utf16.Encode([]rune(s))) }

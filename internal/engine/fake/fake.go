@@ -36,7 +36,9 @@ type Engine struct {
 	LastWait time.Duration
 	// LastReply is the message the last send to a chat answered.
 	LastReply int
-	sent      map[int]sentMessage // messages sent to chats, by ID
+	// LastReaction is the last reaction set: "user:502 20 👍".
+	LastReaction string
+	sent         map[int]sentMessage // messages sent to chats, by ID
 	// LastOptions went with the last send to a chat.
 	LastOptions engine.SendOptions
 	long        []engine.ChatMessage
@@ -176,12 +178,13 @@ func New(f *fixture.Fixture) *Engine {
 }
 
 var (
-	_ engine.ChatList     = (*Engine)(nil)
-	_ engine.ChatReader   = (*Engine)(nil)
-	_ engine.ChatSearcher = (*Engine)(nil)
-	_ engine.ChatWaiter   = (*Engine)(nil)
-	_ engine.ChatMarker   = (*Engine)(nil)
-	_ engine.ChatSender   = (*Engine)(nil)
-	_ engine.Directory    = (*Engine)(nil)
-	_ engine.ChatExtras   = (*Engine)(nil)
+	_ engine.ChatList      = (*Engine)(nil)
+	_ engine.ChatReader    = (*Engine)(nil)
+	_ engine.ChatSearcher  = (*Engine)(nil)
+	_ engine.ChatWaiter    = (*Engine)(nil)
+	_ engine.ChatMarker    = (*Engine)(nil)
+	_ engine.ChatSender    = (*Engine)(nil)
+	_ engine.MessageEditor = (*Engine)(nil)
+	_ engine.Directory     = (*Engine)(nil)
+	_ engine.ChatExtras    = (*Engine)(nil)
 )

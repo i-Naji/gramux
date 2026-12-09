@@ -293,12 +293,3 @@ func TestTheChatListCanLeaveOutMutedChats(t *testing.T) {
 		t.Errorf("chats not muted: %+v", loud.Chats)
 	}
 }
-
-func listedLane(t *testing.T) (*script.Lane, *script.Server) {
-	t.Helper()
-	l := lane(t, filepath.Join(t.TempDir(), "svc.db"))
-	if _, err := l.Engine.Chats(ctx, t1, engine.ChatQuery{}); err != nil {
-		t.Fatal(err)
-	}
-	return l, l.Servers[t1]
-}

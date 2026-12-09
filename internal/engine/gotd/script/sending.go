@@ -2,6 +2,7 @@ package script
 
 import (
 	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
 )
 
 // dialogSend answers messages.sendMessage to a person or a basic group of
@@ -69,4 +70,159 @@ func (s *Server) ReplyOf(id int) int {
 		return h.ReplyToMsgID
 	}
 	return 0
+}
+
+// Text is the text of a message of a person's or group's chat; "" when
+// there is no such message.
+func (s *Server) Text(id int) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if d, i := s.find(id); d != nil {
+		return d.msgs[i].Message
+	}
+	return ""
+}
+
+// Revoked reports whether the last deletion was for everyone.
+func (s *Server) Revoked() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.revoked
+}
+
+// Reaction is the account's reaction to a message.
+func (s *Server) Reaction(id int) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reactions[id]
+}
+
+// editMessage answers messages.editMessage in a person's or group's chat.
+func (s *Server) editMessage(req *tg.MessagesEditMessageRequest) (tg.UpdatesClass, bool, error) {
+	key, handled, err := s.dialogKey(req.Peer)
+	if !handled || err != nil {
+		return nil, handled, err
+	}
+	d, i := s.find(req.ID)
+	if d == nil || d.key() != key {
+		return nil, true, rpc("MESSAGE_ID_INVALID")
+	}
+	m := d.msgs[i]
+	text, _ := req.GetMessage()
+	switch {
+	case !m.Out:
+		return nil, true, tgerr.New(403, "MESSAGE_AUTHOR_REQUIRED")
+	case text == m.Message:
+		return nil, true, rpc("MESSAGE_NOT_MODIFIED")
+	}
+	s.calls["edit"]++
+	m.Message = text
+	m.SetEditDate(int(s.f.Now.Unix()))
+	s.pts++
+	return &tg.Updates{Updates: []tg.UpdateClass{&tg.UpdateEditMessage{Message: m, Pts: s.pts, PtsCount: 1}}, Date: 1}, true, nil
+}
+
+// deleteMessages answers messages.deleteMessages for the chats of people
+// and basic groups.
+func (s *Server) deleteMessages(req *tg.MessagesDeleteMessagesRequest) *tg.MessagesAffectedMessages {
+	for _, id := range req.ID {
+		if d, i := s.find(id); d != nil {
+			d.msgs = append(d.msgs[:i], d.msgs[i+1:]...)
+			s.calls["delete"]++
+		}
+	}
+	s.revoked = req.Revoke
+	s.pts++
+	return &tg.MessagesAffectedMessages{Pts: s.pts, PtsCount: len(req.ID)}
+}
+
+// channelDelete answers channels.deleteMessages for a supergroup of the list.
+func (s *Server) channelDelete(req *tg.ChannelsDeleteMessagesRequest) (*tg.MessagesAffectedMessages, bool, error) {
+	d, handled, err := s.dialogChannel(req.Channel)
+	if !handled || err != nil {
+		return nil, handled, err
+	}
+	s.calls["channel_delete"]++
+	kept := d.msgs[:0]
+	for _, m := range d.msgs {
+		gone := false
+		for _, id := range req.ID {
+			gone = gone || m.ID == id
+		}
+		if !gone {
+			kept = append(kept, m)
+		}
+	}
+	d.msgs = kept
+	d.pts++
+	return &tg.MessagesAffectedMessages{Pts: d.pts, PtsCount: len(req.ID)}, true, nil
+}
+
+// forwardMessages answers messages.forwardMessages between chats of people
+// and basic groups. Identifiers used before are refused as duplicates.
+func (s *Server) forwardMessages(req *tg.MessagesForwardMessagesRequest) (tg.UpdatesClass, bool, error) {
+	fromKey, handled, err := s.dialogKey(req.FromPeer)
+	if !handled || err != nil {
+		return nil, handled, err
+	}
+	toKey, handled, err := s.dialogKey(req.ToPeer)
+	if !handled || err != nil {
+		return nil, true, err
+	}
+	if len(req.ID) != len(req.RandomID) {
+		return nil, true, rpc("RANDOM_ID_INVALID")
+	}
+	for _, r := range req.RandomID {
+		if _, used := s.sink[r]; used {
+			return nil, true, rpc("RANDOM_ID_DUPLICATE")
+		}
+	}
+	to := s.dialogs[toKey]
+	out := &tg.Updates{Date: 1}
+	for i, id := range req.ID {
+		d, at := s.find(id)
+		if d == nil || d.key() != fromKey {
+			return nil, true, rpc("MESSAGE_ID_INVALID")
+		}
+		s.nextMsg++
+		s.pts++
+		m := &tg.Message{ID: s.nextMsg, Out: true, PeerID: to.peer, Message: d.msgs[at].Message, Date: int(s.f.Now.Unix())}
+		m.SetFwdFrom(tg.MessageFwdHeader{FromID: d.peer, Date: d.msgs[at].Date})
+		to.msgs = append(to.msgs, m)
+		s.sink[req.RandomID[i]] = m.ID
+		s.calls["forward:"+toKey]++
+		out.Updates = append(out.Updates, &tg.UpdateMessageID{ID: m.ID, RandomID: req.RandomID[i]},
+			&tg.UpdateNewMessage{Message: m, Pts: s.pts, PtsCount: 1})
+	}
+	return out, true, nil
+}
+
+// sendReaction answers messages.sendReaction in a person's or group's chat.
+func (s *Server) sendReaction(req *tg.MessagesSendReactionRequest) (tg.UpdatesClass, bool, error) {
+	key, handled, err := s.dialogKey(req.Peer)
+	if !handled || err != nil {
+		return nil, handled, err
+	}
+	if d, _ := s.find(req.MsgID); d == nil || d.key() != key {
+		return nil, true, rpc("MESSAGE_ID_INVALID")
+	}
+	if s.dialogs[key].self {
+		// Reactions in Saved Messages are tags, a Premium feature.
+		return nil, true, tgerr.New(403, "PREMIUM_ACCOUNT_REQUIRED")
+	}
+	if s.reactions == nil {
+		s.reactions = map[int]string{}
+	}
+	list, _ := req.GetReaction()
+	if len(list) == 0 {
+		delete(s.reactions, req.MsgID)
+		return &tg.Updates{Date: 1}, true, nil
+	}
+	e, ok := list[0].(*tg.ReactionEmoji)
+	allowed := map[string]bool{"👍": true, "👎": true, "❤": true, "🔥": true, "😁": true}
+	if !ok || !allowed[e.Emoticon] {
+		return nil, true, rpc("REACTION_INVALID")
+	}
+	s.reactions[req.MsgID] = e.Emoticon
+	return &tg.Updates{Date: 1}, true, nil
 }

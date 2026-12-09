@@ -87,6 +87,26 @@ type Directory interface {
 	ResolveName(ctx context.Context, a Account, username string) (Found, error)
 }
 
+// MessageEditor changes messages in chats of the list. ErrRejected means
+// Telegram, or the engine, refused: the message is not the account's to
+// change, or the change is not allowed.
+type MessageEditor interface {
+	// EditMessage replaces the text of one of the account's own messages.
+	// Text that is already the message's changes nothing and is no error.
+	EditMessage(ctx context.Context, a Account, chatID string, msgID int, text string) error
+	// DeleteMessages deletes the account's own messages for everyone. If
+	// any of them is not the account's, or not in the chat, nothing is
+	// deleted.
+	DeleteMessages(ctx context.Context, a Account, chatID string, ids []int) error
+	// Forward forwards messages of one chat to another under the
+	// identifiers firstID, firstID+1, ..., one per message, which the
+	// caller stored first, and returns the new messages' IDs.
+	// ErrDuplicateSend means the identifiers were used before.
+	Forward(ctx context.Context, a Account, fromChat string, ids []int, toChat string, firstID int64) (msgIDs []int, err error)
+	// React sets the account's reaction to a message; "" takes it away.
+	React(ctx context.Context, a Account, chatID string, msgID int, emoji string) error
+}
+
 // Self is an engine that knows an account's own user. Its chat, "user:N",
 // is the account's Saved Messages.
 type Self interface {
@@ -102,6 +122,12 @@ type Chats interface {
 	ChatWaiter
 	ChatMarker
 	ChatSender
+	MessageEditor
 	Directory
 	ChatExtras
+}
+
+// Copier forwards messages without their author, as new messages.
+type Copier interface {
+	Copy(ctx context.Context, a Account, fromChat string, ids []int, toChat string, firstID int64) ([]int, error)
 }

@@ -118,6 +118,7 @@ func TestChatScopesNeedTheirLists(t *testing.T) {
 		scope, list string
 	}{
 		{"mark", `"read_chats": ["user:5"]`},
+		{"delete", `"send_to": ["user:5"]`},
 	} {
 		with := strings.Replace(valid, `"scopes": ["chats"]}`,
 			`"scopes": ["chats", "read", "send", "`+c.scope+`"], "read_chats": ["user:5"], "send_to": ["user:5"]}`, 1)

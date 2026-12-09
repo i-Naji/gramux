@@ -172,6 +172,7 @@ func server(svc *app.Service, g app.Grant, choice string) *toolbox {
 			return svc.ChatSend(ctx, g, in.Account, in.Chat, app.ChatSendRequest{Text: in.Text, ReplyTo: in.ReplyTo,
 				IdempotencyKey: in.IdempotencyKey, Format: in.Format})
 		})
+		messageTools(s, svc, g)
 	}
 	return s
 }

@@ -278,6 +278,20 @@ func (s *Server) LastText(peerID int64) string {
 	return ""
 }
 
+// GroupSays puts a message in a supergroup of the list, the account's own
+// when out, and returns its ID.
+func (s *Server) GroupSays(channelID int64, text string, out bool) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d := s.dialogs["channel:"+itoa(channelID)]
+	m := &tg.Message{ID: d.top().ID + 1, Out: out, PeerID: d.peer, Message: text, Date: int(s.f.Now.Unix())}
+	if !out {
+		m.FromID = &tg.PeerUser{UserID: 501}
+	}
+	d.msgs = append(d.msgs, m)
+	return m.ID
+}
+
 // channelMessages answers channels.getMessages for a supergroup of the list.
 func (s *Server) channelMessages(req *tg.ChannelsGetMessagesRequest) (tg.MessagesMessagesClass, bool, error) {
 	d, handled, err := s.dialogChannel(req.Channel)
@@ -302,4 +316,23 @@ func (s *Server) channelMessages(req *tg.ChannelsGetMessagesRequest) (tg.Message
 	}
 	_, out.Chats = s.entities(d.key())
 	return out, true, nil
+}
+
+// SavedForward puts a forwarded post in the account's own Saved Messages,
+// which it creates when needed. Like Telegram it is not marked outgoing:
+// it shows the post's origin.
+func (s *Server) SavedForward(self int64, text string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := "user:" + itoa(self)
+	d := s.dialogs[key]
+	if d == nil {
+		d = &dialog{peer: &tg.PeerUser{UserID: self}, title: "Me", self: true}
+		s.dialogs[key] = d
+	}
+	s.nextMsg++
+	m := &tg.Message{ID: s.nextMsg, PeerID: d.peer, Message: text, Date: int(s.f.Now.Unix())}
+	m.SetFwdFrom(tg.MessageFwdHeader{FromID: &tg.PeerChannel{ChannelID: 702}, Date: int(s.f.Now.Unix())})
+	d.msgs = append(d.msgs, m)
+	return m.ID
 }

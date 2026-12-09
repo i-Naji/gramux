@@ -25,7 +25,7 @@ const defaultSet = "core"
 
 var sets = map[string][]string{
 	defaultSet: {"chats", "read", "search", "send", "wait", "inbox"},
-	"manage":   {"chat_mark"},
+	"manage":   {"chat_mark", "message_edit", "message_delete", "message_react"},
 	"watch":    {"wait", "wait_all", "inbox", "pending_replies"},
 }
 

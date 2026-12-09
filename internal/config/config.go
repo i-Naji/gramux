@@ -299,6 +299,9 @@ func (c *Config) check() error {
 			}
 			g.Expires = at
 		}
+		if g.Can(app.ScopeDelete) && len(t.SendTo) == 0 {
+			return fmt.Errorf("token %s: the %s scope deletes in the chats on send_to; list them", t.Name, app.ScopeDelete)
+		}
 		if g.Can(app.ScopeMark) && len(t.ReadChats) == 0 {
 			return fmt.Errorf("token %s: the %s scope marks the chats on read_chats; list them", t.Name, app.ScopeMark)
 		}

@@ -200,3 +200,11 @@ func (e *Engine) WaitAny(_ context.Context, a engine.Account, _ func(string) boo
 func within(t, since, until time.Time) bool {
 	return (since.IsZero() || !t.Before(since)) && (until.IsZero() || t.Before(until))
 }
+
+// Copy implements engine.Copier like Forward.
+func (e *Engine) Copy(ctx context.Context, a engine.Account, fromChat string, ids []int, toChat string, firstID int64) ([]int, error) {
+	e.mu.Lock()
+	e.Calls["copy"]++
+	e.mu.Unlock()
+	return e.Forward(ctx, a, fromChat, ids, toChat, firstID)
+}

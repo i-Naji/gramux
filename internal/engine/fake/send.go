@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/format"
 )
 
 // sentMessage is a message the account sent to a chat of the list.
-type sentMessage struct{}
+type sentMessage struct{ chat string }
 
 // SendTo implements engine.ChatSender for the chats of the fixture's list.
 func (e *Engine) SendTo(_ context.Context, a engine.Account, chatID string, id int64, text string, o engine.SendOptions) (int, error) {
@@ -33,7 +35,7 @@ func (e *Engine) SendTo(_ context.Context, a engine.Account, chatID string, id i
 		return 0, engine.ErrDuplicateSend
 	}
 	e.chatSink[id] = 7000 + len(e.chatSink)
-	e.sent[e.chatSink[id]] = sentMessage{}
+	e.sent[e.chatSink[id]] = sentMessage{chatID}
 	e.LastReply, e.LastOptions = o.ReplyTo, o
 	e.Calls["send_to:"+chatID]++
 	if e.loseSend > 0 {
@@ -41,4 +43,104 @@ func (e *Engine) SendTo(_ context.Context, a engine.Account, chatID string, id i
 		return 0, errors.New("connection reset")
 	}
 	return e.chatSink[id], nil
+}
+
+// own reports whether every message is one the account sent to the chat.
+func (e *Engine) own(chatID string, ids ...int) bool {
+	for _, id := range ids {
+		if m, ok := e.sent[id]; !ok || m.chat != chatID {
+			return false
+		}
+	}
+	return true
+}
+
+// EditMessage implements engine.MessageEditor for messages the account sent.
+func (e *Engine) EditMessage(_ context.Context, a engine.Account, chatID string, msgID int, text string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.gate(a, "edit"); err != nil {
+		return err
+	}
+	if !e.own(chatID, msgID) {
+		return fmt.Errorf("%w: not the account's message", engine.ErrRejected)
+	}
+	e.sent[msgID] = sentMessage{chatID}
+	return nil
+}
+
+// DeleteMessages implements engine.MessageEditor for messages the account
+// sent: all of them, or none.
+func (e *Engine) DeleteMessages(_ context.Context, a engine.Account, chatID string, ids []int) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.gate(a, "delete"); err != nil {
+		return err
+	}
+	if !e.own(chatID, ids...) {
+		return fmt.Errorf("%w: not the account's messages", engine.ErrRejected)
+	}
+	for _, id := range ids {
+		delete(e.sent, id)
+	}
+	return nil
+}
+
+// Forward implements engine.MessageEditor between chats of the list.
+func (e *Engine) Forward(_ context.Context, a engine.Account, fromChat string, ids []int, toChat string, firstID int64) ([]int, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.gate(a, "forward"); err != nil {
+		return nil, err
+	}
+	if !e.listed(fromChat) || !e.listed(toChat) {
+		return nil, fmt.Errorf("%w: not in the chat list", engine.ErrNotFound)
+	}
+	if e.chatSink == nil {
+		e.chatSink = map[int64]int{}
+		e.sent = map[int]sentMessage{}
+	}
+	for i := range ids {
+		if _, dup := e.chatSink[firstID+int64(i)]; dup {
+			return nil, engine.ErrDuplicateSend
+		}
+	}
+	out := make([]int, len(ids))
+	for i, _ := range ids {
+		out[i] = 7000 + len(e.chatSink)
+		e.chatSink[firstID+int64(i)] = out[i]
+		e.sent[out[i]] = sentMessage{toChat}
+	}
+	e.Calls["forward:"+toChat]++
+	if e.loseSend > 0 {
+		e.loseSend--
+		return nil, errors.New("connection reset")
+	}
+	return out, nil
+}
+
+// React implements engine.MessageEditor; Telegram's set of reactions here
+// leaves out the unicorn.
+func (e *Engine) React(_ context.Context, a engine.Account, chatID string, msgID int, emoji string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.gate(a, "react"); err != nil {
+		return err
+	}
+	if emoji == "🦄" {
+		return fmt.Errorf("%w: REACTION_INVALID", engine.ErrRejected)
+	}
+	e.LastReaction = chatID + " " + strconv.Itoa(msgID) + " " + emoji
+	return nil
+}
+
+// EditFormatted is EditMessage with formatting; LastEntities records it.
+func (e *Engine) EditFormatted(ctx context.Context, a engine.Account, chatID string, msgID int, text string, ents []format.Entity) error {
+	if err := e.EditMessage(ctx, a, chatID, msgID, text); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	e.LastEntities = ents
+	e.mu.Unlock()
+	return nil
 }

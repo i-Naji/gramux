@@ -84,6 +84,11 @@ func handlers() map[uint32][]handler {
 		on(t, done((*Server).markDialogUnread))
 		// Sending and changing messages.
 		on(t, maybe((*Server).dialogSend))
+		on(t, maybe((*Server).editMessage))
+		on(t, always((*Server).deleteMessages))
+		on(t, maybe((*Server).channelDelete))
+		on(t, maybe((*Server).forwardMessages))
+		on(t, maybe((*Server).sendReaction))
 		// The account, its contacts and its chats' places.
 		on(t, func(s *Server, req *tg.UsersGetUsersRequest) (bin.Encoder, bool, error) {
 			if len(req.ID) != 1 {
