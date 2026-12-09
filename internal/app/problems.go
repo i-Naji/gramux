@@ -3,6 +3,8 @@
 package app
 
 import (
+	"github.com/i-Naji/gramux/internal/actions"
+
 	"errors"
 	"fmt"
 	"math"
@@ -41,17 +43,19 @@ func (p Problem) Text() string {
 
 // problems gives each code its words and what to do next.
 var problems = map[string]struct{ message, action string }{
-	"invalid_request":       {"the request is not valid", "correct the request"},
+	"invalid_request":       {"the request is not valid", "correct the request and send it again"},
 	"forbidden":             {"this token is not allowed to do that", "do not retry: call access to see the accounts and chats this token may use (me is the owner's Saved Messages), or ask the owner to change the token"},
 	"not_found":             {"nothing by that name for this token", "check the id or name"},
+	"key_reused":            {"this idempotency key already names a different request", "use a new key for a new request"},
 	"unsupported":           {"this instance does not support that", "do not retry"},
 	"rejected":              {"that does not apply here: this kind of chat or message does not have it, it is not the account's to change, or a button changed meanwhile", "do not repeat the same request; read the chat again"},
 	"account_not_connected": {"the account is not connected to Telegram", "connect the account first"},
 	"denied":                {"Telegram does not let the account do that", "do not retry"},
+	"not_sent":              {"nothing was sent", "the same request can be made again"},
 	"file_too_large":        {"the file is larger than this account or instance allows", "do not retry with the same file"},
 	"loading":               {"the chat list is still being read from Telegram", "try again in a minute"},
 	"flood_wait":            {"Telegram asked to wait", ""},
-	"limited":               {"Telegram limits this account for now", "do not retry: asking again prolongs the limit"},
+	"limited":               {"Telegram limits this account for now", "do not retry: sending is paused, and asking again prolongs the limit"},
 	"unavailable":           {"Telegram did not answer", "try again in a few seconds"},
 	"internal":              {"the request could not be completed", "try again later"},
 }
@@ -70,6 +74,8 @@ func Code(err error) string {
 		return "forbidden"
 	case errors.Is(err, ErrNotFound), errors.Is(err, engine.ErrNotFound):
 		return "not_found"
+	case errors.Is(err, actions.ErrKeyReused):
+		return "key_reused"
 	case errors.Is(err, ErrUnsupported):
 		return "unsupported"
 	case errors.Is(err, engine.ErrRejected), errors.Is(err, engine.ErrDuplicateSend):

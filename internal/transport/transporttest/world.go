@@ -3,6 +3,7 @@
 package transporttest
 
 import (
+	"github.com/i-Naji/gramux/internal/actions"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -23,11 +24,13 @@ const (
 	OwnerToken = "owner-token" // tenant T1, account U1, every scope
 	AgentToken = "agent-token" // tenant T1, account U1, no scopes
 	OtherToken = "other-token" // tenant T2, account U2, every scope
+	// SenderToken may send to Bob on T1/U1, without deleting.
+	SenderToken = "sender-token"
 	// ChatsToken may list and find chats on T1/U1, and nothing else.
 	ChatsToken = "chats-token"
 )
 
-var all = []string{app.ScopeAccounts, app.ScopeChats, app.ScopeRead, app.ScopeMark}
+var all = []string{app.ScopeAccounts, app.ScopeChats, app.ScopeRead, app.ScopeSend, app.ScopeMark}
 
 // World is one running instance.
 type World struct {
@@ -70,13 +73,15 @@ func NewTimed(t testing.TB, writeTimeout time.Duration) *World {
 	now := func() time.Time { return w.now }
 	w.Service = &app.Service{
 		Now: now, Login: w.Engine, Chats: w.Engine,
+		Actions:  actions.NewStore(db, now),
 		Accounts: map[engine.Account]bool{{Tenant: "T1", User: "U1"}: true, {Tenant: "T2", User: "U2"}: true},
 	}
 	grants := Grants{
-		OwnerToken: {Name: "owner", Tenant: "T1", Accounts: []string{"U1"}, Scopes: all, ReadChats: []string{"user:501"}},
-		AgentToken: {Name: "agent", Tenant: "T1", Accounts: []string{"U1"}, Scopes: nil},
-		OtherToken: {Name: "other", Tenant: "T2", Accounts: []string{"U2"}, Scopes: all},
-		ChatsToken: {Name: "chats", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats}},
+		OwnerToken:  {Name: "owner", Tenant: "T1", Accounts: []string{"U1"}, Scopes: all, ReadChats: []string{"user:501"}, SendTo: []string{"user:502"}},
+		AgentToken:  {Name: "agent", Tenant: "T1", Accounts: []string{"U1"}, Scopes: nil},
+		OtherToken:  {Name: "other", Tenant: "T2", Accounts: []string{"U2"}, Scopes: all},
+		ChatsToken:  {Name: "chats", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats}},
+		SenderToken: {Name: "sender", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeSend}, SendTo: []string{"user:502"}},
 	}
 	w.Grants = grants
 	w.Server = httptest.NewUnstartedServer(httpapi.New(w.Service, grants, mcpapi.New(w.Service)))

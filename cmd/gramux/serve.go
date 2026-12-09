@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux"
+	"github.com/i-Naji/gramux/internal/actions"
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/chats"
 	"github.com/i-Naji/gramux/internal/config"
@@ -107,7 +108,7 @@ func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*i
 		Accounts: cfg.Accounts(), Now: time.Now,
 		Login: login, Chats: chat,
 
-		Log: log,
+		Actions: actions.NewStoreWithRetention(db, time.Now, time.Duration(cfg.ActionDays)*24*time.Hour), Log: log,
 	}
 	if inst.live != nil {
 		svc.Light = inst.live.Light

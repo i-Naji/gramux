@@ -82,6 +82,8 @@ func handlers() map[uint32][]handler {
 		on(t, maybe((*Server).readHistory))
 		on(t, done((*Server).channelReadHistory))
 		on(t, done((*Server).markDialogUnread))
+		// Sending and changing messages.
+		on(t, maybe((*Server).dialogSend))
 		// The account, its contacts and its chats' places.
 		on(t, func(s *Server, req *tg.UsersGetUsersRequest) (bin.Encoder, bool, error) {
 			if len(req.ID) != 1 {
@@ -103,4 +105,19 @@ func handlers() map[uint32][]handler {
 		table = t
 	})
 	return table
+}
+
+// Answer makes the server answer every request of type T with f, in place
+// of its own script. f may check the request.
+func Answer[T typed, R bin.Encoder](s *Server, f func(req T) (R, error)) {
+	var zero T
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.answers == nil {
+		s.answers = map[uint32]handler{}
+	}
+	s.answers[zero.TypeID()] = func(_ *Server, in bin.Encoder) (bin.Encoder, bool, error) {
+		res, err := f(in.(T))
+		return res, true, err
+	}
 }

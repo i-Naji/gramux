@@ -64,6 +64,14 @@ type ChatMarker interface {
 	MarkUnread(ctx context.Context, a Account, chatID string) error
 }
 
+// ChatSender sends text to a chat of the account's list, as a reply to
+// message it answers when one is set. A send goes out under an identifier the
+// caller stored first; ErrDuplicateSend means that identifier was already
+// used, so the earlier send arrived.
+type ChatSender interface {
+	SendTo(ctx context.Context, a Account, chatID string, id int64, text string, o SendOptions) (msgID int, err error)
+}
+
 // ChatExtras is the rest of what the service does in the account's chats.
 type ChatExtras interface {
 	// WaitAny returns the new messages the account's updates bring to the
@@ -93,6 +101,7 @@ type Chats interface {
 	ChatSearcher
 	ChatWaiter
 	ChatMarker
+	ChatSender
 	Directory
 	ChatExtras
 }

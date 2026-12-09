@@ -14,10 +14,11 @@ type AccessView struct {
 	Token    string        `json:"token"`
 	Accounts []AccountView `json:"accounts"`
 	Scopes   []string      `json:"scopes"`
-	// ReadChats lists the chats as configured; aliases ("me",
+	// ReadChats and SendTo list the chats as configured; aliases ("me",
 	// "@username") carry the chat they resolved to on each account, once
 	// used.
 	ReadChats []ChatRef `json:"read_chats,omitempty"`
+	SendTo    []ChatRef `json:"send_to,omitempty"`
 	// Account says how to name the account in calls.
 	Account string `json:"account"`
 	// Login says who connects accounts.
@@ -76,7 +77,7 @@ func (s *Service) Access(g Grant) AccessView {
 		}
 		return out
 	}
-	v.ReadChats = refs(g.ReadChats)
+	v.ReadChats, v.SendTo = refs(g.ReadChats), refs(g.SendTo)
 	if !g.Expires.IsZero() {
 		v.Expires = g.Expires.UTC().Format(time.RFC3339)
 	}

@@ -31,6 +31,9 @@ type Grant struct {
 	// ReadChats lists the chats this caller may read, by their id in the
 	// chat list, or "*" for any. An empty list allows none.
 	ReadChats []string
+	// SendTo lists the chats this caller may send to, by their id in the
+	// chat list. There is no "any".
+	SendTo []string
 }
 
 // Can reports whether the grant carries a scope.
@@ -53,4 +56,4 @@ func (g Grant) account(id string) bool {
 }
 
 // Scopes are all there are.
-var Scopes = []string{ScopeAccounts, ScopeChats, ScopeRead, ScopeMark}
+var Scopes = []string{ScopeAccounts, ScopeChats, ScopeRead, ScopeSend, ScopeMark}

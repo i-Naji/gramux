@@ -12,6 +12,7 @@ type list int
 const (
 	noChat   list = iota
 	readList      // ReadChats
+	sendList      // SendTo
 )
 
 // need is what a call needs from its grant and from the service.
@@ -26,6 +27,11 @@ type need struct {
 // reading is a call on a chat of the read list.
 func reading(scope, chat string) need {
 	return need{scope: scope, chat: chat, on: readList, chats: true}
+}
+
+// sending is a call on a chat of the send list.
+func sending(scope, chat string) need {
+	return need{scope: scope, chat: chat, on: sendList, chats: true}
 }
 
 // call is one use case under way.
@@ -53,7 +59,7 @@ func (s *Service) enter(what string, g Grant, account string, n need) (*call, er
 		if !chatID.MatchString(n.chat) {
 			return c, bad("chat", "is an id from the chat list, such as user:123")
 		}
-		if n.on == readList && !g.readable(n.chat) {
+		if (n.on == readList && !g.readable(n.chat)) || (n.on == sendList && !g.sendable(n.chat)) {
 			return c, ErrForbidden
 		}
 	}

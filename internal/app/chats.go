@@ -61,8 +61,8 @@ func (s *Service) ChatList(ctx context.Context, g Grant, account string, q ChatQ
 // accessTo is what the grant allows in a chat beyond seeing it, or nil.
 // The grant has its aliases and folders resolved.
 func (g Grant) accessTo(chat string) *engine.ChatAccess {
-	a := engine.ChatAccess{Read: g.Can(ScopeRead) && g.readable(chat)}
-	if !a.Read {
+	a := engine.ChatAccess{Read: g.Can(ScopeRead) && g.readable(chat), Send: g.Can(ScopeSend) && g.sendable(chat)}
+	if !a.Read && !a.Send {
 		return nil
 	}
 	return &a

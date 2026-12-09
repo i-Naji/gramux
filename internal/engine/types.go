@@ -2,6 +2,8 @@ package engine
 
 import (
 	"time"
+
+	"github.com/i-Naji/gramux/internal/format"
 )
 
 // Account scopes every call. Nothing returned for one account is valid for another.
@@ -239,6 +241,15 @@ type Found struct {
 // ChatAccess is what a caller may do in a chat beyond seeing it.
 type ChatAccess struct {
 	Read bool `json:"read,omitempty"`
+	Send bool `json:"send,omitempty"`
+}
+
+// SendOptions go with any send to a chat.
+type SendOptions struct {
+	// ReplyTo is the message it answers, 0 for none.
+	ReplyTo int
+	// Entities format the text: bold, links, code and so on.
+	Entities []format.Entity
 }
 
 // SearchFilters are the kinds a search can keep to, with what each keeps.

@@ -30,6 +30,7 @@ func TestAProblemSaysWhatToDoNext(t *testing.T) {
 		{&app.InputError{Field: "q", Problem: "is required"}, "invalid_request", "", "correct", 0, "q"},
 		{fmt.Errorf("x: %w", engine.ErrUnknownCursor), "invalid_request", "", "correct", 0, "cursor"},
 		{engine.ErrDuplicateSend, "rejected", "", "", 0, ""},
+		{engine.ErrNotSent, "not_sent", "", "can be made again", 0, ""},
 		{app.ErrForbidden, "forbidden", "", "do not retry", 0, ""},
 	} {
 		p := app.Explain(c.err)

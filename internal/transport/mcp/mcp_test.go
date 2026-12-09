@@ -2,6 +2,7 @@ package mcpapi_test
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"sort"
 	"strings"
@@ -33,6 +34,14 @@ func connectQuery(t testing.TB, w *World, token, query string) *mcp.ClientSessio
 
 func call(t testing.TB, s *mcp.ClientSession, name string, args any) (map[string]any, *mcp.CallToolResult) {
 	t.Helper()
+	if fields, ok := args.(map[string]any); ok {
+		switch name {
+		case "send", "dice_send":
+			if _, ok := fields["idempotency_key"]; !ok {
+				fields["idempotency_key"] = rand.Text()
+			}
+		}
+	}
 	res, err := s.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
 	if err != nil {
 		t.Fatalf("%s: %v", name, err)
@@ -69,7 +78,7 @@ func TestTheToolListFollowsTheCallersScopes(t *testing.T) {
 	}
 	sort.Strings(names)
 	// The owner's token has every scope but interact.
-	if want := "access chat_mark chats inbox read search search_global wait wait_all"; strings.Join(names, " ") != want {
+	if want := "access chat_mark chats format_preview inbox read search search_global send wait wait_all"; strings.Join(names, " ") != want {
 		t.Errorf("tools = %v, want %s", names, want)
 	}
 	if got := strings.Join(toolNames(t, w, AgentToken), " "); got != "access" {

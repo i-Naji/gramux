@@ -90,6 +90,28 @@ func TestATokenThatReadsChatsListsThem(t *testing.T) {
 	}
 }
 
+func TestATokenThatSendsListsItsChats(t *testing.T) {
+	ok := strings.Replace(valid, `"scopes": ["chats"]}`, `"scopes": ["chats", "send"], "send_to": ["user:5"]}`, 1)
+	c, err := config.Load(write(t, ok))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g, _ := c.Grant("agent-secret"); len(g.SendTo) != 1 || g.SendTo[0] != "user:5" {
+		t.Errorf("send_to: %+v", g.SendTo)
+	}
+	for name, token := range map[string]string{
+		"send without a list": `"scopes": ["chats", "send"]}`,
+		"a list without send": `"scopes": ["chats"], "send_to": ["user:5"]}`,
+		"any chat":            `"scopes": ["chats", "send"], "send_to": ["*"]}`,
+		"an id that is no id": `"scopes": ["chats", "send"], "send_to": ["bob"]}`,
+	} {
+		bad := strings.Replace(valid, `"scopes": ["chats"]}`, token, 1)
+		if _, err := config.Load(write(t, bad)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
 // Each scope that acts on chats needs the list it acts on.
 func TestChatScopesNeedTheirLists(t *testing.T) {
 	for _, c := range []struct {
@@ -98,7 +120,7 @@ func TestChatScopesNeedTheirLists(t *testing.T) {
 		{"mark", `"read_chats": ["user:5"]`},
 	} {
 		with := strings.Replace(valid, `"scopes": ["chats"]}`,
-			`"scopes": ["chats", "read", "`+c.scope+`"], "read_chats": ["user:5"]}`, 1)
+			`"scopes": ["chats", "read", "send", "`+c.scope+`"], "read_chats": ["user:5"], "send_to": ["user:5"]}`, 1)
 		if _, err := config.Load(write(t, with)); err != nil {
 			t.Errorf("%s with its list: %v", c.scope, err)
 		}

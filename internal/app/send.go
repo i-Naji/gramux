@@ -1,0 +1,129 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/format"
+)
+
+// ScopeSend allows sending text to the chats on the grant's SendTo list.
+const ScopeSend = "send"
+
+// ChatSendRequest is text for a chat.
+type ChatSendRequest struct {
+	Text string `json:"text"`
+	// ReplyTo, when set, is the message this one answers.
+	ReplyTo        int    `json:"reply_to,omitempty"`
+	IdempotencyKey string `json:"idempotency_key,omitempty"`
+	// Format is how Text is written: plain (the default), markdown or html.
+	// A text longer than one message goes out in parts.
+	Format string `json:"format,omitempty"`
+}
+
+func (g Grant) sendable(chat string) bool {
+	for _, c := range g.SendTo {
+		if c == chat {
+			return true
+		}
+	}
+	return false
+}
+
+// ChatSend sends one message to a chat of the list. It is journaled before
+// it goes out and goes out under the journal's identifier, so a repeated
+// key, or a retry after a lost answer, never sends a second copy.
+func (s *Service) ChatSend(ctx context.Context, g Grant, account, chat string, in ChatSendRequest) (res ActionResult, err error) {
+	c, err := s.enter("chat send", g, account, sending(ScopeSend, chat))
+	defer func() {
+		c.done(err, "chat", chat, "reply_to", in.ReplyTo, "action", res.ActionID, "sent", res.MessageID,
+			"repeated", res.Repeated, "state", res.State)
+	}()
+	if err != nil {
+		return ActionResult{}, err
+	}
+	if strings.TrimSpace(in.Text) == "" {
+		return ActionResult{}, bad("text", "is required")
+	}
+	parts, err := formatted(in.Text, in.Format)
+	if err != nil {
+		return ActionResult{}, err
+	}
+	if err := checkKey(in.IdempotencyKey); err != nil {
+		return ActionResult{}, err
+	}
+	if in.ReplyTo < 0 {
+		return ActionResult{}, bad("reply_to", "must not be negative")
+	}
+	o := engine.SendOptions{ReplyTo: in.ReplyTo}
+	request := struct {
+		Text    string
+		ReplyTo int    `json:",omitempty"`
+		Format  string `json:",omitempty"`
+	}{in.Text, in.ReplyTo, in.Format}
+	return s.journaled(ctx, g, c.a, "message", chat, in.IdempotencyKey, request, func(id int64) (ActionResult, error) {
+		// The parts go out one after another under identifiers derived from
+		// the journal's, so a retry finds the parts already sent.
+		var ids []int
+		for i, part := range parts {
+			po := engine.SendOptions{Entities: part.Entities}
+			if i == 0 {
+				po.ReplyTo = o.ReplyTo
+			}
+			msgID, err := s.Chats.SendTo(ctx, c.a, chat, id+int64(i), part.Text, po)
+			switch {
+			case errors.Is(err, engine.ErrDuplicateSend) && i > 0:
+				msgID = 0 // sent by an earlier attempt
+			case err != nil:
+				return ActionResult{MessageID: first(ids), MessageIDs: partsSent(ids, len(parts))}, err
+			}
+			ids = append(ids, msgID)
+		}
+		return ActionResult{MessageID: first(ids), MessageIDs: partsSent(ids, len(parts))}, nil
+	})
+}
+
+// maxParts is how many messages one long text may become.
+const maxParts = 10
+
+// formatted reads a text in its format and cuts it into messages.
+func formatted(text, mode string) ([]format.Part, error) {
+	plain, ents, err := format.Parse(mode, text)
+	if err != nil {
+		return nil, bad("text", "%s", strings.TrimPrefix(err.Error(), "format: "))
+	}
+	if strings.TrimSpace(plain) == "" {
+		return nil, bad("text", "has nothing to send once formatted")
+	}
+	parts := format.Split(plain, ents, maxBotText)
+	if len(parts) > maxParts {
+		return nil, bad("text", "is longer than %d messages of %d characters", maxParts, maxBotText)
+	}
+	return parts, nil
+}
+
+func first(ids []int) int {
+	if len(ids) == 0 {
+		return 0
+	}
+	return ids[0]
+}
+
+// partsSent lists the ids of a send that went out in several parts.
+func partsSent(ids []int, parts int) []int {
+	if parts < 2 {
+		return nil
+	}
+	return ids
+}
+
+// FormatPreview shows what a text becomes: its parts as they would be sent,
+// with their formatting. Nothing is sent.
+func (s *Service) FormatPreview(text, mode string) ([]format.Part, error) {
+	if strings.TrimSpace(text) == "" {
+		return nil, bad("text", "is required")
+	}
+	return formatted(text, mode)
+}

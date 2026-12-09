@@ -72,7 +72,7 @@ func fail(w http.ResponseWriter, err error) {
 	var tooBig *http.MaxBytesError
 	if errors.As(err, &tooBig) {
 		write(w, http.StatusRequestEntityTooLarge, map[string]any{"error": apiError{Code: "too_large", Message: "the request body is too large",
-			Action: "send less"}})
+			Action: "send less; put a large file in the files folder and give its path"}})
 		return
 	}
 	p := app.Explain(err)

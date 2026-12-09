@@ -38,3 +38,18 @@ func TestAnAgentReadsAListedChat(t *testing.T) {
 		t.Errorf("a chat not on the list: %s", text(res))
 	}
 }
+
+func TestAnAgentSendsToAListedChat(t *testing.T) {
+	w := New(t)
+	if slices.Contains(toolNames(t, w, AgentToken), "send") {
+		t.Error("send is offered without the send scope")
+	}
+	s := connect(t, w, OwnerToken)
+	res, call0 := call(t, s, "send", map[string]any{"account": "U1", "chat": "user:502", "text": "hi Bob", "idempotency_key": "k"})
+	if call0.IsError || res["state"] != "done" {
+		t.Fatalf("send: %s", text(call0))
+	}
+	if _, r := call(t, s, "send", map[string]any{"account": "U1", "chat": "user:501", "text": "hi"}); !r.IsError || !strings.HasPrefix(text(r), "forbidden") {
+		t.Errorf("a chat not on the list: %s", text(r))
+	}
+}

@@ -104,3 +104,24 @@ func TestAWindowedCompactReadOverMCP(t *testing.T) {
 		t.Errorf("windowed search: %s", text(res))
 	}
 }
+
+func TestFormatPreviewOverMCP(t *testing.T) {
+	w := New(t)
+	s := connectQuery(t, w, OwnerToken, "?tools=format_preview")
+	out, res := call(t, s, "format_preview", map[string]any{"text": "**hi** [x](https://x.y)", "format": "markdown"})
+	if res.IsError {
+		t.Fatal(text(res))
+	}
+	parts, _ := out["parts"].([]any)
+	if len(parts) != 1 || parts[0].(map[string]any)["text"] != "hi x" {
+		t.Errorf("preview: %v", out)
+	}
+}
+
+func TestAnAccountArgumentIsDroppedForToolsWithoutOne(t *testing.T) {
+	w := New(t)
+	s := connect(t, w, OwnerToken)
+	if _, res := call(t, s, "format_preview", map[string]any{"text": "hi", "account": "U1"}); res.IsError {
+		t.Errorf("format_preview with account: %s", text(res))
+	}
+}

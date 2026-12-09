@@ -80,3 +80,12 @@ func refusal(kind, err error) error {
 	}
 	return &engine.Refusal{Kind: kind, Reason: reason}
 }
+
+// sendErr classifies the failure of a send. RANDOM_ID_DUPLICATE means an
+// earlier attempt under the same identifier arrived.
+func sendErr(err error) error {
+	if tgerr.Is(err, "RANDOM_ID_DUPLICATE") {
+		return &engine.Refusal{Kind: engine.ErrDuplicateSend, Reason: "RANDOM_ID_DUPLICATE"}
+	}
+	return classify(err)
+}

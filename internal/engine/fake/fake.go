@@ -10,6 +10,7 @@ import (
 
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/fixture"
+	"github.com/i-Naji/gramux/internal/format"
 )
 
 // Engine serves the fixture. Calls counts every operation by "op:peer".
@@ -19,6 +20,8 @@ type Engine struct {
 	Calls map[string]int
 	// ChatMessages holds the messages of chats other than Alice's, oldest first.
 	ChatMessages map[string][]engine.ChatMessage
+	// LastEntities is the formatting of the last formatted edit.
+	LastEntities []format.Entity
 	// LastChatQuery is the last query of the chat list.
 	LastChatQuery engine.ChatQuery
 	// LastHistory is the last query of a chat's messages.
@@ -30,17 +33,24 @@ type Engine struct {
 	// LastMark is the last chat marked, and how: "user:501 read:0".
 	LastMark string
 	// LastWait is how long the last wait for messages was asked to last.
-	LastWait  time.Duration
-	long      []engine.ChatMessage
-	failRead  error
-	readsLeft int
+	LastWait time.Duration
+	// LastReply is the message the last send to a chat answered.
+	LastReply int
+	sent      map[int]sentMessage // messages sent to chats, by ID
+	// LastOptions went with the last send to a chat.
+	LastOptions engine.SendOptions
+	long        []engine.ChatMessage
+	failRead    error
+	readsLeft   int
 	// ExtraChats are added to the chat list. SlowHistory makes each read of
 	// a chat take this long, and MaxReads is the most at once.
 	ExtraChats        []engine.Chat
 	SlowHistory       time.Duration
 	MaxReads, reading int
 
-	fail map[string]error
+	chatSink map[int64]int
+	fail     map[string]error
+	loseSend int // answers of sends to lose, the next first
 
 	offline map[engine.Account]bool
 	flood   map[string]time.Duration
@@ -171,6 +181,7 @@ var (
 	_ engine.ChatSearcher = (*Engine)(nil)
 	_ engine.ChatWaiter   = (*Engine)(nil)
 	_ engine.ChatMarker   = (*Engine)(nil)
+	_ engine.ChatSender   = (*Engine)(nil)
 	_ engine.Directory    = (*Engine)(nil)
 	_ engine.ChatExtras   = (*Engine)(nil)
 )

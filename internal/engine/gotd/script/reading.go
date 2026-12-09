@@ -266,6 +266,18 @@ func (s *Server) dialogMessages(req *tg.MessagesGetMessagesRequest) (tg.Messages
 	return out, true
 }
 
+// LastText is the text of the newest message of a person's or group's chat.
+func (s *Server) LastText(peerID int64) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, key := range []string{"user:" + itoa(peerID), "chat:" + itoa(peerID)} {
+		if d := s.dialogs[key]; d != nil && len(d.msgs) > 0 {
+			return d.top().Message
+		}
+	}
+	return ""
+}
+
 // channelMessages answers channels.getMessages for a supergroup of the list.
 func (s *Server) channelMessages(req *tg.ChannelsGetMessagesRequest) (tg.MessagesMessagesClass, bool, error) {
 	d, handled, err := s.dialogChannel(req.Channel)

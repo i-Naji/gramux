@@ -24,7 +24,7 @@ import (
 const defaultSet = "core"
 
 var sets = map[string][]string{
-	defaultSet: {"chats", "read", "search", "wait", "inbox"},
+	defaultSet: {"chats", "read", "search", "send", "wait", "inbox"},
 	"manage":   {"chat_mark"},
 	"watch":    {"wait", "wait_all", "inbox", "pending_replies"},
 }
@@ -71,7 +71,8 @@ type toolbox struct {
 }
 
 // failed is a tool's problem. When an account is not connected, the agent
-// hears which ones it can use.
+// hears which ones it can use; it chooses, since a send begun on one account
+// must not be made again on another.
 func (s *toolbox) failed(err error) (*mcp.CallToolResult, any, error) {
 	res, v, e := failed(err)
 	if text, ok := res.Content[0].(*mcp.TextContent); ok && len(s.accounts) > 1 && errors.Is(err, engine.ErrNotAuthorized) {
@@ -80,7 +81,7 @@ func (s *toolbox) failed(err error) (*mcp.CallToolResult, any, error) {
 	return res, v, e
 }
 
-type inputInfo struct{ account bool }
+type inputInfo struct{ account, key bool }
 
 func note[In any](s *toolbox, name string) bool {
 	if s.selected != nil && !s.selected[name] {
@@ -91,6 +92,9 @@ func note[In any](s *toolbox, name string) bool {
 		tag, _, _ := strings.Cut(f.Tag.Get("json"), ",")
 		if tag == "account" {
 			info.account = true
+		}
+		if tag == "idempotency_key" {
+			info.key = true
 		}
 	}
 	s.inputs[name] = info
@@ -124,6 +128,15 @@ func brief(g app.Grant, inputs map[string]inputInfo) mcp.Middleware {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			if call, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok {
 				info := inputs[call.Name]
+				if info.key {
+					var args struct {
+						Key string `json:"idempotency_key"`
+					}
+					if json.Unmarshal(call.Arguments, &args) == nil && strings.TrimSpace(args.Key) == "" {
+						result, _, _ := failed(&app.InputError{Field: "idempotency_key", Problem: "is required"})
+						return result, nil
+					}
+				}
 				switch {
 				case info.account && first != "":
 					call.Arguments = withAccount(call.Arguments, first)

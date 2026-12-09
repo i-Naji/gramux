@@ -298,3 +298,18 @@ func chatMessage(m *tg.Message) engine.ChatMessage {
 	}
 	return out
 }
+
+// sent reads the new message's ID out of the reply to a send.
+func sent(res tg.UpdatesClass, id int64) (int, error) {
+	switch u := res.(type) {
+	case *tg.UpdateShortSentMessage:
+		return u.ID, nil
+	case *tg.Updates:
+		for _, upd := range u.Updates {
+			if m, ok := upd.(*tg.UpdateMessageID); ok && m.RandomID == id {
+				return m.ID, nil
+			}
+		}
+	}
+	return 0, fmt.Errorf("gotd: send reply %T carried no message ID", res)
+}

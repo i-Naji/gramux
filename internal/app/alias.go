@@ -84,7 +84,7 @@ func (s *Service) ResolveChat(ctx context.Context, g Grant, account, alias strin
 
 // lists reports whether an alias, in lower case, is on the grant's lists.
 func (g Grant) lists(name string) bool {
-	for _, c := range g.ReadChats {
+	for _, c := range append(slices.Clone(g.ReadChats), g.SendTo...) {
 		if aliasKeyOf(c) == name {
 			return true
 		}
@@ -95,7 +95,7 @@ func (g Grant) lists(name string) bool {
 // Aliases are the aliases on the grant's chat lists.
 func (g Grant) Aliases() []string {
 	var out []string
-	for _, c := range g.ReadChats {
+	for _, c := range append(slices.Clone(g.ReadChats), g.SendTo...) {
 		if IsAlias(c) && !slices.Contains(out, aliasKeyOf(c)) {
 			out = append(out, aliasKeyOf(c))
 		}
@@ -124,6 +124,6 @@ func (s *Service) withAliases(g Grant, a engine.Account) Grant {
 		}
 		return out
 	}
-	g.ReadChats = swap(g.ReadChats)
+	g.ReadChats, g.SendTo = swap(g.ReadChats), swap(g.SendTo)
 	return g
 }

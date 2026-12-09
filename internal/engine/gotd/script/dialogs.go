@@ -276,6 +276,22 @@ func (s *Server) post(peerID int64, m *tg.Message) int {
 
 func isChat(p tg.PeerClass) bool { _, ok := p.(*tg.PeerChat); return ok }
 
+// find returns a message of a person's or basic group's chat by its ID,
+// which the account's chats share.
+func (s *Server) find(id int) (*dialog, int) {
+	for _, d := range s.dialogs {
+		if _, user := d.peer.(*tg.PeerUser); !user && !isChat(d.peer) {
+			continue
+		}
+		for i, m := range d.msgs {
+			if m.ID == id {
+				return d, i
+			}
+		}
+	}
+	return nil, -1
+}
+
 // dialogChannel returns a supergroup or channel of the list; handled is
 // false for any other channel.
 func (s *Server) dialogChannel(in tg.InputChannelClass) (*dialog, bool, error) {

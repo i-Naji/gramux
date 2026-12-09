@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/i-Naji/gramux/internal/actions"
 	"github.com/i-Naji/gramux/internal/engine"
 )
 
@@ -17,9 +18,11 @@ type Service struct {
 	// Login connects accounts to Telegram. It is nil when the engine has
 	// no login of its own.
 	Login engine.Login
-	// Chats is everything done in the accounts' own chats. It is nil when
-	// the engine has no such surface.
-	Chats engine.Chats
+	// Chats is everything done in the accounts' own chats, bots included,
+	// and Actions journals what was sent or pressed. Both are nil when the
+	// engine has no such surface.
+	Chats   engine.Chats
+	Actions *actions.Store
 	// Log receives one line for every call that reads or changes a chat or
 	// a membership, and the failures a caller is not shown. It may be nil.
 	Log *slog.Logger

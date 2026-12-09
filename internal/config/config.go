@@ -69,11 +69,15 @@ type Token struct {
 	// ReadChats lists the chats a caller with the read scope may read, by
 	// their id in the chat list, such as "user:123"; "*" allows any chat.
 	ReadChats []string `json:"read_chats,omitempty"`
+	// SendTo lists the chats a caller with the send scope may send to, by
+	// id. There is no "*": every recipient is named.
+	SendTo []string `json:"send_to,omitempty"`
 }
 
 // Config is the content of the file.
 type Config struct {
-	Listen string `json:"listen"`
+	ActionDays int    `json:"action_retention_days,omitempty"`
+	Listen     string `json:"listen"`
 	// AllowRemote permits a listen address that is not loopback. The
 	// service has no TLS of its own: put it behind something that does.
 	AllowRemote bool        `json:"allow_remote,omitempty"`
@@ -190,6 +194,9 @@ func (c *Config) Light() map[engine.Account]bool {
 }
 
 func (c *Config) check() error {
+	if c.ActionDays < 0 || c.ActionDays > 3650 {
+		return fmt.Errorf("action_retention_days must be 0 (default) or 1..3650")
+	}
 	host, _, err := net.SplitHostPort(c.Listen)
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
@@ -276,6 +283,15 @@ func (c *Config) check() error {
 			}
 		}
 		g.ReadChats = t.ReadChats
+		if g.Can(app.ScopeSend) != (len(t.SendTo) > 0) {
+			return fmt.Errorf("token %s: the %s scope and a send_to list go together", t.Name, app.ScopeSend)
+		}
+		for _, c := range t.SendTo {
+			if !app.IsAlias(c) && !chatID.MatchString(c) {
+				return fmt.Errorf("token %s: send_to %q is not a chat id such as user:123, me or @username; every recipient is named", t.Name, c)
+			}
+		}
+		g.SendTo = t.SendTo
 		if t.ExpiresAt != "" {
 			at, err := time.Parse(time.RFC3339, t.ExpiresAt)
 			if err != nil {
