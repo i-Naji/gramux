@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"log/slog"
 	"sync"
 	"time"
@@ -23,10 +24,19 @@ type Service struct {
 	// engine has no such surface.
 	Chats   engine.Chats
 	Actions *actions.Store
+	// FilesDir is where downloads go and sent files come from. A file may
+	// be as large as Telegram allows the account, and at most MaxFile
+	// bytes when that is set.
+	FilesDir string
+	MaxFile  int64
 	// Log receives one line for every call that reads or changes a chat or
 	// a membership, and the failures a caller is not shown. It may be nil.
 	Log *slog.Logger
+	// Pause waits between two looks at a chat. Tests replace it.
+	Pause func(ctx context.Context, d time.Duration) error
 
+	// doing holds the chats ShowDoing is at work in.
+	doing sync.Map
 	// aliases holds the chats "me" and "@username" resolved to: see ResolveChat.
 	aliases sync.Map
 }

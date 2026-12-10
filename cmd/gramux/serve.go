@@ -107,7 +107,7 @@ func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*i
 	svc := &app.Service{
 		Accounts: cfg.Accounts(), Now: time.Now,
 		Login: login, Chats: chat,
-
+		FilesDir: cfg.FilesDir(), MaxFile: cfg.MaxFile(),
 		Actions: actions.NewStoreWithRetention(db, time.Now, time.Duration(cfg.ActionDays)*24*time.Hour), Log: log,
 	}
 	if inst.live != nil {

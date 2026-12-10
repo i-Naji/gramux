@@ -3,6 +3,7 @@
 package transporttest
 
 import (
+	"context"
 	"github.com/i-Naji/gramux/internal/actions"
 	"net/http"
 	"net/http/httptest"
@@ -30,7 +31,7 @@ const (
 	ChatsToken = "chats-token"
 )
 
-var all = []string{app.ScopeAccounts, app.ScopeChats, app.ScopeRead, app.ScopeSend, app.ScopeMark, app.ScopeDelete}
+var all = []string{app.ScopeAccounts, app.ScopeChats, app.ScopeRead, app.ScopeFiles, app.ScopeSend, app.ScopeMark, app.ScopeDelete}
 
 // World is one running instance.
 type World struct {
@@ -73,7 +74,9 @@ func NewTimed(t testing.TB, writeTimeout time.Duration) *World {
 	now := func() time.Time { return w.now }
 	w.Service = &app.Service{
 		Now: now, Login: w.Engine, Chats: w.Engine,
+		FilesDir: filepath.Join(t.TempDir(), "files"),
 		Actions:  actions.NewStore(db, now),
+		Pause:    func(context.Context, time.Duration) error { return nil },
 		Accounts: map[engine.Account]bool{{Tenant: "T1", User: "U1"}: true, {Tenant: "T2", User: "U2"}: true},
 	}
 	grants := Grants{

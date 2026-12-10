@@ -4,6 +4,7 @@ package mcpapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -40,8 +41,22 @@ type chatSendArgs struct {
 	Text           string `json:"text"`
 	ReplyTo        int    `json:"reply_to,omitempty" jsonschema:"message id"`
 	IdempotencyKey string `json:"idempotency_key" jsonschema:"the same key again does not act twice"`
-	Format         string `json:"format,omitempty" jsonschema:"markdown or html; long text is split"`
-	SendAs         string `json:"send_as,omitempty" jsonschema:"a channel of yours to post as, where the chat allows"`
+	whenArgs
+	Format string `json:"format,omitempty" jsonschema:"markdown or html; long text is split"`
+	SendAs string `json:"send_as,omitempty" jsonschema:"a channel of yours to post as, where the chat allows"`
+}
+
+type fileArgs struct {
+	Account   string `json:"account" jsonschema:"the Telegram account"`
+	Chat      string `json:"chat" jsonschema:"id, such as user:123"`
+	MessageID int    `json:"message_id"`
+	Inline    bool   `json:"inline,omitempty" jsonschema:"also return an image of at most 1 MB to look at"`
+}
+
+type viewArgs struct {
+	Account   string `json:"account" jsonschema:"the Telegram account"`
+	Chat      string `json:"chat" jsonschema:"id, such as user:123"`
+	MessageID int    `json:"message_id"`
 }
 
 type accessArgs struct {
@@ -99,7 +114,7 @@ func server(svc *app.Service, g app.Grant, choice string) *toolbox {
 	}
 	s := &toolbox{inputs: map[string]inputInfo{}, selected: selected, accounts: g.Accounts, Server: mcp.NewServer(&mcp.Implementation{Name: version.Name, Version: version.Version}, &mcp.ServerOptions{
 		SchemaCache: schemas,
-		Instructions: "Profiles via ?tools=core,manage or all. Works through a person's own Telegram account, within what this token allows. " +
+		Instructions: "Profiles via ?tools=core,media,manage,compose or all. Works through a person's own Telegram account, within what this token allows. " +
 			"Name a chat by its id, such as user:123, from chats or find, or a public @username; me is the person's own Saved Messages. Tools that read reach the chats on this " +
 			"token's read list, tools that send those on its send list; forbidden means the operation is outside this grant. Reading " +
 			"marks nothing as read. " +
@@ -152,6 +167,7 @@ func server(svc *app.Service, g app.Grant, choice string) *toolbox {
 		})
 	}
 	extraTools(s, svc, g)
+	composeTools(s, svc, g)
 	if g.Can(app.ScopeRead) {
 		searchTools(s, svc, g)
 		waitTool(s, svc, g)
@@ -169,10 +185,50 @@ func server(svc *app.Service, g app.Grant, choice string) *toolbox {
 			Description: "Sends a text message as the person." + asked,
 			Annotations: &mcp.ToolAnnotations{DestructiveHint: no(), OpenWorldHint: yes()},
 		}, func(ctx context.Context, in chatSendArgs) (any, error) {
-			return svc.ChatSend(ctx, g, in.Account, in.Chat, app.ChatSendRequest{Text: in.Text, ReplyTo: in.ReplyTo,
-				IdempotencyKey: in.IdempotencyKey, Format: in.Format})
+			at, err := in.time()
+			if err != nil {
+				return nil, err
+			}
+			return svc.ChatSend(ctx, g, in.Account, in.Chat, app.ChatSendRequest{Text: in.Text, ReplyTo: in.ReplyTo, SendAt: at,
+				IdempotencyKey: in.IdempotencyKey, Format: in.Format, SendAs: in.SendAs})
 		})
 		messageTools(s, svc, g)
+		fileSendTool(s, svc, g)
+	}
+	if g.Can(app.ScopeFiles) && note[fileArgs](s, "download") {
+		mcp.AddTool(s.Server, &mcp.Tool{
+			Name:        "download",
+			Title:       "Download a message's file",
+			Description: "Saves a message's photo, video, voice note or file to the files folder and returns its path.",
+			Annotations: &mcp.ToolAnnotations{IdempotentHint: true, DestructiveHint: no(), OpenWorldHint: yes()},
+		}, func(ctx context.Context, _ *mcp.CallToolRequest, in fileArgs) (*mcp.CallToolResult, any, error) {
+			saved, err := svc.DownloadFile(ctx, g, in.Account, in.Chat, in.MessageID)
+			if err != nil {
+				return failed(err)
+			}
+			res, _, _ := done(saved)
+			if img := inlineImage(in.Inline, saved); img != nil {
+				res.Content = append(res.Content, img)
+			}
+			return res, nil, nil
+		})
+	}
+	if g.Can(app.ScopeFiles) && note[viewArgs](s, "view") {
+		mcp.AddTool(s.Server, &mcp.Tool{
+			Name:        "view",
+			Title:       "Look at a message's file",
+			Description: "Shows a message's image (up to 1 MB), or the text of a text file or PDF (up to 512 KB), saving it like download.",
+			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: yes()},
+		}, func(ctx context.Context, _ *mcp.CallToolRequest, in viewArgs) (*mcp.CallToolResult, any, error) {
+			saved, err := svc.ViewFile(ctx, g, in.Account, in.Chat, in.MessageID, maxViewPDF)
+			if app.Code(err) == "file_too_large" {
+				return failed(fmt.Errorf("%w: view shows files up to 20 MB; use download for larger ones", err))
+			}
+			if err != nil {
+				return failed(err)
+			}
+			return view(saved)
+		})
 	}
 	return s
 }
@@ -243,4 +299,25 @@ func New(svc *app.Service) http.Handler {
 func grantKey(g app.Grant) string {
 	b, _ := json.Marshal(g)
 	return string(b)
+}
+
+type accountArgs struct {
+	Account string `json:"account" jsonschema:"the Telegram account"`
+}
+
+// onChat is a chat of the read list, as the tools below name it.
+type onChat struct {
+	Account string `json:"account" jsonschema:"the Telegram account"`
+	Chat    string `json:"chat" jsonschema:"id, such as user:123"`
+}
+
+// onMessage is one message of it.
+type onMessage struct {
+	onChat
+	MessageID int `json:"message_id"`
+}
+
+// looks is the annotation of a tool that only reads from Telegram.
+func looks() *mcp.ToolAnnotations {
+	return &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: yes()}
 }

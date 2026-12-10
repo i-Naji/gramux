@@ -90,6 +90,27 @@ func TestATokenThatReadsChatsListsThem(t *testing.T) {
 	}
 }
 
+// Without max_file_mb a file may be as large as Telegram allows the account.
+func TestDownloadsHaveAFolderAndAnOptionalSizeLimit(t *testing.T) {
+	path := write(t, valid)
+	c, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.FilesDir() != filepath.Join(filepath.Dir(path), "data", "files") || c.MaxFile() != 0 {
+		t.Errorf("defaults: %s %d", c.FilesDir(), c.MaxFile())
+	}
+	set := strings.Replace(valid, `"engine": "gotd",`, `"engine": "gotd", "files": "dl", "max_file_mb": 5,`, 1)
+	path = write(t, set)
+	if c, err := config.Load(path); err != nil || c.FilesDir() != filepath.Join(filepath.Dir(path), "dl") || c.MaxFile() != 5<<20 {
+		t.Errorf("set: %v", err)
+	}
+	noList := strings.Replace(valid, `"scopes": ["chats"]}`, `"scopes": ["chats", "files"]}`, 1)
+	if _, err := config.Load(write(t, noList)); err == nil {
+		t.Error("the files scope without a read_chats list was accepted")
+	}
+}
+
 func TestATokenThatSendsListsItsChats(t *testing.T) {
 	ok := strings.Replace(valid, `"scopes": ["chats"]}`, `"scopes": ["chats", "send"], "send_to": ["user:5"]}`, 1)
 	c, err := config.Load(write(t, ok))

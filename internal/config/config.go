@@ -87,6 +87,11 @@ type Config struct {
 	AccountList []Account   `json:"accounts"`
 	Tokens      []Token     `json:"tokens"`
 	Connection  *Connection `json:"connection,omitempty"`
+	// Files is where downloaded files go; absent means "files" next to the
+	// database. MaxFileMB caps one file; absent leaves it to Telegram's
+	// limit for the account.
+	Files     string `json:"files,omitempty"`
+	MaxFileMB int    `json:"max_file_mb,omitempty"`
 
 	grants map[string]app.Grant // by token hash
 }
@@ -140,7 +145,10 @@ func Parse(raw []byte, path string) (*Config, error) {
 		return nil, fmt.Errorf("config %s: %w", path, err)
 	}
 	dir := filepath.Dir(path)
-	paths := []*string{&c.Database, &c.Sessions}
+	if c.Files == "" {
+		c.Files = filepath.Join(filepath.Dir(c.Database), "files")
+	}
+	paths := []*string{&c.Database, &c.Sessions, &c.Files}
 	for _, a := range c.AccountList {
 		if s := a.Session; s != nil {
 			paths = append(paths, &s.TData, &s.PasscodeFile, &s.StringFile)
@@ -167,6 +175,18 @@ func (c *Config) Idle() time.Duration {
 		return DefaultIdle
 	}
 	return time.Duration(*c.Connection.IdleMinutes) * time.Minute
+}
+
+// FilesDir is where downloaded files go.
+func (c *Config) FilesDir() string { return c.Files }
+
+// MaxFile is the instance's own cap on one file, in bytes; 0 leaves it to
+// what Telegram allows the account.
+func (c *Config) MaxFile() int64 {
+	if c.MaxFileMB <= 0 {
+		return 0
+	}
+	return int64(c.MaxFileMB) << 20
 }
 
 // SessionSources are the accounts that use an existing authorization in
@@ -304,6 +324,9 @@ func (c *Config) check() error {
 		}
 		if g.Can(app.ScopeMark) && len(t.ReadChats) == 0 {
 			return fmt.Errorf("token %s: the %s scope marks the chats on read_chats; list them", t.Name, app.ScopeMark)
+		}
+		if g.Can(app.ScopeFiles) && len(t.ReadChats) == 0 {
+			return fmt.Errorf("token %s: the %s scope downloads from the chats on read_chats; list them", t.Name, app.ScopeFiles)
 		}
 		c.grants[t.SHA256] = g
 	}

@@ -43,6 +43,10 @@ type ActionResult struct {
 	MessageID int  `json:"message_id,omitempty"` // the message sent
 	// MessageIDs are the messages a forward made, in the order asked.
 	MessageIDs []int `json:"message_ids,omitempty"`
+	// ScheduledFor is when Telegram sends a message left for later; its
+	// MessageID is then its number among the scheduled ones.
+	ScheduledFor time.Time `json:"scheduled_for,omitzero"`
+	Value        int       `json:"value,omitempty"` // what the dice showed
 	// Messages are the bot's messages that arrived or changed since.
 	Messages []ChatMessage `json:"messages,omitempty"`
 	// Deleted are the IDs of messages that were in the chat before and
@@ -68,6 +72,20 @@ func chatMessages(in []engine.ChatMessage) []ChatMessage {
 		return []ChatMessage{}
 	}
 	return in
+}
+
+func (s *Service) pause(ctx context.Context) error { return s.sleep(ctx, time.Second) }
+
+func (s *Service) sleep(ctx context.Context, d time.Duration) error {
+	if s.Pause != nil {
+		return s.Pause(ctx, d)
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
 }
 
 // record writes the log line of one call: who, on which account, what, and

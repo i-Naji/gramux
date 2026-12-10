@@ -24,8 +24,10 @@ import (
 const defaultSet = "core"
 
 var sets = map[string][]string{
-	defaultSet: {"chats", "read", "search", "send", "wait", "inbox"},
-	"manage":   {"chat_mark", "message_edit", "message_delete", "message_react"},
+	defaultSet: {"chats", "read", "search", "send", "wait", "download", "inbox"},
+	"media":    {"view", "download", "file_send", "album_send", "voice_transcribe", "profile_photo_save"},
+	"manage":   {"chat_mark", "message_edit", "message_delete", "message_react", "poll_close"},
+	"compose":  {"format_preview", "table_send", "poll_send", "location_send", "contact_send", "dice_send", "draft_save", "draft_clear", "scheduled_change", "message_forward", "file_send"},
 	"watch":    {"wait", "wait_all", "inbox", "pending_replies"},
 }
 
@@ -42,7 +44,7 @@ func chosen(text string) (string, error) {
 	for i, p := range parts {
 		parts[i] = strings.TrimSpace(p)
 		if _, set := sets[parts[i]]; !set && parts[i] != everything && !known(parts[i]) {
-			return "", fmt.Errorf("tools: there is no set or tool called %.40q; the sets are core, manage, watch and all", parts[i])
+			return "", fmt.Errorf("tools: there is no set or tool called %.40q; the sets are core, media, manage, compose and all", parts[i])
 		}
 	}
 	if slices.Contains(parts, everything) {

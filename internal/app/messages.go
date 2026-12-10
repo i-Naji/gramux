@@ -47,7 +47,9 @@ type Changed struct {
 	Chat       string `json:"chat"`
 	Done       string `json:"done"`
 	MessageIDs []int  `json:"message_ids"`
-	Emoji      string `json:"emoji,omitempty"`
+	// SentIDs are the numbers scheduled messages have once sent.
+	SentIDs []int  `json:"sent_ids,omitempty"`
+	Emoji   string `json:"emoji,omitempty"`
 }
 
 // messageIDs checks a list of message IDs.

@@ -29,8 +29,12 @@ type Auth interface {
 }
 
 const (
-	maxBody    = 64 << 10
-	maxMCPBody = 1 << 20
+	maxBody = 64 << 10
+	// maxFileBody holds a file sent as base64 in the request.
+	maxFileBody = app.MaxFileData*4/3 + 64<<10
+	// maxMCPBody is a tool call, a file sent as base64 among them, plus the
+	// protocol's envelope.
+	maxMCPBody = maxFileBody + 64<<10
 )
 
 type apiError = app.Problem

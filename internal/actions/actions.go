@@ -97,6 +97,14 @@ func (s *Store) get(ctx context.Context, n New) (a Action, hash string, err erro
 	return a, hash, err
 }
 
+// Known reports whether a caller used a key before for something that was
+// not refused.
+func (s *Store) Known(ctx context.Context, tenant, account, caller, key string) (known bool, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT count(*) > 0 FROM bot_action
+		WHERE tenant = ? AND account = ? AND caller = ? AND idem_key <> '' AND idem_key = ? AND state <> ?`, tenant, account, caller, key, Refused).Scan(&known)
+	return known, err
+}
+
 // Begin records an action, or returns the one already recorded under the
 // same key of the same caller and account; again is true for the latter. A
 // key is its caller's own: another caller cannot hold or guess it. An

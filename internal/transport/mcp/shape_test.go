@@ -27,7 +27,7 @@ func TestCompactOutputIsOneLinePerMessageAndMuchSmaller(t *testing.T) {
 	for _, l := range lines {
 		all += l.(string) + "\n"
 	}
-	for _, want := range []string{"7 2026-12-09 ", " Alice: message 0", " me: "} {
+	for _, want := range []string{"7 2026-12-09 ", " Alice: message 0", "[photo]", " me: "} {
 		if !strings.Contains(all, want) {
 			t.Errorf("compact lacks %q:\n%s", want, all)
 		}

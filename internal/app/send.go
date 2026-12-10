@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/format"
@@ -16,11 +17,15 @@ const ScopeSend = "send"
 type ChatSendRequest struct {
 	Text string `json:"text"`
 	// ReplyTo, when set, is the message this one answers.
-	ReplyTo        int    `json:"reply_to,omitempty"`
-	IdempotencyKey string `json:"idempotency_key,omitempty"`
+	ReplyTo int `json:"reply_to,omitempty"`
+	// SendAt, when set, leaves the message for Telegram to send then.
+	SendAt         time.Time `json:"send_at,omitzero"`
+	IdempotencyKey string    `json:"idempotency_key,omitempty"`
 	// Format is how Text is written: plain (the default), markdown or html.
 	// A text longer than one message goes out in parts.
 	Format string `json:"format,omitempty"`
+	// SendAs, when set, is a channel of the account's to send as.
+	SendAs string `json:"send_as,omitempty"`
 }
 
 func (g Grant) sendable(chat string) bool {
@@ -54,21 +59,28 @@ func (s *Service) ChatSend(ctx context.Context, g Grant, account, chat string, i
 	if err := checkKey(in.IdempotencyKey); err != nil {
 		return ActionResult{}, err
 	}
-	if in.ReplyTo < 0 {
-		return ActionResult{}, bad("reply_to", "must not be negative")
+	o, err := s.later(ctx, g, c.a, chat, in.SendAt, in.ReplyTo, in.IdempotencyKey)
+	if err != nil {
+		return ActionResult{}, err
 	}
-	o := engine.SendOptions{ReplyTo: in.ReplyTo}
+	if in.SendAs != "" {
+		if !strings.HasPrefix(in.SendAs, "channel:") || !chatID.MatchString(in.SendAs) {
+			return ActionResult{}, bad("send_as", "is one of the account's channels, such as channel:123")
+		}
+		o.SendAs = in.SendAs
+	}
 	request := struct {
 		Text    string
-		ReplyTo int    `json:",omitempty"`
-		Format  string `json:",omitempty"`
-	}{in.Text, in.ReplyTo, in.Format}
+		ReplyTo int       `json:",omitempty"`
+		SendAt  time.Time `json:",omitzero"`
+		Format  string    `json:",omitempty"`
+	}{in.Text, in.ReplyTo, in.SendAt, in.Format}
 	return s.journaled(ctx, g, c.a, "message", chat, in.IdempotencyKey, request, func(id int64) (ActionResult, error) {
 		// The parts go out one after another under identifiers derived from
 		// the journal's, so a retry finds the parts already sent.
 		var ids []int
 		for i, part := range parts {
-			po := engine.SendOptions{Entities: part.Entities}
+			po := engine.SendOptions{At: o.At, Entities: part.Entities}
 			if i == 0 {
 				po.ReplyTo = o.ReplyTo
 			}
@@ -81,7 +93,7 @@ func (s *Service) ChatSend(ctx context.Context, g Grant, account, chat string, i
 			}
 			ids = append(ids, msgID)
 		}
-		return ActionResult{MessageID: first(ids), MessageIDs: partsSent(ids, len(parts))}, nil
+		return ActionResult{MessageID: first(ids), MessageIDs: partsSent(ids, len(parts)), ScheduledFor: in.SendAt}, nil
 	})
 }
 

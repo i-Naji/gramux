@@ -39,6 +39,18 @@ func TestAnAgentReadsAListedChat(t *testing.T) {
 	}
 }
 
+func TestAnAgentDownloadsAFile(t *testing.T) {
+	w := New(t)
+	if slices.Contains(toolNames(t, w, AgentToken), "download") {
+		t.Error("download is offered without the files scope")
+	}
+	s := connect(t, w, OwnerToken)
+	saved, res := call(t, s, "download", map[string]any{"account": "U1", "chat": "user:501", "message_id": 9})
+	if res.IsError || saved["path"] == "" || saved["size"] != float64(3000) {
+		t.Fatalf("download: %s", text(res))
+	}
+}
+
 func TestAnAgentSendsToAListedChat(t *testing.T) {
 	w := New(t)
 	if slices.Contains(toolNames(t, w, AgentToken), "send") {

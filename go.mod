@@ -4,6 +4,7 @@ go 1.27
 
 require (
 	github.com/gotd/td v0.179.0
+	github.com/ledongthuc/pdf v0.0.0-20261209143936-5d80f2d4399e
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.50.0

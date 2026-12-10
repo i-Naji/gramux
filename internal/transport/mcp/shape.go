@@ -25,7 +25,7 @@ type shaper interface{ output() outputArgs }
 
 // messageFields are the fields a full message may be cut down to.
 var messageFields = []string{"id", "date", "edited", "out", "text", "from", "from_id", "from_username", "mentions_me",
-	"buttons", "keyboard", "reply_to", "reply_preview", "poll", "chat", "chat_title", "link"}
+	"media", "buttons", "keyboard", "reply_to", "reply_preview", "poll", "chat", "chat_title", "link"}
 
 // maxTextMax bounds text_max.
 const maxTextMax = 100000
@@ -142,6 +142,15 @@ func (o outputArgs) messages(list []any, senders map[string]map[string]string) a
 		who := labels[i]
 		// A run of media without text from one sender becomes one line.
 		run := 1
+		if str(m, "text") == "" && str(m, "media") != "" && m["reply_to"] == nil {
+			for j := i + 1; j < len(list); j++ {
+				n := list[j].(map[string]any)
+				if labels[j] != who || str(n, "text") != "" || str(n, "media") == "" || n["reply_to"] != nil || str(n, "chat") != str(m, "chat") {
+					break
+				}
+				run++
+			}
+		}
 		var b strings.Builder
 		b.WriteString(fmt.Sprint(m["id"]))
 		if run > 1 {
@@ -168,6 +177,9 @@ func (o outputArgs) messages(list []any, senders map[string]map[string]string) a
 		} else {
 			if t := str(m, "text"); t != "" {
 				b.WriteString(" " + strings.Join(strings.Fields(o.cut(t)), " "))
+			}
+			if media := str(m, "media"); media != "" {
+				b.WriteString(" [" + media + "]")
 			}
 			if r := m["reply_to"]; r != nil {
 				fmt.Fprintf(&b, " ↩%v", r)
@@ -196,6 +208,12 @@ func (o outputArgs) messages(list []any, senders map[string]map[string]string) a
 
 func mediaRun(list []any) string {
 	kinds := []string{}
+	for _, item := range list {
+		k := str(item.(map[string]any), "media")
+		if !slices.Contains(kinds, k) {
+			kinds = append(kinds, k)
+		}
+	}
 	return strings.Join(kinds, "/")
 }
 
