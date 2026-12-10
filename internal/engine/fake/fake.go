@@ -20,6 +20,10 @@ type Engine struct {
 	Calls map[string]int
 	// ChatMessages holds the messages of chats other than Alice's, oldest first.
 	ChatMessages map[string][]engine.ChatMessage
+	// LastAdmin is the last admin operation.
+	LastAdmin engine.AdminOp
+	// FolderList is what Folders returns.
+	FolderList []engine.Folder
 	// LastEntities is the formatting of the last formatted edit.
 	LastEntities []format.Entity
 	// LastChatQuery is the last query of the chat list.
@@ -41,11 +45,15 @@ type Engine struct {
 	sent         map[int]sentMessage // messages sent to chats, by ID
 	// LastFile is the last file sent to a chat.
 	LastFile SentFile
+	// LastFind is the limit of the last search for chats by name.
+	LastFind int
 	// Records of the last call of each kind, for tests.
-	LastVote     string
-	LastPoll     engine.OutPoll
-	LastAlbum    []SentFile
-	transcribing map[int]bool
+	LastPin, LastVote, LastOrganize string
+	LastAround                      int
+	LastPoll                        engine.OutPoll
+	LastAlbum                       []SentFile
+	pins                            map[string][]int
+	transcribing                    map[int]bool
 	// LastCard is the last card sent, Doings what the other side was shown,
 	// and DraftIn the chat that has a draft.
 	LastCard engine.Card

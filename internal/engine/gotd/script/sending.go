@@ -227,6 +227,28 @@ func (s *Server) sendReaction(req *tg.MessagesSendReactionRequest) (tg.UpdatesCl
 	return &tg.Updates{Date: 1}, true, nil
 }
 
+// pin answers messages.updatePinnedMessage in a person's or group's chat.
+func (s *Server) pin(req *tg.MessagesUpdatePinnedMessageRequest) (tg.UpdatesClass, bool, error) {
+	key, handled, err := s.dialogKey(req.Peer)
+	if !handled || err != nil {
+		return nil, handled, err
+	}
+	d := s.dialogs[key]
+	if found, _ := s.find(req.ID); found != d {
+		return nil, true, rpc("MESSAGE_ID_INVALID")
+	}
+	s.calls["pin"]++
+	if d.pins == nil {
+		d.pins = map[int]bool{}
+	}
+	if req.Unpin {
+		delete(d.pins, req.ID)
+	} else {
+		d.pins[req.ID] = true
+	}
+	return &tg.Updates{Date: 1}, true, nil
+}
+
 // pollOf builds the poll a message carries from what was sent.
 func pollMedia(in *tg.InputMediaPoll) *tg.MessageMediaPoll {
 	p := in.Poll

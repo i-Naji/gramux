@@ -127,6 +127,17 @@ type OutPoll struct {
 	Public   bool
 }
 
+// Chat organisation, as the owner does it in their own app.
+const (
+	Archive   = "archive"
+	Unarchive = "unarchive"
+	Mute      = "mute"
+	Unmute    = "unmute"
+	PinChat   = "pin"
+	UnpinChat = "unpin"
+	Leave     = "leave"
+)
+
 // Chat is one entry of the account's chat list.
 type Chat struct {
 	// ID names the chat for this account: "user:N", "chat:N" or
@@ -258,6 +269,16 @@ type FileLimits struct {
 	Premium  bool  `json:"premium"`
 }
 
+// Contact is a person in the account's contacts. Phone numbers are not
+// carried.
+type Contact struct {
+	ID       string `json:"id"` // "user:N"
+	Name     string `json:"name"`
+	Username string `json:"username,omitempty"`
+	// Mutual is true when the person has the account in their contacts too.
+	Mutual bool `json:"mutual,omitempty"`
+}
+
 // Found is a person, bot, group or channel found by name.
 type Found struct {
 	ID       string `json:"id"`
@@ -318,6 +339,136 @@ type SendOptions struct {
 // Upload is a file Telegram keeps, ready to be sent to the chat it was
 // uploaded for, any number of times. Handle is the engine's own.
 type Upload struct{ Handle any }
+
+// Thread is the answers to one message: the comments under a channel's
+// post, or the messages of a forum topic, oldest first.
+type Thread struct {
+	// Chat is the chat the answers are in: for comments, the channel's
+	// discussion group.
+	Chat     string        `json:"chat"`
+	Messages []ChatMessage `json:"messages"`
+	Count    int           `json:"count"` // of the whole thread
+}
+
+// Topic is one topic of a forum. Its messages are the thread of its ID.
+type Topic struct {
+	ID            int       `json:"id"`
+	Title         string    `json:"title"`
+	Unread        int       `json:"unread"`
+	Mentions      int       `json:"mentions,omitempty"`
+	LastMessageID int       `json:"last_message_id,omitempty"`
+	LastDate      time.Time `json:"last_date,omitzero"`
+	LastReadID    int       `json:"last_read_id,omitempty"`
+	Pinned        bool      `json:"pinned,omitempty"`
+	Closed        bool      `json:"closed,omitempty"`
+}
+
+// TopicPage is one page of a forum's topics. Next is empty when there is
+// nothing more.
+type TopicPage struct {
+	Topics []Topic `json:"topics"`
+	Count  int     `json:"count"`
+	Next   string  `json:"next,omitempty"`
+}
+
+// When a person was last seen, as far as they let others know.
+const (
+	SeenOnline  = "online"
+	SeenAt      = "at" // LastSeenAt says when
+	SeenRecent  = "recently"
+	SeenInWeek  = "within_a_week"
+	SeenInMonth = "within_a_month"
+	SeenLongAgo = "long_ago"
+)
+
+// ChatInfo is what a person or chat says about itself.
+type ChatInfo struct {
+	ID       string `json:"id"`
+	Kind     string `json:"kind"`
+	Title    string `json:"title"`
+	Username string `json:"username,omitempty"`
+	About    string `json:"about,omitempty"`
+	Verified bool   `json:"verified,omitempty"`
+	// Warning is "scam" or "fake" when Telegram marked the chat as such.
+	Warning  string `json:"warning,omitempty"`
+	PinnedID int    `json:"pinned_id,omitempty"`
+
+	// For a group or channel.
+	Members int `json:"members,omitempty"`
+	Online  int `json:"online,omitempty"`
+	// LinkedChat is a channel's discussion group, or a group's channel.
+	LinkedChat string `json:"linked_chat,omitempty"`
+	Forum      bool   `json:"forum,omitempty"`     // it has topics
+	SlowMode   int    `json:"slow_mode,omitempty"` // seconds between messages
+
+	// For a person.
+	LastSeen    string    `json:"last_seen,omitempty"`
+	LastSeenAt  time.Time `json:"last_seen_at,omitzero"`
+	CommonChats int       `json:"common_chats,omitempty"`
+	Contact     bool      `json:"contact,omitempty"`
+	Blocked     bool      `json:"blocked,omitempty"` // by the account
+}
+
+// ProfilePhoto is one of a person's profile photos.
+type ProfilePhoto struct {
+	ID   string    `json:"id"`
+	Date time.Time `json:"date"`
+}
+
+// Person is who did something to a message, and when.
+type Person struct {
+	ID       string    `json:"id"`
+	Name     string    `json:"name,omitempty"`
+	Date     time.Time `json:"date,omitzero"`
+	Reaction string    `json:"reaction,omitempty"`
+}
+
+// What is known of who read a message.
+const (
+	ReadByOther  = "read"
+	NotReadYet   = "unread"
+	ReadHidden   = "hidden"    // privacy settings keep it
+	ReadTooOld   = "too_old"   // Telegram keeps it for days only
+	ReadTooMany  = "too_many"  // the group is too large for it
+	ReadNotShown = "not_shown" // not a message this is told of
+)
+
+// Readers says whether a message the account sent was read. In a private
+// chat ReadAt says when; in a small group People says by whom.
+type Readers struct {
+	State  string    `json:"state"`
+	ReadAt time.Time `json:"read_at,omitzero"`
+	People []Person  `json:"people,omitempty"`
+}
+
+// ReactionPage is who reacted to a message. Next is empty when there is
+// nothing more.
+type ReactionPage struct {
+	Count  int      `json:"count"`
+	People []Person `json:"people"`
+	Next   string   `json:"next,omitempty"`
+}
+
+// What Unseen lists and ClearUnseen clears.
+const (
+	UnseenMentions  = "mentions"
+	UnseenReactions = "reactions"
+)
+
+// SavedChat is one part of Saved Messages: what was saved from one chat.
+type SavedChat struct {
+	ID            string    `json:"id"`
+	Title         string    `json:"title,omitempty"`
+	LastMessageID int       `json:"last_message_id,omitempty"`
+	LastDate      time.Time `json:"last_date,omitzero"`
+	Pinned        bool      `json:"pinned,omitempty"`
+}
+
+// SavedPage is one page of them. Next is empty when there is nothing more.
+type SavedPage struct {
+	Chats []SavedChat `json:"chats"`
+	Next  string      `json:"next,omitempty"`
+}
 
 // Card is what a message can carry that is neither text nor a file: a
 // place, a person's number, or a throw of dice. One of them is set.
@@ -384,9 +535,106 @@ type BallotPage struct {
 	Next    string   `json:"next,omitempty"`
 }
 
+// LinkPreview is what Telegram shows under a link.
+type LinkPreview struct {
+	URL         string `json:"url"`
+	Site        string `json:"site,omitempty"`
+	Type        string `json:"type,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
+	Author      string `json:"author,omitempty"`
+	// Pending means Telegram is still fetching it: ask again.
+	Pending bool `json:"pending,omitempty"`
+	// None means the link has no preview.
+	None bool `json:"none,omitempty"`
+}
+
+// Folder is one of the account's chat folders. Include holds its pinned and
+// always included chats; the flags take in every chat of a kind, less the
+// excluded ones.
+type Folder struct {
+	ID      int      `json:"id"`
+	Title   string   `json:"title"`
+	Include []string `json:"include,omitempty"`
+	Exclude []string `json:"exclude,omitempty"`
+
+	Contacts, NonContacts, Groups, Channels, Bots bool
+
+	ExcludeMuted, ExcludeRead, ExcludeArchived bool
+}
+
+// ByKind reports whether the folder takes in chats by kind, beyond those it
+// names.
+func (f Folder) ByKind() bool {
+	return f.Contacts || f.NonContacts || f.Groups || f.Channels || f.Bots
+}
+
 // SearchFilters are the kinds a search can keep to, with what each keeps.
 var SearchFilters = map[string]string{
 	"photo": "photos", "video": "videos", "voice": "voice notes", "round": "video notes", "file": "files",
 	"link": "messages with links", "music": "music", "gif": "GIFs",
 	"mentions": "messages that mention the account", "pinned": "pinned messages",
+}
+
+// AdminOp is one management operation of the admin profile.
+type AdminOp struct {
+	Op        string    `json:"op"`
+	Chat      string    `json:"chat,omitempty"`
+	User      string    `json:"user,omitempty"` // a person, "user:N"
+	Users     []string  `json:"users,omitempty"`
+	Phone     string    `json:"phone,omitempty"`
+	FirstName string    `json:"first_name,omitempty"`
+	LastName  string    `json:"last_name,omitempty"`
+	Title     string    `json:"title,omitempty"`
+	About     string    `json:"about,omitempty"`
+	Kind      string    `json:"kind,omitempty"` // group, supergroup, channel, forum
+	FolderID  int       `json:"folder_id,omitempty"`
+	Chats     []string  `json:"chats,omitempty"`
+	TopicID   int       `json:"topic_id,omitempty"`
+	Seconds   int       `json:"seconds,omitempty"`
+	Until     time.Time `json:"until,omitzero"`
+	Link      string    `json:"link,omitempty"`
+	Limit     int       `json:"limit,omitempty"`
+	Request   bool      `json:"request,omitempty"` // an invite link that needs approval to join
+	Rank      string    `json:"rank,omitempty"`
+	// Privacy: Key names the setting, Value its base (everybody, contacts,
+	// nobody); Allow, Disallow and Clear change exceptions, people or
+	// groups, leaving the rest as it is.
+	Key      string   `json:"key,omitempty"`
+	Value    string   `json:"value,omitempty"`
+	Allow    []string `json:"allow,omitempty"`
+	Disallow []string `json:"disallow,omitempty"`
+	Clear    []string `json:"clear,omitempty"`
+	// Session names a session from sessions, to end it.
+	Session string `json:"session,omitempty"`
+	// Stickers: Set is a sticker set's short name, Index the sticker in it
+	// or Emoji the one for that emoji.
+	Set   string `json:"set,omitempty"`
+	Index int    `json:"index,omitempty"`
+	Emoji string `json:"emoji,omitempty"`
+	// A story's file: Path in the files folder, or Data with Name. File is
+	// what they name, found by the service.
+	Path string   `json:"path,omitempty"`
+	Data string   `json:"data,omitempty"`
+	Name string   `json:"name,omitempty"`
+	File *OutFile `json:"-"`
+}
+
+// AdminItem is one entry of what an admin operation lists.
+type AdminItem struct {
+	ID       string    `json:"id,omitempty"`
+	Name     string    `json:"name,omitempty"`
+	Username string    `json:"username,omitempty"`
+	Role     string    `json:"role,omitempty"`
+	Date     time.Time `json:"date,omitzero"`
+	Detail   string    `json:"detail,omitempty"`
+}
+
+// AdminResult is what an admin operation did or found.
+type AdminResult struct {
+	Done  string      `json:"done,omitempty"`
+	Chat  string      `json:"chat,omitempty"`
+	Link  string      `json:"link,omitempty"`
+	ID    int         `json:"id,omitempty"`
+	Items []AdminItem `json:"items,omitempty"`
 }

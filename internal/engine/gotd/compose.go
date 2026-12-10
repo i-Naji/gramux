@@ -16,6 +16,7 @@ import (
 var (
 	_ engine.Composer = (*Engine)(nil)
 	_ engine.Polls    = (*Engine)(nil)
+	_ engine.Language = (*Engine)(nil)
 )
 
 func cardMedia(card engine.Card) tg.InputMediaClass {
@@ -205,6 +206,24 @@ func (e *Engine) ShowDoing(ctx context.Context, a engine.Account, chatID, what s
 	return classify(err)
 }
 
+// UnpinAll implements engine.Composer. Telegram unpins a part at a time and
+// says whether there is more.
+func (e *Engine) UnpinAll(ctx context.Context, a engine.Account, chatID string) error {
+	c, in, err := e.target(ctx, a, chatID)
+	if err != nil {
+		return err
+	}
+	for {
+		res, err := c.API.MessagesUnpinAllMessages(ctx, &tg.MessagesUnpinAllMessagesRequest{Peer: in})
+		if err != nil {
+			return classify(err)
+		}
+		if res.Offset <= 0 {
+			return nil
+		}
+	}
+}
+
 // pollIn fetches the poll a message carries.
 func (c *Client) pollIn(ctx context.Context, chat string, msgID int) (*tg.MessageMediaPoll, error) {
 	ns, id, err := ParseChatID(chat)
@@ -296,6 +315,47 @@ func (e *Engine) Ballots(ctx context.Context, a engine.Account, chat string, msg
 		page.Ballots = append(page.Ballots, b)
 	}
 	return page, nil
+}
+
+// LinkPreview implements engine.Language with messages.getWebPagePreview.
+func (e *Engine) LinkPreview(ctx context.Context, a engine.Account, url string) (engine.LinkPreview, error) {
+	c, err := e.client(ctx, a)
+	if err != nil {
+		return engine.LinkPreview{}, err
+	}
+	res, err := c.API.MessagesGetWebPagePreview(ctx, &tg.MessagesGetWebPagePreviewRequest{Message: url})
+	if err != nil {
+		return engine.LinkPreview{}, classify(err)
+	}
+	if media, ok := res.Media.(*tg.MessageMediaWebPage); ok {
+		switch p := media.Webpage.(type) {
+		case *tg.WebPage:
+			return engine.LinkPreview{URL: p.URL, Site: p.SiteName, Type: p.Type, Title: p.Title, Description: p.Description, Author: p.Author}, nil
+		case *tg.WebPagePending:
+			return engine.LinkPreview{URL: url, Pending: true}, nil
+		}
+	}
+	return engine.LinkPreview{URL: url, None: true}, nil
+}
+
+// Translate implements engine.Language with messages.translateText.
+func (e *Engine) Translate(ctx context.Context, a engine.Account, chatID string, msgIDs []int, to string) ([]string, error) {
+	c, in, err := e.target(ctx, a, chatID)
+	if err != nil {
+		return nil, err
+	}
+	req := &tg.MessagesTranslateTextRequest{ToLang: to}
+	req.SetPeer(in)
+	req.SetID(msgIDs)
+	res, err := c.API.MessagesTranslateText(ctx, req)
+	if err != nil {
+		return nil, classify(err)
+	}
+	out := make([]string, 0, len(res.Result))
+	for _, t := range res.Result {
+		out = append(out, t.Text)
+	}
+	return out, nil
 }
 
 // plain is text of a table, which may not be nil.

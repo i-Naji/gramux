@@ -37,6 +37,13 @@ func (s *Server) GivePhoto(peerID int64, data []byte) int {
 	return s.post(peerID, &tg.Message{Media: &tg.MessageMediaPhoto{Photo: s.photo(int64(9000+len(s.files)), data)}})
 }
 
+// KeepPhoto makes a photo that can be downloaded, in no chat.
+func (s *Server) KeepPhoto(id int64, data []byte) *tg.Photo {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.photo(id, data)
+}
+
 func (s *Server) photo(id int64, data []byte) *tg.Photo {
 	s.addFile(id, data)
 	return &tg.Photo{ID: id, AccessHash: hashOf(id), FileReference: []byte("ref"), Date: 1600, Sizes: []tg.PhotoSizeClass{

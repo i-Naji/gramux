@@ -3,6 +3,8 @@ package gotd
 import (
 	"context"
 	"fmt"
+	"math"
+	"sort"
 	"time"
 
 	"github.com/gotd/td/tg"
@@ -40,6 +42,57 @@ func (e *Engine) FileLimits(ctx context.Context, a engine.Account) (engine.FileL
 	}
 	c.limits, c.limitsAt = out, time.Now()
 	return out, nil
+}
+
+// Pin implements engine.ChatExtras with messages.updatePinnedMessage.
+func (e *Engine) Pin(ctx context.Context, a engine.Account, chatID string, msgID int, unpin bool) error {
+	c, in, err := e.target(ctx, a, chatID)
+	if err != nil {
+		return err
+	}
+	_, err = c.API.MessagesUpdatePinnedMessage(ctx, &tg.MessagesUpdatePinnedMessageRequest{Peer: in, ID: msgID, Unpin: unpin})
+	return classify(err)
+}
+
+// Pinned implements engine.ChatExtras with messages.search for pinned
+// messages.
+func (e *Engine) Pinned(ctx context.Context, a engine.Account, chatID string) ([]engine.ChatMessage, error) {
+	c, in, err := e.target(ctx, a, chatID)
+	if err != nil {
+		return nil, err
+	}
+	res, err := c.API.MessagesSearch(ctx, &tg.MessagesSearchRequest{Peer: in, Filter: &tg.InputMessagesFilterPinned{}, Limit: 100})
+	if err != nil {
+		return nil, classify(err)
+	}
+	out, _ := rendered(res)
+	return out, nil
+}
+
+// Around implements engine.ChatExtras: one messages.getHistory from n
+// messages above the message, and for a supergroup or channel
+// channels.exportMessageLink.
+func (e *Engine) Around(ctx context.Context, a engine.Account, chatID string, msgID, n int) ([]engine.ChatMessage, string, error) {
+	c, in, err := e.target(ctx, a, chatID)
+	if err != nil {
+		return nil, "", err
+	}
+	res, err := c.API.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{Peer: in, OffsetID: msgID, AddOffset: -(n + 1), Limit: 2*n + 1})
+	if err != nil {
+		return nil, "", classify(err)
+	}
+	out, _ := rendered(res)
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	link := ""
+	if ch, ok := in.(*tg.InputPeerChannel); ok {
+		exported, err := c.API.ChannelsExportMessageLink(ctx, &tg.ChannelsExportMessageLinkRequest{
+			Channel: &tg.InputChannel{ChannelID: ch.ChannelID, AccessHash: ch.AccessHash}, ID: msgID,
+		})
+		if err == nil {
+			link = exported.Link
+		}
+	}
+	return out, link, nil
 }
 
 // WaitAny implements engine.ChatExtras from the account's update stream.
@@ -157,6 +210,72 @@ func (e *Engine) Vote(ctx context.Context, a engine.Account, chatID string, msgI
 	}
 	_, err = c.API.MessagesSendVote(ctx, &tg.MessagesSendVoteRequest{Peer: in, MsgID: msgID, Options: chosen})
 	return classify(err)
+}
+
+// Organize implements engine.ChatExtras, and keeps the chat list in step.
+func (e *Engine) Organize(ctx context.Context, a engine.Account, chatID, op string, until time.Time) error {
+	c, in, ch, err := e.listed(ctx, a, chatID)
+	if err != nil {
+		return err
+	}
+	switch op {
+	case engine.Archive, engine.Unarchive:
+		folder := map[string]int{engine.Archive: 1, engine.Unarchive: 0}[op]
+		if _, err := c.API.FoldersEditPeerFolders(ctx, []tg.InputFolderPeer{{Peer: in, FolderID: folder}}); err != nil {
+			return classify(err)
+		}
+		if c.invalidateLight(chatID) {
+			return nil
+		}
+		return c.Chats.Fold(ctx, c.UserID, ch.Kind, ch.PeerID, folder)
+	case engine.Mute, engine.Unmute:
+		v, stored := 0, time.Time{}
+		if op == engine.Mute {
+			// Telegram's "for ever" is the largest time it takes.
+			v, stored = math.MaxInt32, time.Unix(math.MaxInt32, 0).UTC()
+			if !until.IsZero() {
+				v, stored = int(until.Unix()), until.UTC()
+			}
+		}
+		settings := tg.InputPeerNotifySettings{}
+		settings.SetMuteUntil(v)
+		if _, err := c.API.AccountUpdateNotifySettings(ctx, &tg.AccountUpdateNotifySettingsRequest{
+			Peer: &tg.InputNotifyPeer{Peer: in}, Settings: settings,
+		}); err != nil {
+			return classify(err)
+		}
+		if c.invalidateLight(chatID) {
+			return nil
+		}
+		return c.Chats.Mute(ctx, c.UserID, ch.Kind, ch.PeerID, stored)
+	case engine.PinChat, engine.UnpinChat:
+		pinned := op == engine.PinChat
+		if _, err := c.API.MessagesToggleDialogPin(ctx, &tg.MessagesToggleDialogPinRequest{Pinned: pinned, Peer: &tg.InputDialogPeer{Peer: in}}); err != nil {
+			return classify(err)
+		}
+		if c.invalidateLight(chatID) {
+			return nil
+		}
+		return c.Chats.Pin(ctx, c.UserID, ch.Kind, ch.PeerID, pinned)
+	case engine.Leave:
+		switch v := in.(type) {
+		case *tg.InputPeerChannel:
+			_, err = c.API.ChannelsLeaveChannel(ctx, &tg.InputChannel{ChannelID: v.ChannelID, AccessHash: v.AccessHash})
+		case *tg.InputPeerChat:
+			_, err = c.API.MessagesDeleteChatUser(ctx, &tg.MessagesDeleteChatUserRequest{ChatID: v.ChatID, UserID: &tg.InputUserSelf{}})
+		default:
+			return fmt.Errorf("%w: a chat with a person cannot be left", engine.ErrRejected)
+		}
+		if err != nil {
+			return classify(err)
+		}
+		// The list is read again on next use, without the chat.
+		if c.invalidateLight(chatID) {
+			return nil
+		}
+		return c.Chats.MarkStale(ctx, c.UserID)
+	}
+	return fmt.Errorf("%w: no such step %q", engine.ErrRejected, op)
 }
 
 // Transcribe implements engine.ChatExtras with messages.transcribeAudio.

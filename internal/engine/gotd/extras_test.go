@@ -28,6 +28,62 @@ func TestFileLimitsFollowTheAccount(t *testing.T) {
 	}
 }
 
+func texts(ms []engine.ChatMessage) []string {
+	var out []string
+	for _, m := range ms {
+		out = append(out, m.Text)
+	}
+	return out
+}
+
+func TestMessagesArePinnedAndListed(t *testing.T) {
+	l, srv := listedLane(t)
+	a, b := srv.Say(502, "first"), srv.Say(502, "second")
+	for _, id := range []int{a, b} {
+		if err := l.Engine.Pin(ctx, t1, "user:502", id, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pinned, err := l.Engine.Pinned(ctx, t1, "user:502")
+	if err != nil || len(pinned) != 2 || pinned[0].ID != b || pinned[1].ID != a {
+		t.Fatalf("pinned: %v %v", texts(pinned), err)
+	}
+	if err := l.Engine.Pin(ctx, t1, "user:502", a, true); err != nil {
+		t.Fatal(err)
+	}
+	if pinned, _ := l.Engine.Pinned(ctx, t1, "user:502"); len(pinned) != 1 || pinned[0].ID != b {
+		t.Errorf("after unpinning the first: %v", texts(pinned))
+	}
+	if err := l.Engine.Pin(ctx, t1, "chat:999", a, false); !errors.Is(err, engine.ErrNotFound) {
+		t.Errorf("a chat off the list: %v", err)
+	}
+}
+
+func TestAMessageIsReadWithWhatSurroundsIt(t *testing.T) {
+	l, srv := listedLane(t)
+	srv.GiveHistory(501, 20)
+	page, err := l.Engine.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{Limit: 20})
+	if err != nil || len(page) != 20 {
+		t.Fatal(len(page), err)
+	}
+	around, link, err := l.Engine.Around(ctx, t1, "user:501", page[10].ID, 3)
+	if err != nil || len(around) != 7 || around[0].ID != page[7].ID || around[3].ID != page[10].ID || around[6].ID != page[13].ID {
+		t.Fatalf("around the eleventh: %v %v", texts(around), err)
+	}
+	if link != "" {
+		t.Errorf("a private chat has no link, got %q", link)
+	}
+	if first, _, err := l.Engine.Around(ctx, t1, "user:501", page[0].ID, 3); err != nil || len(first) != 4 || first[0].ID != page[0].ID {
+		t.Errorf("around the oldest: %v %v", texts(first), err)
+	}
+	// A supergroup's message has a link.
+	id := srv.GroupSays(701, "linked", false)
+	msgs, link, err := l.Engine.Around(ctx, t1, "channel:701", id, 1)
+	if err != nil || link == "" || len(msgs) == 0 || msgs[len(msgs)-1].Text != "linked" {
+		t.Errorf("in the supergroup: %v %q %v", texts(msgs), link, err)
+	}
+}
+
 func TestAWaitOnAllChatsKeepsToTheChatsItMayRead(t *testing.T) {
 	l, srv := listedLane(t)
 	run, err := l.Start(ctx, t1, gotd.RunOptions{})
@@ -101,6 +157,57 @@ func TestAPollIsSentReadAndVotedOn(t *testing.T) {
 	}
 	if q := srv.PollOf(quiz); !q.Poll.Quiz || len(q.CorrectAnswers) != 1 || q.CorrectAnswers[0] != 1 {
 		t.Errorf("the quiz went out as %+v", q)
+	}
+}
+
+func TestAChatIsArchivedMutedPinnedAndLeft(t *testing.T) {
+	l, srv := listedLane(t)
+	list := func() map[string]engine.Chat {
+		page, err := l.Engine.Chats(ctx, t1, engine.ChatQuery{Archived: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]engine.Chat{}
+		for _, c := range page.Chats {
+			out[c.ID] = c
+		}
+		return out
+	}
+	until := srv.Now().Add(8 * time.Hour).Truncate(time.Second)
+	steps := []struct {
+		op    string
+		until time.Time
+		check func(engine.Chat) bool
+	}{
+		{engine.Archive, time.Time{}, func(c engine.Chat) bool { return c.Archived }},
+		{engine.Unarchive, time.Time{}, func(c engine.Chat) bool { return !c.Archived }},
+		{engine.Mute, until, func(c engine.Chat) bool { return c.MutedUntil.Equal(until) }},
+		{engine.Mute, time.Time{}, func(c engine.Chat) bool { return c.MutedUntil.Year() > 2030 }},
+		{engine.Unmute, time.Time{}, func(c engine.Chat) bool { return c.MutedUntil.IsZero() }},
+		{engine.PinChat, time.Time{}, func(c engine.Chat) bool { return c.Pinned }},
+		{engine.UnpinChat, time.Time{}, func(c engine.Chat) bool { return !c.Pinned }},
+	}
+	for _, s := range steps {
+		if err := l.Engine.Organize(ctx, t1, "user:502", s.op, s.until); err != nil {
+			t.Fatalf("%s: %v", s.op, err)
+		}
+		if got := list()["user:502"]; !s.check(got) {
+			t.Errorf("after %s: %+v", s.op, got)
+		}
+		if got := srv.DialogState("user:502"); !s.check(got) {
+			t.Errorf("after %s Telegram has %+v", s.op, got)
+		}
+	}
+	for _, id := range []string{"channel:701", "chat:601"} {
+		if err := l.Engine.Organize(ctx, t1, id, engine.Leave, time.Time{}); err != nil {
+			t.Fatalf("leave %s: %v", id, err)
+		}
+		if _, still := list()[id]; still {
+			t.Errorf("%s is still in the list after leaving", id)
+		}
+	}
+	if err := l.Engine.Organize(ctx, t1, "user:502", "explode", time.Time{}); !errors.Is(err, engine.ErrRejected) {
+		t.Errorf("an unknown step: %v", err)
 	}
 }
 

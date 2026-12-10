@@ -134,6 +134,33 @@ func (e *Engine) React(_ context.Context, a engine.Account, chatID string, msgID
 	return nil
 }
 
+// Pin implements engine.ChatExtras; LastPin records it.
+func (e *Engine) Pin(_ context.Context, a engine.Account, chatID string, msgID int, unpin bool) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.inList(a, "pin", chatID); err != nil {
+		return err
+	}
+	if e.pins == nil {
+		e.pins = map[string][]int{}
+	}
+	how := "pin"
+	if unpin {
+		how = "unpin"
+		kept := []int{}
+		for _, id := range e.pins[chatID] {
+			if id != msgID {
+				kept = append(kept, id)
+			}
+		}
+		e.pins[chatID] = kept
+	} else {
+		e.pins[chatID] = append([]int{msgID}, e.pins[chatID]...)
+	}
+	e.LastPin = chatID + " " + strconv.Itoa(msgID) + " " + how
+	return nil
+}
+
 // SendPoll implements engine.ChatExtras once per identifier.
 func (e *Engine) SendPoll(_ context.Context, a engine.Account, chatID string, id int64, p engine.OutPoll, o engine.SendOptions) (int, error) {
 	e.mu.Lock()

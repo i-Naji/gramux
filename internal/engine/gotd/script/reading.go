@@ -336,3 +336,13 @@ func (s *Server) SavedForward(self int64, text string) int {
 	d.msgs = append(d.msgs, m)
 	return m.ID
 }
+
+// exportLink answers channels.exportMessageLink for a supergroup of the list.
+func (s *Server) exportLink(req *tg.ChannelsExportMessageLinkRequest) (*tg.ExportedMessageLink, bool, error) {
+	d, handled, err := s.dialogChannel(req.Channel)
+	if !handled || err != nil {
+		return nil, handled, err
+	}
+	link := "https://t.me/c/" + d.key()[len("channel:"):] + "/" + itoa(int64(req.ID))
+	return &tg.ExportedMessageLink{Link: link, HTML: link}, true, nil
+}

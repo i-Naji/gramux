@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gotd/td/tg"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/gotd"
 	"github.com/i-Naji/gramux/internal/engine/gotd/script"
@@ -293,10 +292,4 @@ func TestTheChatListCanLeaveOutMutedChats(t *testing.T) {
 	if _, listed := titles(loud)["Family"]; listed || len(loud.Chats) != len(all.Chats)-1 {
 		t.Errorf("chats not muted: %+v", loud.Chats)
 	}
-}
-
-func person(id int64, name string) *tg.User {
-	u := &tg.User{ID: id, FirstName: name}
-	u.SetAccessHash(id*7 + 3)
-	return u
 }

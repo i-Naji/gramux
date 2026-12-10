@@ -87,6 +87,13 @@ type ChatExtras interface {
 	// FileLimits asks Telegram what the account is: Premium raises its
 	// upload limit.
 	FileLimits(ctx context.Context, a Account) (FileLimits, error)
+	// Pin pins a message for everyone in the chat, or unpins it.
+	Pin(ctx context.Context, a Account, chatID string, msgID int, unpin bool) error
+	// Pinned returns the chat's pinned messages, newest first.
+	Pinned(ctx context.Context, a Account, chatID string) ([]ChatMessage, error)
+	// Around returns a message with up to n messages before and after it,
+	// oldest first, and its public link when it has one.
+	Around(ctx context.Context, a Account, chatID string, msgID, n int) (msgs []ChatMessage, link string, err error)
 	// WaitAny returns the new messages the account's updates bring to the
 	// chats keep accepts, as soon as there are any, or none when wait has
 	// passed.
@@ -95,6 +102,9 @@ type ChatExtras interface {
 	SendPoll(ctx context.Context, a Account, chatID string, id int64, p OutPoll, o SendOptions) (msgID int, err error)
 	// Vote chooses answers of a poll, by index; none takes the vote back.
 	Vote(ctx context.Context, a Account, chatID string, msgID int, options []int) error
+	// Organize archives, mutes (until a time; zero is for ever), pins in
+	// the list or leaves a chat, or undoes it.
+	Organize(ctx context.Context, a Account, chatID, op string, until time.Time) error
 	// Transcribe asks Telegram for the words of a voice or video note.
 	// pending means Telegram is still at it: ask again.
 	Transcribe(ctx context.Context, a Account, chatID string, msgID int) (text string, pending bool, err error)
@@ -106,6 +116,10 @@ type ChatExtras interface {
 
 // Directory finds people and chats by name. It reads only.
 type Directory interface {
+	Contacts(ctx context.Context, a Account) ([]Contact, error)
+	// FindChats returns the account's own chats and contacts whose name
+	// matches, then public ones.
+	FindChats(ctx context.Context, a Account, query string, limit int) ([]Found, error)
 	// ResolveName looks up a public username, with or without "@".
 	// ErrNotFound means no one has it.
 	ResolveName(ctx context.Context, a Account, username string) (Found, error)
@@ -144,6 +158,49 @@ type MessageEditor interface {
 	React(ctx context.Context, a Account, chatID string, msgID int, emoji string) error
 }
 
+// Threads reads comments and forum topics in chats of the list.
+type Threads interface {
+	// Thread returns the answers to a message, of the channel post rootID
+	// or in the topic rootID.
+	Thread(ctx context.Context, a Account, chatID string, rootID int, q HistoryQuery) (Thread, error)
+	// Topics lists a forum's topics, those whose title holds text when it
+	// is set. A cursor it did not give is ErrUnknownCursor.
+	Topics(ctx context.Context, a Account, chatID, text, cursor string, limit int) (TopicPage, error)
+	// MarkTopicRead marks a topic read up to a message.
+	MarkTopicRead(ctx context.Context, a Account, chatID string, topicID, upToID int) error
+}
+
+// Details says more about chats of the list, the people in them and what
+// became of messages.
+type Details interface {
+	ChatInfo(ctx context.Context, a Account, chatID string) (ChatInfo, error)
+	// ProfilePhotos returns a person's newest profile photos and how many
+	// there are.
+	ProfilePhotos(ctx context.Context, a Account, chatID string, limit int) (photos []ProfilePhoto, total int, err error)
+	// DownloadProfilePhoto writes one of them, at most max bytes, to w.
+	DownloadProfilePhoto(ctx context.Context, a Account, chatID, photoID string, max int64, w io.Writer) (FileInfo, error)
+	// CommonChats returns the groups a person and the account are both in,
+	// after the one named by afterID when it is set.
+	CommonChats(ctx context.Context, a Account, chatID, afterID string, limit int) ([]Found, error)
+	Readers(ctx context.Context, a Account, chatID string, msgID int) (Readers, error)
+	Reactions(ctx context.Context, a Account, chatID string, msgID int, cursor string, limit int) (ReactionPage, error)
+	// Unseen returns the messages with mentions of the account, or with
+	// reactions to its messages, that it has not seen, newest first.
+	Unseen(ctx context.Context, a Account, chatID, what string, limit int) ([]ChatMessage, error)
+	// ClearUnseen marks all of them seen.
+	ClearUnseen(ctx context.Context, a Account, chatID, what string) error
+}
+
+// Library reads what is neither a chat of the list nor a search in one:
+// posts of public channels by hashtag, and the parts of Saved Messages.
+type Library interface {
+	// SavedChats lists the parts of Saved Messages, chatID being the
+	// account's chat with itself; any other chat is ErrRejected.
+	SavedChats(ctx context.Context, a Account, chatID, cursor string, limit int) (SavedPage, error)
+	// SavedHistory returns what was saved from one chat, oldest first.
+	SavedHistory(ctx context.Context, a Account, chatID, from string, q HistoryQuery) ([]ChatMessage, error)
+}
+
 // Composer sends what is neither text, file nor poll, and prepares what is
 // sent later. Failures are as for ChatSender.
 type Composer interface {
@@ -165,6 +222,8 @@ type Composer interface {
 	// ShowDoing shows the other side what the account is doing, for a few
 	// seconds.
 	ShowDoing(ctx context.Context, a Account, chatID, what string) error
+	// UnpinAll unpins every message of a chat.
+	UnpinAll(ctx context.Context, a Account, chatID string) error
 }
 
 // Polls is what happens to a poll after it is sent.
@@ -173,6 +232,15 @@ type Polls interface {
 	ClosePoll(ctx context.Context, a Account, chatID string, msgID int) error
 	// Ballots returns who voted in a public poll.
 	Ballots(ctx context.Context, a Account, chatID string, msgID int, cursor string, limit int) (BallotPage, error)
+}
+
+// Language is what Telegram does with text.
+type Language interface {
+	// LinkPreview asks Telegram for the preview of a link. Telegram's own
+	// servers fetch it.
+	LinkPreview(ctx context.Context, a Account, url string) (LinkPreview, error)
+	// Translate returns messages of a chat in another language, in order.
+	Translate(ctx context.Context, a Account, chatID string, msgIDs []int, to string) ([]string, error)
 }
 
 // Self is an engine that knows an account's own user. Its chat, "user:N",
@@ -195,8 +263,23 @@ type Chats interface {
 	FileFetcher
 	Directory
 	ChatExtras
+	Threads
+	Details
+	Library
 	Composer
 	Polls
+	Language
+}
+
+// Folders lists an account's chat folders.
+type Folders interface {
+	Folders(ctx context.Context, a Account) ([]Folder, error)
+}
+
+// Admin carries out management operations: contacts, folders, groups and
+// channels, topics, the profile and sessions.
+type Admin interface {
+	Admin(ctx context.Context, a Account, op AdminOp) (AdminResult, error)
 }
 
 // Copier forwards messages without their author, as new messages.

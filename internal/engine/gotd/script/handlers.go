@@ -83,6 +83,7 @@ func handlers() map[uint32][]handler {
 		on(t, maybe((*Server).readHistory))
 		on(t, done((*Server).channelReadHistory))
 		on(t, done((*Server).markDialogUnread))
+		on(t, maybe((*Server).exportLink))
 		// Sending and changing messages.
 		on(t, maybe((*Server).dialogSend))
 		on(t, maybe((*Server).editMessage))
@@ -90,6 +91,7 @@ func handlers() map[uint32][]handler {
 		on(t, maybe((*Server).channelDelete))
 		on(t, maybe((*Server).forwardMessages))
 		on(t, maybe((*Server).sendReaction))
+		on(t, maybe((*Server).pin))
 		on(t, maybe((*Server).vote))
 		// Files.
 		on(t, func(s *Server, req *tg.UploadGetFileRequest) (bin.Encoder, bool, error) {
@@ -127,6 +129,10 @@ func handlers() map[uint32][]handler {
 			s.calls["get_self"]++
 			return &tg.UserClassVector{Elems: []tg.UserClass{&tg.User{Self: true, ID: 1, FirstName: "Me", Premium: s.premium}}}, true, nil
 		})
+		on(t, func(s *Server, _ *tg.ContactsGetContactsRequest) (bin.Encoder, bool, error) {
+			return s.contacts(), true, nil
+		})
+		on(t, always((*Server).contactsSearch))
 		on(t, func(s *Server, req *tg.ContactsResolveUsernameRequest) (bin.Encoder, bool, error) {
 			res, ok := s.resolveDialog(req.Username)
 			if ok {
@@ -134,9 +140,23 @@ func handlers() map[uint32][]handler {
 			}
 			return res, ok, nil
 		})
+		on(t, organizer[*tg.FoldersEditPeerFoldersRequest])
+		on(t, organizer[*tg.MessagesToggleDialogPinRequest])
+		on(t, organizer[*tg.AccountUpdateNotifySettingsRequest])
+		on(t, organizer[*tg.ChannelsLeaveChannelRequest])
+		on(t, organizer[*tg.MessagesDeleteChatUserRequest])
 		table = t
 	})
 	return table
+}
+
+// organizer passes a request that changes a chat's place to organize.
+func organizer[T typed](s *Server, req T) (bin.Encoder, bool, error) {
+	res, handled, err := s.organize(req)
+	if res == nil && handled && err == nil {
+		return &tg.BoolTrue{}, true, nil
+	}
+	return res, handled, err
 }
 
 // Answer makes the server answer every request of type T with f, in place

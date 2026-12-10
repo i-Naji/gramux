@@ -2,6 +2,7 @@ package fake
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/i-Naji/gramux/internal/engine"
 )
@@ -85,6 +86,11 @@ func (e *Engine) ShowDoing(ctx context.Context, a engine.Account, chatID, what s
 	return nil
 }
 
+// UnpinAll implements engine.Composer.
+func (e *Engine) UnpinAll(_ context.Context, a engine.Account, chatID string) error {
+	return e.ask(a, "unpin all", chatID, "")
+}
+
 // ClosePoll implements engine.Polls.
 func (e *Engine) ClosePoll(_ context.Context, a engine.Account, chatID string, msgID int) error {
 	return e.ask(a, "close", chatID, "%d", msgID)
@@ -94,6 +100,22 @@ func (e *Engine) ClosePoll(_ context.Context, a engine.Account, chatID string, m
 func (e *Engine) Ballots(_ context.Context, a engine.Account, chatID string, msgID int, cursor string, limit int) (engine.BallotPage, error) {
 	return engine.BallotPage{Count: 1, Ballots: []engine.Ballot{{ID: "user:501", Name: "Alice", Options: []int{1}}}},
 		e.ask(a, "voters", chatID, "%d %q %d", msgID, cursor, limit)
+}
+
+// LinkPreview implements engine.Language.
+func (e *Engine) LinkPreview(_ context.Context, a engine.Account, url string) (engine.LinkPreview, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return engine.LinkPreview{URL: url, Site: "Example", Title: "A title"}, e.gate(a, "preview")
+}
+
+// Translate implements engine.Language.
+func (e *Engine) Translate(_ context.Context, a engine.Account, chatID string, msgIDs []int, to string) ([]string, error) {
+	var out []string
+	for _, id := range msgIDs {
+		out = append(out, fmt.Sprintf("%s of %d", to, id))
+	}
+	return out, e.ask(a, "translate", chatID, "%v %s", msgIDs, to)
 }
 
 // SendTables implements engine.Composer.

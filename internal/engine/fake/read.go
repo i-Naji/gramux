@@ -176,6 +176,41 @@ func (e *Engine) WaitMessages(_ context.Context, a engine.Account, chatID string
 	return out, newest, nil
 }
 
+// Pinned implements engine.ChatExtras over Alice's chat.
+func (e *Engine) Pinned(_ context.Context, a engine.Account, chatID string) ([]engine.ChatMessage, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.inList(a, "pinned", chatID); err != nil {
+		return nil, err
+	}
+	out := []engine.ChatMessage{}
+	for _, id := range e.pins[chatID] {
+		for _, m := range e.alice() {
+			if m.ID == id && chatID == "user:501" {
+				out = append(out, m)
+			}
+		}
+	}
+	return out, nil
+}
+
+// Around implements engine.ChatExtras over Alice's chat.
+func (e *Engine) Around(_ context.Context, a engine.Account, chatID string, msgID, n int) ([]engine.ChatMessage, string, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.inList(a, "around", chatID); err != nil {
+		return nil, "", err
+	}
+	e.LastAround = n
+	out := []engine.ChatMessage{}
+	for _, m := range e.alice() {
+		if chatID == "user:501" && m.ID >= msgID-n && m.ID <= msgID+n {
+			out = append(out, m)
+		}
+	}
+	return out, "", nil
+}
+
 // WaitAny implements engine.ChatExtras without waiting: one message from
 // Alice and one from Bob have just arrived. Like a careless engine it
 // returns both whatever keep says, so the caller's own check is what holds.
@@ -221,6 +256,37 @@ func (e *Engine) Transcribe(_ context.Context, a engine.Account, chatID string, 
 // within reports whether t is in [since, until), either bound optional.
 func within(t, since, until time.Time) bool {
 	return (since.IsZero() || !t.Before(since)) && (until.IsZero() || t.Before(until))
+}
+
+// Folders implements engine.Folders from FolderList.
+func (e *Engine) Folders(_ context.Context, a engine.Account) ([]engine.Folder, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.gate(a, "folders"); err != nil {
+		return nil, err
+	}
+	return append([]engine.Folder(nil), e.FolderList...), nil
+}
+
+// Admin implements engine.Admin: it records the operation and answers
+// what Telegram would, in outline.
+func (e *Engine) Admin(_ context.Context, a engine.Account, op engine.AdminOp) (engine.AdminResult, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.gate(a, "admin"); err != nil {
+		return engine.AdminResult{}, err
+	}
+	e.LastAdmin = op
+	e.Calls["admin:"+op.Op]++
+	switch op.Op {
+	case "members", "blocked", "invites", "join_requests", "admin_log", "sessions", "folders":
+		return engine.AdminResult{Done: "listed", Chat: op.Chat, Items: []engine.AdminItem{{ID: "user:501", Name: "Alice"}}}, nil
+	case "invite_create":
+		return engine.AdminResult{Done: "created", Chat: op.Chat, Link: "https://t.me/+fake"}, nil
+	case "group_create":
+		return engine.AdminResult{Done: "created", Chat: "channel:900"}, nil
+	}
+	return engine.AdminResult{Done: op.Op, Chat: op.Chat}, nil
 }
 
 // Copy implements engine.Copier like Forward.

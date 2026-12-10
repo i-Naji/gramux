@@ -187,6 +187,18 @@ func TestTheOtherSideIsShownWhatTheAccountDoes(t *testing.T) {
 	}
 }
 
+func TestEveryMessageIsUnpinned(t *testing.T) {
+	l, srv := listedLane(t)
+	left := 3
+	script.Answer(srv, func(*tg.MessagesUnpinAllMessagesRequest) (*tg.MessagesAffectedHistory, error) {
+		left--
+		return &tg.MessagesAffectedHistory{Offset: left}, nil
+	})
+	if err := l.Engine.UnpinAll(ctx, t1, "chat:601"); err != nil || left != 0 {
+		t.Errorf("%d left pinned: %v", left, err)
+	}
+}
+
 // Closing sends the poll back as it was, but closed: what is left out would
 // be lost.
 func TestAPollIsClosedAndItsVotersListed(t *testing.T) {
@@ -226,6 +238,60 @@ func TestAPollIsClosedAndItsVotersListed(t *testing.T) {
 		{ID: "user:502", Name: "Bob", Date: time.Unix(1301, 0).UTC(), Options: []int{1}}}}
 	if err != nil || !reflect.DeepEqual(page, want) {
 		t.Errorf("voters: %+v %v", page, err)
+	}
+}
+
+func TestALinksPreview(t *testing.T) {
+	l, srv := listedLane(t)
+	var page tg.WebPageClass
+	script.Answer(srv, func(req *tg.MessagesGetWebPagePreviewRequest) (*tg.MessagesWebPagePreview, error) {
+		if req.Message != "https://example.org/" {
+			t.Errorf("asked about %q", req.Message)
+		}
+		if page == nil {
+			return &tg.MessagesWebPagePreview{Media: &tg.MessageMediaEmpty{}}, nil
+		}
+		return &tg.MessagesWebPagePreview{Media: &tg.MessageMediaWebPage{Webpage: page}}, nil
+	})
+	full := &tg.WebPage{ID: 1, URL: "https://example.org/", DisplayURL: "example.org"}
+	full.SetType("article")
+	full.SetSiteName("Example")
+	full.SetTitle("A title")
+	full.SetDescription("Words")
+	full.SetAuthor("Someone")
+	const url = "https://example.org/"
+	for _, c := range []struct {
+		page tg.WebPageClass
+		want engine.LinkPreview
+	}{
+		{full, engine.LinkPreview{URL: url, Site: "Example", Type: "article", Title: "A title", Description: "Words", Author: "Someone"}},
+		{&tg.WebPagePending{ID: 1, Date: 5}, engine.LinkPreview{URL: url, Pending: true}},
+		{&tg.WebPageEmpty{ID: 1}, engine.LinkPreview{URL: url, None: true}},
+		{nil, engine.LinkPreview{URL: url, None: true}},
+	} {
+		page = c.page
+		if got, err := l.Engine.LinkPreview(ctx, t1, url); err != nil || got != c.want {
+			t.Errorf("%T: %+v %v", c.page, got, err)
+		}
+	}
+}
+
+func TestMessagesAreTranslated(t *testing.T) {
+	l, srv := listedLane(t)
+	script.Answer(srv, func(req *tg.MessagesTranslateTextRequest) (*tg.MessagesTranslateResult, error) {
+		if ids, _ := req.GetID(); !reflect.DeepEqual(ids, []int{5, 6}) || req.ToLang != "en" || req.Peer == nil {
+			t.Errorf("asked for %+v", req)
+		}
+		return &tg.MessagesTranslateResult{Result: []tg.TextWithEntities{{Text: "hello"}, {Text: "world"}}}, nil
+	})
+	if got, err := l.Engine.Translate(ctx, t1, "user:501", []int{5, 6}, "en"); err != nil || !reflect.DeepEqual(got, []string{"hello", "world"}) {
+		t.Errorf("translated: %q %v", got, err)
+	}
+	script.Answer(srv, func(*tg.MessagesTranslateTextRequest) (*tg.MessagesTranslateResult, error) {
+		return nil, script.Refusal(400, "PREMIUM_ACCOUNT_REQUIRED")
+	})
+	if _, err := l.Engine.Translate(ctx, t1, "user:501", []int{5}, "en"); !errors.Is(err, engine.ErrDenied) {
+		t.Errorf("without Premium: %v", err)
 	}
 }
 
