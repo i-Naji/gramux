@@ -106,6 +106,17 @@ type votersArgs struct {
 	Limit  int    `json:"limit,omitempty" jsonschema:"at most 50"`
 }
 
+type linkArgs struct {
+	Account string `json:"account" jsonschema:"the Telegram account"`
+	URL     string `json:"url"`
+}
+
+type translateArgs struct {
+	onChat
+	MessageIDs []int  `json:"message_ids" jsonschema:"1 to 20"`
+	To         string `json:"to" jsonschema:"such as en"`
+}
+
 // sends is the annotation of a tool that sends something new.
 func sends() *mcp.ToolAnnotations {
 	return &mcp.ToolAnnotations{DestructiveHint: no(), OpenWorldHint: yes()}
@@ -140,6 +151,13 @@ func composeTools(s *toolbox, svc *app.Service, g app.Grant) {
 			Annotations: looks(),
 		}, func(ctx context.Context, in votersArgs) (any, error) {
 			return svc.PollVoters(ctx, g, in.Account, in.Chat, in.MessageID, app.VotersQuery{Cursor: in.Cursor, Limit: in.Limit})
+		})
+		tool(s, &mcp.Tool{
+			Name: "messages_translate", Title: "Translate messages",
+			Description: "Messages in another language, by Telegram; denied without Premium." + others,
+			Annotations: looks(),
+		}, func(ctx context.Context, in translateArgs) (any, error) {
+			return svc.Translate(ctx, g, in.Account, in.Chat, app.TranslateRequest{MessageIDs: in.MessageIDs, To: in.To})
 		})
 	}
 	if !g.Can(app.ScopeSend) {
@@ -215,11 +233,23 @@ func composeTools(s *toolbox, svc *app.Service, g app.Grant) {
 		return svc.ShowDoing(ctx, g, in.Account, in.Chat, app.DoingRequest{As: in.As, Seconds: in.Seconds})
 	})
 	tool(s, &mcp.Tool{
+		Name: "unpin_all", Title: "Unpin every message",
+		Description: "Unpins every message, for everyone. Only when the person asks.",
+		Annotations: changes(true),
+	}, func(ctx context.Context, in toChat) (any, error) { return svc.UnpinAll(ctx, g, in.Account, in.Chat) })
+	tool(s, &mcp.Tool{
 		Name: "poll_close", Title: "Close a poll",
 		Description: "Ends a poll the account sent, for good.",
 		Annotations: changes(true),
 	}, func(ctx context.Context, in toMessage) (any, error) {
 		return svc.PollClose(ctx, g, in.Account, in.Chat, in.MessageID)
+	})
+	tool(s, &mcp.Tool{
+		Name: "link_preview", Title: "Preview a link",
+		Description: "Title and description of a public link. Telegram fetches the page: put nothing private in the link." + others,
+		Annotations: looks(),
+	}, func(ctx context.Context, in linkArgs) (any, error) {
+		return svc.LinkPreview(ctx, g, in.Account, app.LinkQuery{URL: in.URL})
 	})
 	return
 }

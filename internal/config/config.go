@@ -298,7 +298,7 @@ func (c *Config) check() error {
 			return fmt.Errorf("token %s: the %s scope and a read_chats list go together", t.Name, app.ScopeRead)
 		}
 		for _, c := range t.ReadChats {
-			if c != "*" && !app.IsAlias(c) && !chatID.MatchString(c) {
+			if c != "*" && !app.IsAlias(c) && !app.IsFolder(c) && !chatID.MatchString(c) {
 				return fmt.Errorf("token %s: read_chats %q is not a chat id such as user:123, me, @username, or *", t.Name, c)
 			}
 		}
@@ -307,7 +307,7 @@ func (c *Config) check() error {
 			return fmt.Errorf("token %s: the %s scope and a send_to list go together", t.Name, app.ScopeSend)
 		}
 		for _, c := range t.SendTo {
-			if !app.IsAlias(c) && !chatID.MatchString(c) {
+			if !app.IsAlias(c) && !app.IsFolder(c) && !chatID.MatchString(c) {
 				return fmt.Errorf("token %s: send_to %q is not a chat id such as user:123, me or @username; every recipient is named", t.Name, c)
 			}
 		}
@@ -321,6 +321,9 @@ func (c *Config) check() error {
 		}
 		if g.Can(app.ScopeDelete) && len(t.SendTo) == 0 {
 			return fmt.Errorf("token %s: the %s scope deletes in the chats on send_to; list them", t.Name, app.ScopeDelete)
+		}
+		if g.Can(app.ScopeOrganize) && len(t.ReadChats) == 0 {
+			return fmt.Errorf("token %s: the %s scope organizes the chats on read_chats; list them", t.Name, app.ScopeOrganize)
 		}
 		if g.Can(app.ScopeMark) && len(t.ReadChats) == 0 {
 			return fmt.Errorf("token %s: the %s scope marks the chats on read_chats; list them", t.Name, app.ScopeMark)

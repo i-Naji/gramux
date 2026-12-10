@@ -21,7 +21,7 @@ func aliases(svc *app.Service, g app.Grant) mcp.Middleware {
 	if len(g.Accounts) == 1 {
 		single = g.Accounts[0]
 	}
-	listed := g.Aliases()
+	listed, folders := g.Aliases(), g.Folders()
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			call, ok := req.GetParams().(*mcp.CallToolParamsRaw)
@@ -39,7 +39,7 @@ func aliases(svc *app.Service, g app.Grant) mcp.Middleware {
 					named[f] = v
 				}
 			}
-			if len(named) == 0 && len(listed) == 0 {
+			if len(named) == 0 && len(listed) == 0 && len(folders) == 0 {
 				return next(ctx, method, req)
 			}
 			account := single
@@ -57,6 +57,9 @@ func aliases(svc *app.Service, g app.Grant) mcp.Middleware {
 			// resolve then matches nothing.
 			for _, alias := range listed {
 				_, _ = svc.ResolveChat(ctx, g, account, alias)
+			}
+			if len(folders) > 0 {
+				svc.ResolveFolders(ctx, g, account)
 			}
 			for f, alias := range named {
 				id, err := svc.ResolveChat(ctx, g, account, alias)

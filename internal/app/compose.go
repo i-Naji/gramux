@@ -312,6 +312,19 @@ func (s *Service) ShowDoing(ctx context.Context, g Grant, account, chat string, 
 	return Changed{Chat: chat, Done: "shown", MessageIDs: []int{}}, nil
 }
 
+// UnpinAll unpins every message of a chat of the send list, for everyone.
+func (s *Service) UnpinAll(ctx context.Context, g Grant, account, chat string) (res Changed, err error) {
+	c, err := s.enter("unpin all", g, account, sending(ScopeSend, chat))
+	defer func() { c.done(err, "chat", chat) }()
+	if err != nil {
+		return Changed{}, err
+	}
+	if err := s.Chats.UnpinAll(ctx, c.a, chat); err != nil {
+		return Changed{}, err
+	}
+	return Changed{Chat: chat, Done: "unpinned", MessageIDs: []int{}}, nil
+}
+
 // PollClose ends a poll the account sent to a chat of the send list. It
 // cannot be opened again.
 func (s *Service) PollClose(ctx context.Context, g Grant, account, chat string, msgID int) (res Changed, err error) {

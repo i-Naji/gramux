@@ -127,7 +127,7 @@ func server(svc *app.Service, g app.Grant, choice string) *toolbox {
 		Name:  "access",
 		Title: "What this token allows",
 		Description: "This token's accounts and their mode, scopes, the chats it may read and send to, with what me, " +
-			"@usernames resolved to, when it expires, and who logs accounts in.",
+			"@usernames and folders resolved to, when it expires, and who logs accounts in.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: no()},
 	}, func(ctx context.Context, in accessArgs) (any, error) {
 		v := svc.Access(g)
@@ -140,6 +140,7 @@ func server(svc *app.Service, g app.Grant, choice string) *toolbox {
 		return v, nil
 	})
 	previewTool(s, svc, g)
+	adminTools(s, svc, g)
 	if g.Can(app.ScopeChats) {
 		tool(s, &mcp.Tool{
 			Name:        "chats",
@@ -166,7 +167,9 @@ func server(svc *app.Service, g app.Grant, choice string) *toolbox {
 			return svc.ChatRead(ctx, g, in.Account, in.Chat, app.HistoryQuery{BeforeID: in.BeforeID, AfterID: in.AfterID, Limit: in.Limit, Since: since, Until: until})
 		})
 	}
+	directoryTools(s, svc, g)
 	extraTools(s, svc, g)
+	detailTools(s, svc, g)
 	composeTools(s, svc, g)
 	if g.Can(app.ScopeRead) {
 		searchTools(s, svc, g)
@@ -299,25 +302,4 @@ func New(svc *app.Service) http.Handler {
 func grantKey(g app.Grant) string {
 	b, _ := json.Marshal(g)
 	return string(b)
-}
-
-type accountArgs struct {
-	Account string `json:"account" jsonschema:"the Telegram account"`
-}
-
-// onChat is a chat of the read list, as the tools below name it.
-type onChat struct {
-	Account string `json:"account" jsonschema:"the Telegram account"`
-	Chat    string `json:"chat" jsonschema:"id, such as user:123"`
-}
-
-// onMessage is one message of it.
-type onMessage struct {
-	onChat
-	MessageID int `json:"message_id"`
-}
-
-// looks is the annotation of a tool that only reads from Telegram.
-func looks() *mcp.ToolAnnotations {
-	return &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: yes()}
 }

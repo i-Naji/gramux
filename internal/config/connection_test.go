@@ -140,6 +140,7 @@ func TestChatScopesNeedTheirLists(t *testing.T) {
 	}{
 		{"mark", `"read_chats": ["user:5"]`},
 		{"delete", `"send_to": ["user:5"]`},
+		{"organize", `"read_chats": ["user:5"]`},
 	} {
 		with := strings.Replace(valid, `"scopes": ["chats"]}`,
 			`"scopes": ["chats", "read", "send", "`+c.scope+`"], "read_chats": ["user:5"], "send_to": ["user:5"]}`, 1)
@@ -151,6 +152,17 @@ func TestChatScopesNeedTheirLists(t *testing.T) {
 		if _, err := config.Load(write(t, without)); err == nil {
 			t.Errorf("%s without %s was accepted", c.scope, c.list)
 		}
+	}
+}
+
+func TestTheContactsScopeNeedsNoList(t *testing.T) {
+	with := strings.Replace(valid, `"scopes": ["chats"]}`, `"scopes": ["chats", "contacts"]}`, 1)
+	c, err := config.Load(write(t, with))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g, _ := c.Grant("agent-secret"); !g.Can("contacts") {
+		t.Errorf("the grant: %+v", g)
 	}
 }
 

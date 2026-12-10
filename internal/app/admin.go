@@ -1,0 +1,149 @@
+package app
+
+import (
+	"context"
+	"regexp"
+	"strings"
+
+	"github.com/i-Naji/gramux/internal/engine"
+)
+
+// ScopeAdmin allows managing the account: contacts, folders, groups and
+// channels, topics, the profile and sessions. It is never given by
+// default.
+const ScopeAdmin = "admin"
+
+// adminOp says what an admin operation touches.
+type adminOp struct {
+	chat bool // acts on Chat, which must be on the send list
+	user bool // names a person in User
+}
+
+var adminOps = map[string]adminOp{
+	"contact_add": {}, "contact_delete": {user: true}, "block": {user: true},
+	"unblock": {user: true}, "blocked": {},
+	"folders": {}, "folder_create": {}, "folder_edit": {}, "folder_delete": {},
+	"group_create": {}, "profile_set": {}, "sessions": {}, "session_end": {},
+	"privacy": {}, "privacy_set": {},
+	"stickers": {}, "stars": {}, "gifts": {}, "story_post": {},
+	"stories": {chat: true}, "boosts": {chat: true}, "sticker_send": {chat: true},
+	"edit": {chat: true}, "members": {chat: true}, "invite_create": {chat: true},
+	"invites": {chat: true}, "invite_revoke": {chat: true}, "join_requests": {chat: true},
+	"join_approve": {chat: true, user: true}, "join_decline": {chat: true, user: true},
+	"ban": {chat: true, user: true}, "unban": {chat: true, user: true},
+	"kick": {chat: true, user: true}, "promote": {chat: true, user: true},
+	"demote": {chat: true, user: true}, "slow_mode": {chat: true}, "admin_log": {chat: true},
+	"topic_create": {chat: true}, "topic_edit": {chat: true},
+	"topic_close": {chat: true}, "topic_reopen": {chat: true},
+}
+
+var sessionID = regexp.MustCompile(`^-?[0-9]{1,20}$`)
+
+var adminPhone = regexp.MustCompile(`^\+?[0-9]{6,16}$`)
+
+// AdminResult is what an admin operation did or found.
+type AdminResult struct {
+	engine.AdminResult
+	State      string `json:"state,omitempty"`
+	ApprovalID string `json:"approval_id,omitempty"`
+	Expires    string `json:"expires_at,omitempty"`
+}
+
+// Admin carries out one management operation.
+func (s *Service) Admin(ctx context.Context, g Grant, account string, op engine.AdminOp) (res AdminResult, err error) {
+	info, known := adminOps[op.Op]
+	n := need{scope: ScopeAdmin, chats: true}
+	if info.chat {
+		n = sending(ScopeAdmin, op.Chat)
+	}
+	c, err := s.enter("admin "+op.Op, g, account, n)
+	a := c.a
+	defer func() { c.done(err, "chat", op.Chat, "state", res.State) }()
+	if err != nil {
+		return AdminResult{}, err
+	}
+	g = c.g
+	if !known {
+		return AdminResult{}, bad("op", "is not an operation of this tool")
+	}
+	if err := checkAdmin(g, op, info); err != nil {
+		return AdminResult{}, err
+	}
+	admin, ok := s.Chats.(engine.Admin)
+	if !ok {
+		return AdminResult{}, ErrUnsupported
+	}
+	if op.Op == "story_post" {
+		f, _, err := s.outFile(ctx, g, a, FileSendRequest{Path: op.Path, Data: op.Data, Name: op.Name})
+		if err != nil {
+			return AdminResult{}, err
+		}
+		op.File = &f
+	}
+	out, err := admin.Admin(ctx, a, op)
+	if err != nil {
+		return AdminResult{}, err
+	}
+	return AdminResult{AdminResult: out, State: "done"}, nil
+}
+
+// checkAdmin checks an operation's arguments before anything is asked.
+func checkAdmin(g Grant, op engine.AdminOp, info adminOp) error {
+	isPerson := func(id string) bool { return strings.HasPrefix(id, "user:") && chatID.MatchString(id) }
+	switch {
+	case info.user && !isPerson(op.User):
+		return bad("user", "is a person, such as user:123")
+	case op.Op == "contact_add" && op.Phone == "" && !isPerson(op.User):
+		return bad("user", "or phone is required")
+	case op.Phone != "" && !adminPhone.MatchString(op.Phone):
+		return bad("phone", "is a phone number with its country code, such as +15551234567")
+	case (op.Op == "group_create" || op.Op == "folder_create" || op.Op == "topic_create") && strings.TrimSpace(op.Title) == "":
+		return bad("title", "is required")
+	case op.Op == "group_create" && op.Kind != "group" && op.Kind != "supergroup" && op.Kind != "channel" && op.Kind != "forum":
+		return bad("kind", "is group, supergroup, channel or forum")
+	case (op.Op == "folder_edit" || op.Op == "folder_delete") && op.FolderID < 2:
+		return bad("folder_id", "is the id of one of the account's folders, from folders")
+	case strings.HasPrefix(op.Op, "topic_") && op.Op != "topic_create" && op.TopicID <= 0:
+		return bad("topic_id", "is required")
+	case op.Op == "invite_revoke" && !strings.HasPrefix(op.Link, "https://t.me/"):
+		return bad("link", "is an invite link from invites")
+	case op.Op == "slow_mode" && !(op.Seconds == 0 || op.Seconds == 10 || op.Seconds == 30 || op.Seconds == 60 || op.Seconds == 300 || op.Seconds == 900 || op.Seconds == 3600):
+		return bad("seconds", "is 0, 10, 30, 60, 300, 900 or 3600")
+	case op.Op == "profile_set" && op.FirstName == "" && op.LastName == "" && op.About == "":
+		return bad("first_name", "or last_name or about is required")
+	case op.Op == "privacy_set" && op.Key == "":
+		return bad("key", "is required: last_seen, phone_number, profile_photo, bio, forwards, calls, groups, voice_messages, birthday or find_by_phone")
+	case op.Op == "privacy_set" && op.Value != "" && op.Value != "everybody" && op.Value != "contacts" && op.Value != "nobody":
+		return bad("value", "is everybody, contacts or nobody")
+	case op.Op == "privacy_set" && op.Value == "" && len(op.Allow)+len(op.Disallow)+len(op.Clear) == 0:
+		return bad("value", "or allow, disallow or clear is required")
+	case op.Op == "session_end" && !sessionID.MatchString(op.Session):
+		return bad("session", "is an id from sessions")
+	case op.Op == "sticker_send" && strings.TrimSpace(op.Set) == "":
+		return bad("set", "is a sticker set's short name, from stickers")
+	case op.Op == "story_post" && (op.Path == "") == (op.Data == ""):
+		return bad("path", "names a photo or video of the files folder, or data carries one")
+	case op.Op == "story_post" && op.Value != "" && op.Value != "everybody" && op.Value != "contacts" && op.Value != "close_friends":
+		return bad("value", "is everybody, contacts or close_friends")
+	}
+	for _, list := range [][]string{op.Allow, op.Disallow, op.Clear} {
+		for _, id := range list {
+			if !chatID.MatchString(id) {
+				return bad("allow", "are people or groups by id, such as user:123 or chat:456")
+			}
+		}
+	}
+	// Whom a new group takes in is messaged by it: they are named on the
+	// send list like any recipient.
+	for _, u := range op.Users {
+		if !isPerson(u) || !g.sendable(u) {
+			return bad("users", "are people on this token's send list, such as user:123")
+		}
+	}
+	for _, ch := range op.Chats {
+		if !chatID.MatchString(ch) {
+			return bad("chats", "are chat ids such as user:123")
+		}
+	}
+	return nil
+}

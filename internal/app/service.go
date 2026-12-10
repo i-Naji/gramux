@@ -32,6 +32,8 @@ type Service struct {
 	// Log receives one line for every call that reads or changes a chat or
 	// a membership, and the failures a caller is not shown. It may be nil.
 	Log *slog.Logger
+	// ExportTime is how long one export of a chat may read; 0 means 40 s.
+	ExportTime time.Duration
 	// Pause waits between two looks at a chat. Tests replace it.
 	Pause func(ctx context.Context, d time.Duration) error
 
@@ -39,4 +41,7 @@ type Service struct {
 	doing sync.Map
 	// aliases holds the chats "me" and "@username" resolved to: see ResolveChat.
 	aliases sync.Map
+	// folders holds what "folder:Title" on grants stood for: see
+	// ResolveFolders.
+	folders sync.Map
 }

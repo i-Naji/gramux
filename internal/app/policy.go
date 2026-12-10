@@ -56,4 +56,4 @@ func (g Grant) account(id string) bool {
 }
 
 // Scopes are all there are.
-var Scopes = []string{ScopeAccounts, ScopeChats, ScopeRead, ScopeFiles, ScopeSend, ScopeMark, ScopeDelete}
+var Scopes = []string{ScopeAccounts, ScopeChats, ScopeRead, ScopeFiles, ScopeSend, ScopeMark, ScopeDelete, ScopeContacts, ScopeOrganize, ScopeAdmin}

@@ -107,12 +107,22 @@ func (g Grant) Aliases() []string {
 // chat it resolved to for the account. An alias not resolved yet matches no
 // chat.
 func (s *Service) withAliases(g Grant, a engine.Account) Grant {
-	if len(g.Aliases()) == 0 {
+	if len(g.Aliases()) == 0 && len(g.Folders()) == 0 {
 		return g
 	}
 	swap := func(list []string) []string {
 		out := make([]string, 0, len(list))
 		for _, c := range list {
+			if IsFolder(c) {
+				// A folder stands for its chats; one not read yet, for none.
+				m, _ := s.folderChats(a, c)
+				for _, id := range m.chats {
+					if !slices.Contains(out, id) {
+						out = append(out, id)
+					}
+				}
+				continue
+			}
 			if IsAlias(c) {
 				if v, ok := s.aliases.Load(aliasKey{a, aliasKeyOf(c)}); ok {
 					c = v.(string)

@@ -23,9 +23,9 @@ type probe struct {
 // chats is engine.Chats under a name that does not hide its Chats method.
 type chats = engine.Chats
 
-func (p probe) ChatHistory(ctx context.Context, a engine.Account, chat string, q engine.HistoryQuery) ([]engine.ChatMessage, error) {
+func (p probe) ChatInfo(ctx context.Context, a engine.Account, chat string) (engine.ChatInfo, error) {
 	p.book.Use(ctx, a)
-	return p.chats.ChatHistory(ctx, a, chat, q)
+	return p.chats.ChatInfo(ctx, a, chat)
 }
 
 func watched(t *testing.T) (*World, func() time.Duration) {
@@ -93,7 +93,7 @@ func rpc(t *testing.T, w *World, token, method, session, body string) *http.Resp
 	return res
 }
 
-const infoCall = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read","arguments":{"account":"U1","chat":"user:501"}}}`
+const infoCall = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"chat_info","arguments":{"account":"U1","chat":"user:501"}}}`
 
 // A session id gives nothing: one from before a restart is taken up as it
 // is, and one caller's means nothing to another.
@@ -134,7 +134,7 @@ func TestACallWithoutASessionIsKeptForAWhile(t *testing.T) {
 	}
 	// The SDK's own client speaks that version.
 	s := connect(t, w, OwnerToken)
-	call(t, s, "read", map[string]any{"account": "U1", "chat": "user:501"})
+	call(t, s, "chat_info", map[string]any{"account": "U1", "chat": "user:501"})
 	s.Close()
 	if d := kept(); !about(d, 5*time.Minute) {
 		t.Errorf("after a client without sessions: kept for %s", d)

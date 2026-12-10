@@ -22,6 +22,7 @@ type markArgs struct {
 	Chat    string `json:"chat" jsonschema:"id, such as user:123"`
 	As      string `json:"as" jsonschema:"read, unread, mentions_read or reactions_read"`
 	UpToID  int    `json:"up_to_id,omitempty" jsonschema:"with read: only up to this message"`
+	TopicID int    `json:"topic_id,omitempty" jsonschema:"with read and up_to_id: only this topic"`
 }
 
 func inboxTool(s *toolbox, svc *app.Service, g app.Grant) {
@@ -44,6 +45,6 @@ func markTool(s *toolbox, svc *app.Service, g app.Grant) {
 			" were read: only when the person asks.",
 		Annotations: &mcp.ToolAnnotations{IdempotentHint: true, DestructiveHint: no(), OpenWorldHint: yes()},
 	}, func(ctx context.Context, in markArgs) (any, error) {
-		return svc.ChatMark(ctx, g, in.Account, in.Chat, app.MarkRequest{As: in.As, UpToID: in.UpToID})
+		return svc.ChatMark(ctx, g, in.Account, in.Chat, app.MarkRequest{As: in.As, UpToID: in.UpToID, TopicID: in.TopicID})
 	})
 }

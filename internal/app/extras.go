@@ -9,15 +9,99 @@ import (
 	"github.com/i-Naji/gramux/internal/engine"
 )
 
+// ScopeOrganize allows archiving, muting, pinning in the list and leaving
+// the chats on the grant's ReadChats list, as the owner does in their app.
+const ScopeOrganize = "organize"
+
 // Limits of the calls below.
 const (
-	maxQuestion = 255
-	maxOption   = 100
-	maxOptions  = 10
+	DefaultAround = 5
+	MaxAround     = 20
+	maxQuestion   = 255
+	maxOption     = 100
+	maxOptions    = 10
 	// TranscribeWait is how long a transcription Telegram is still working
 	// on is waited for, in seconds.
 	TranscribeWait = 20
 )
+
+// PinRequest pins a message, or unpins it.
+type PinRequest struct {
+	Unpin bool `json:"unpin,omitempty"`
+}
+
+// MessagePin pins a message for everyone in a chat of the send list, or
+// unpins it.
+func (s *Service) MessagePin(ctx context.Context, g Grant, account, chat string, msgID int, in PinRequest) (res Changed, err error) {
+	c, err := s.enter("message pin", g, account, sending(ScopeSend, chat))
+	a := c.a
+	defer func() { c.done(err, "chat", chat, "message", msgID, "unpin", in.Unpin) }()
+	if err != nil {
+		return Changed{}, err
+	}
+	if msgID <= 0 {
+		return Changed{}, bad("message_id", "is required")
+	}
+	if err := s.Chats.Pin(ctx, a, chat, msgID, in.Unpin); err != nil {
+		return Changed{}, err
+	}
+	done := "pinned"
+	if in.Unpin {
+		done = "unpinned"
+	}
+	return Changed{Chat: chat, Done: done, MessageIDs: []int{msgID}}, nil
+}
+
+// PinnedList returns the pinned messages of a chat of the read list,
+// newest first.
+func (s *Service) PinnedList(ctx context.Context, g Grant, account, chat string) (view ChatView, err error) {
+	c, err := s.enter("pinned", g, account, reading(ScopeRead, chat))
+	a := c.a
+	defer func() { c.done(err, "chat", chat, "messages", len(view.Messages)) }()
+	if err != nil {
+		return ChatView{}, err
+	}
+	ms, err := s.Chats.Pinned(ctx, a, chat)
+	if err != nil {
+		return ChatView{}, err
+	}
+	return ChatView{Chat: chat, Messages: chatMessages(ms)}, nil
+}
+
+// ContextQuery asks for Around messages on each side of a message.
+type ContextQuery struct {
+	Around int `json:"around,omitempty"`
+}
+
+// ContextView is a message among its neighbours, oldest first, with its
+// public link when it has one.
+type ContextView struct {
+	Chat     string        `json:"chat"`
+	Messages []ChatMessage `json:"messages"`
+	Link     string        `json:"link,omitempty"`
+}
+
+// MessageContext returns a message of a chat of the read list with the
+// messages around it.
+func (s *Service) MessageContext(ctx context.Context, g Grant, account, chat string, msgID int, q ContextQuery) (view ContextView, err error) {
+	c, err := s.enter("message context", g, account, reading(ScopeRead, chat))
+	a := c.a
+	defer func() { c.done(err, "chat", chat, "message", msgID) }()
+	switch {
+	case msgID <= 0:
+		return ContextView{}, bad("message_id", "is required")
+	case q.Around < 0:
+		return ContextView{}, bad("around", "must not be negative")
+	}
+	if err != nil {
+		return ContextView{}, err
+	}
+	ms, link, err := s.Chats.Around(ctx, a, chat, msgID, size(q.Around, DefaultAround, MaxAround))
+	if err != nil {
+		return ContextView{}, err
+	}
+	return ContextView{Chat: chat, Messages: chatMessages(ms), Link: link}, nil
+}
 
 // WaitAllQuery waits for the next message in any chat of the read list.
 type WaitAllQuery struct {
@@ -148,6 +232,39 @@ func (s *Service) PollVote(ctx context.Context, g Grant, account, chat string, m
 		done = "unvoted"
 	}
 	return Changed{Chat: chat, Done: done, MessageIDs: []int{msgID}}, nil
+}
+
+// OrganizeRequest is one step: archive, unarchive, mute (until a time, or
+// for ever), unmute, pin, unpin or leave.
+type OrganizeRequest struct {
+	Do    string    `json:"do"`
+	Until time.Time `json:"until,omitzero"`
+}
+
+var steps = map[string]bool{engine.Archive: true, engine.Unarchive: true, engine.Mute: true, engine.Unmute: true,
+	engine.PinChat: true, engine.UnpinChat: true, engine.Leave: true}
+
+// ChatOrganize archives, mutes, pins in the list or leaves a chat of the
+// read list.
+func (s *Service) ChatOrganize(ctx context.Context, g Grant, account, chat string, in OrganizeRequest) (res Changed, err error) {
+	c, err := s.enter("chat organize", g, account, reading(ScopeOrganize, chat))
+	a := c.a
+	defer func() { c.done(err, "chat", chat, "do", in.Do) }()
+	if err != nil {
+		return Changed{}, err
+	}
+	switch {
+	case !steps[in.Do]:
+		return Changed{}, bad("do", "is archive, unarchive, mute, unmute, pin, unpin or leave")
+	case !in.Until.IsZero() && in.Do != engine.Mute:
+		return Changed{}, bad("until", "goes with mute only")
+	case !in.Until.IsZero() && !in.Until.After(s.Now()):
+		return Changed{}, bad("until", "is in the future; leave it out to mute for ever")
+	}
+	if err := s.Chats.Organize(ctx, a, chat, in.Do, in.Until); err != nil {
+		return Changed{}, err
+	}
+	return Changed{Chat: chat, Done: in.Do, MessageIDs: []int{}}, nil
 }
 
 // Transcript is the text of a voice or video note. Pending means Telegram

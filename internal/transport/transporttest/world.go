@@ -31,7 +31,7 @@ const (
 	ChatsToken = "chats-token"
 )
 
-var all = []string{app.ScopeAccounts, app.ScopeChats, app.ScopeRead, app.ScopeFiles, app.ScopeSend, app.ScopeMark, app.ScopeDelete}
+var all = []string{app.ScopeAccounts, app.ScopeChats, app.ScopeRead, app.ScopeFiles, app.ScopeSend, app.ScopeMark, app.ScopeDelete, app.ScopeContacts, app.ScopeOrganize}
 
 // World is one running instance.
 type World struct {

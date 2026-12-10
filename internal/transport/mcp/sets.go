@@ -24,10 +24,11 @@ import (
 const defaultSet = "core"
 
 var sets = map[string][]string{
-	defaultSet: {"chats", "read", "search", "send", "wait", "download", "inbox"},
-	"media":    {"view", "download", "file_send", "album_send", "voice_transcribe", "profile_photo_save"},
-	"manage":   {"chat_mark", "message_edit", "message_delete", "message_react", "poll_close"},
+	defaultSet: {"find", "chats", "read", "search", "send", "wait", "download", "inbox"},
+	"media":    {"view", "download", "file_send", "album_send", "voice_transcribe", "profile_photos", "profile_photo_save"},
+	"manage":   {"chat_mark", "chat_organize", "message_edit", "message_delete", "message_pin", "message_react", "unpin_all", "poll_close"},
 	"compose":  {"format_preview", "table_send", "poll_send", "location_send", "contact_send", "dice_send", "draft_save", "draft_clear", "scheduled_change", "message_forward", "file_send"},
+	"admin":    {"contacts_manage", "folders_manage", "chat_manage", "topic_manage", "profile_manage", "extras_manage"},
 	"watch":    {"wait", "wait_all", "inbox", "pending_replies"},
 }
 

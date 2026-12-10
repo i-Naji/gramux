@@ -58,7 +58,7 @@ func TestAnAgentIsRoutedToAnAccount(t *testing.T) {
 		}
 		defer s.Close()
 		args["chat"] = "user:501"
-		_, res := call(t, s, "read", args)
+		_, res := call(t, s, "chat_info", args)
 		return seen, res
 	}
 	for _, c := range []struct {
@@ -81,10 +81,10 @@ func TestAnAgentIsRoutedToAnAccount(t *testing.T) {
 		return string(raw)
 	}
 	if got := schema(""); !strings.Contains(got, `"enum":["U1","spare"]`) || !strings.Contains(got, `"required":["account","chat"]`) {
-		t.Errorf("with two accounts read takes %s", got)
+		t.Errorf("with two accounts chat_info takes %s", got)
 	}
 	if got := schema("?account=spare"); strings.Contains(got, "account") {
-		t.Errorf("kept to one account read takes %s", got)
+		t.Errorf("kept to one account chat_info takes %s", got)
 	}
 	for _, query := range []string{"?account=U9", "?account=U2"} {
 		req, _ := http.NewRequest("POST", w.Server.URL+"/mcp"+query, strings.NewReader(infoCall))
@@ -118,7 +118,7 @@ type route struct {
 	seen *string
 }
 
-func (r route) ChatHistory(_ context.Context, a engine.Account, chat string, _ engine.HistoryQuery) ([]engine.ChatMessage, error) {
+func (r route) ChatInfo(_ context.Context, a engine.Account, chat string) (engine.ChatInfo, error) {
 	*r.seen = a.User
-	return nil, nil
+	return engine.ChatInfo{ID: chat}, nil
 }

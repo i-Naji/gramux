@@ -40,6 +40,10 @@ type ChatRef struct {
 	Chat string `json:"chat"`
 	// Resolved maps each account to the chat an alias stands for there.
 	Resolved map[string]string `json:"resolved,omitempty"`
+	// Folder maps each account to the chats a folder stands for there,
+	// once read, and Problem to why it stands for fewer or none.
+	Folder  map[string][]string `json:"folder_chats,omitempty"`
+	Problem map[string]string   `json:"folder_problem,omitempty"`
 }
 
 // Access describes the grant.
@@ -63,6 +67,24 @@ func (s *Service) Access(g Grant) AccessView {
 		var out []ChatRef
 		for _, c := range list {
 			r := ChatRef{Chat: c}
+			if IsFolder(c) {
+				for _, id := range g.Accounts {
+					m, ok := s.folderChats(engine.Account{Tenant: g.Tenant, User: id}, c)
+					if !ok {
+						continue
+					}
+					if r.Folder == nil {
+						r.Folder = map[string][]string{}
+					}
+					r.Folder[id] = append([]string{}, m.chats...)
+					if m.problem != "" {
+						if r.Problem == nil {
+							r.Problem = map[string]string{}
+						}
+						r.Problem[id] = m.problem
+					}
+				}
+			}
 			if IsAlias(c) {
 				for _, id := range g.Accounts {
 					if got, ok := s.aliases.Load(aliasKey{engine.Account{Tenant: g.Tenant, User: id}, aliasKeyOf(c)}); ok {

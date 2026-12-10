@@ -111,6 +111,11 @@ func (s *Service) Inbox(ctx context.Context, g Grant, account string, q InboxQue
 				}
 			}
 			in.More = max(0, ch.Unread-len(in.Messages))
+			if err == nil && ch.Mentions > 0 {
+				if in.MentionedIn, err = s.Chats.Unseen(ctx, a, ch.ID, engine.UnseenMentions, per); err != nil {
+					in.Error = Code(err)
+				}
+			}
 			return nil
 		})
 	}
@@ -125,8 +130,9 @@ func (s *Service) Inbox(ctx context.Context, g Grant, account string, q InboxQue
 // set, or only the topic TopicID up to it; "unread"; or "mentions_read" or
 // "reactions_read", which clears those the account has not seen.
 type MarkRequest struct {
-	As     string `json:"as"`
-	UpToID int    `json:"up_to_id,omitempty"`
+	As      string `json:"as"`
+	UpToID  int    `json:"up_to_id,omitempty"`
+	TopicID int    `json:"topic_id,omitempty"`
 }
 
 // Marked is a chat marked.
@@ -142,6 +148,7 @@ func (s *Service) ChatMark(ctx context.Context, g Grant, account, chat string, i
 	c, err := s.enter("chat mark", g, account, reading(ScopeMark, chat))
 	a := c.a
 	defer func() {
+		c.done(err, "chat", chat, "as", in.As, "up_to", in.UpToID, "topic", in.TopicID)
 	}()
 	if err != nil {
 		return Marked{}, err
@@ -151,16 +158,26 @@ func (s *Service) ChatMark(ctx context.Context, g Grant, account, chat string, i
 		return Marked{}, bad("as", "is read, unread, mentions_read or reactions_read")
 	case in.UpToID < 0:
 		return Marked{}, bad("up_to_id", "must not be negative")
+	case in.TopicID < 0:
+		return Marked{}, bad("topic_id", "must not be negative")
 	case in.As != "read" && in.UpToID != 0:
 		return Marked{}, bad("up_to_id", "goes with read only")
+	case in.As != "read" && in.TopicID != 0:
+		return Marked{}, bad("topic_id", "goes with read only")
+	case in.TopicID != 0 && in.UpToID == 0:
+		return Marked{}, bad("up_to_id", "is required with topic_id: the topic's last_message_id, or an earlier one")
 	}
 	switch {
+	case in.TopicID != 0:
+		err = s.Chats.MarkTopicRead(ctx, a, chat, in.TopicID, in.UpToID)
 	case in.As == "read":
 		err = s.Chats.MarkRead(ctx, a, chat, in.UpToID)
 	case in.As == "unread":
 		err = s.Chats.MarkUnread(ctx, a, chat)
 	case in.As == "mentions_read":
+		err = s.Chats.ClearUnseen(ctx, a, chat, engine.UnseenMentions)
 	default:
+		err = s.Chats.ClearUnseen(ctx, a, chat, engine.UnseenReactions)
 	}
 	if err != nil {
 		return Marked{}, err
