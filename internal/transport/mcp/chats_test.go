@@ -10,7 +10,7 @@ import (
 
 func TestAnAgentCountsTheAccountsChats(t *testing.T) {
 	w := New(t)
-	if slices.Contains(toolNames(t, w, AgentToken), "chats") {
+	if slices.Contains(toolNames(t, w, AgentToken), "chats") || slices.Contains(toolNames(t, w, TalkerToken), "chats") {
 		t.Error("chats is offered without the chats scope")
 	}
 	s := connect(t, w, OwnerToken)

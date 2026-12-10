@@ -72,6 +72,34 @@ func TestALightAccountListsItsNewestChats(t *testing.T) {
 	}
 }
 
+// Without updates a wait looks at the chat by itself, often; and a wait on
+// every chat, which hears only updates, is refused instead of hearing
+// nothing.
+func TestALightAccountWaitsByLooking(t *testing.T) {
+	l, srv := lightLane(t)
+	changes, stop, err := l.Engine.WatchBot(ctx, t1, "@shop_bot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		select {
+		case <-changes:
+		case <-time.After(3 * time.Second):
+			t.Fatal("no look at the bot's chat within three seconds")
+		}
+	}
+	stop()
+	time.AfterFunc(500*time.Millisecond, func() { srv.Say(501, "news") })
+	began := time.Now()
+	ms, _, err := l.Engine.WaitMessages(ctx, t1, "user:501", 0, 8*time.Second)
+	if err != nil || len(ms) != 1 || time.Since(began) > 5*time.Second {
+		t.Errorf("a wait for a message: %+v %v after %s", ms, err, time.Since(began))
+	}
+	if _, err := l.Engine.WaitAny(ctx, t1, func(string) bool { return true }, time.Second); !errors.Is(err, engine.ErrRejected) {
+		t.Errorf("a wait on every chat: %v", err)
+	}
+}
+
 // Connected, a light account asks Telegram for nothing until it is used.
 func TestALightConnectionStartsNothing(t *testing.T) {
 	l := lane(t, filepath.Join(t.TempDir(), "svc.db"))

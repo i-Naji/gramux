@@ -129,6 +129,31 @@ func btoi(b bool) int {
 	return 0
 }
 
+// ticks stands in for the update stream: it says every lightLook that
+// something may have changed.
+func ticks() (changes <-chan struct{}, stop func()) {
+	ch, done := make(chan struct{}, 1), make(chan struct{})
+	go func() {
+		interval := lightLook
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				interval = min(interval*2, 5*time.Second)
+				t.Reset(interval)
+				select {
+				case ch <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}()
+	return ch, func() { close(done) }
+}
+
 // cachedChat looks up only the last page per folder on light connections.
 func (c *Client) cachedChat(ctx context.Context, kind string, id int64) (chats.Chat, bool, error) {
 	if !c.Light {

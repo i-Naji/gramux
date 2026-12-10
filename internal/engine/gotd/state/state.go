@@ -220,3 +220,30 @@ func (s *Store) EndRun(ctx context.Context, userID int64) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE run_state SET running = 0 WHERE user_id = ?`, userID)
 	return err
 }
+
+// Bot is a bot an account has talked to: what a request needs to address it.
+type Bot struct {
+	Username   string // "@name", lower case
+	ID         int64
+	AccessHash int64
+	Title      string
+}
+
+// SaveBot stores or replaces a bot by username.
+func (s *Store) SaveBot(ctx context.Context, userID int64, b Bot) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO bot_peer (user_id, username, bot_id, access_hash, title) VALUES (?,?,?,?,?)
+		ON CONFLICT (user_id, username) DO UPDATE SET bot_id=excluded.bot_id, access_hash=excluded.access_hash, title=excluded.title`,
+		userID, b.Username, b.ID, b.AccessHash, b.Title)
+	return err
+}
+
+// Bot returns a stored bot by username.
+func (s *Store) Bot(ctx context.Context, userID int64, username string) (Bot, bool, error) {
+	b := Bot{Username: username}
+	err := s.db.QueryRowContext(ctx, `SELECT bot_id, access_hash, title FROM bot_peer WHERE user_id = ? AND username = ?`,
+		userID, username).Scan(&b.ID, &b.AccessHash, &b.Title)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Bot{}, false, nil
+	}
+	return b, err == nil, err
+}

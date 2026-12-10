@@ -138,6 +138,22 @@ const (
 	Leave     = "leave"
 )
 
+// CallbackAnswer is what a bot answered to a pressed button.
+type CallbackAnswer struct {
+	Text  string `json:"text,omitempty"`
+	Alert bool   `json:"alert,omitempty"` // shown as a dialog, not a toast
+	URL   string `json:"url,omitempty"`   // a link the bot asks to open; it is not opened
+	// NoAnswer is true when the press was delivered and the bot did not
+	// answer in time. Its messages may still change.
+	NoAnswer bool `json:"no_answer,omitempty"`
+}
+
+// BotInfo names a bot.
+type BotInfo struct {
+	Username string `json:"username"` // "@name", lower case
+	Title    string `json:"title,omitempty"`
+}
+
 // Chat is one entry of the account's chat list.
 type Chat struct {
 	// ID names the chat for this account: "user:N", "chat:N" or
@@ -533,6 +549,22 @@ type BallotPage struct {
 	Count   int      `json:"count"`
 	Ballots []Ballot `json:"ballots"`
 	Next    string   `json:"next,omitempty"`
+}
+
+// InlineResult is one thing a bot offers for a query typed after its name.
+type InlineResult struct {
+	ID          string `json:"id"`
+	Type        string `json:"type"` // article, photo, gif, voice...
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
+	URL         string `json:"url,omitempty"`
+	Text        string `json:"text,omitempty"` // of the message it would send
+}
+
+// InlinePage is one page of them. Next is empty when there is nothing more.
+type InlinePage struct {
+	Results []InlineResult `json:"results"`
+	Next    string         `json:"next,omitempty"`
 }
 
 // LinkPreview is what Telegram shows under a link.

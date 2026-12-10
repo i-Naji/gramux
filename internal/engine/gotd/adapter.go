@@ -38,6 +38,9 @@ type Client struct {
 	loadMu sync.Mutex
 	load   *listLoad // the load in progress, if any
 
+	missMu sync.Mutex
+	misses map[string]time.Time // names found not to be bots, and until when
+
 	// The running update loop registers a hook that is called when Telegram
 	// reveals the channel of a source, so the loop can start tracking it.
 	hookMu sync.Mutex

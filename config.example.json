@@ -12,7 +12,8 @@
       "sha256": "REPLACE-WITH-THE-sha256-LINE-OF: gramux token",
       "tenant": "T1",
       "accounts": ["U1"],
-      "scopes": ["accounts"]
+      "scopes": ["accounts", "interact"],
+      "bots": ["@shop_bot"]
     },
     {
       "name": "agent",

@@ -28,6 +28,9 @@ type Grant struct {
 	Tenant   string
 	Accounts []string // accounts of the tenant this caller may use
 	Scopes   []string
+	// Bots lists the bots this caller may talk to, as "@name", or "*" for
+	// any bot. An empty list allows none.
+	Bots []string
 	// ReadChats lists the chats this caller may read, by their id in the
 	// chat list, or "*" for any. An empty list allows none.
 	ReadChats []string
@@ -56,4 +59,4 @@ func (g Grant) account(id string) bool {
 }
 
 // Scopes are all there are.
-var Scopes = []string{ScopeAccounts, ScopeChats, ScopeRead, ScopeFiles, ScopeSend, ScopeMark, ScopeDelete, ScopeContacts, ScopeOrganize, ScopeAdmin}
+var Scopes = []string{ScopeAccounts, ScopeInteract, ScopeChats, ScopeRead, ScopeFiles, ScopeSend, ScopeMark, ScopeDelete, ScopeContacts, ScopeOrganize, ScopeAdmin}

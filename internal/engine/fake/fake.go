@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/engine/botscript"
 	"github.com/i-Naji/gramux/internal/fixture"
 	"github.com/i-Naji/gramux/internal/format"
 )
@@ -54,6 +55,7 @@ type Engine struct {
 	LastAlbum                       []SentFile
 	pins                            map[string][]int
 	transcribing                    map[int]bool
+	watches                         map[chan struct{}]bool
 	// LastCard is the last card sent, Doings what the other side was shown,
 	// and DraftIn the chat that has a draft.
 	LastCard engine.Card
@@ -91,6 +93,7 @@ type Engine struct {
 	flood   map[string]time.Duration
 	login   map[engine.Account]engine.LoginState
 	codes   int
+	bots    map[engine.Account]*botscript.Chat
 	// Passwords gives an account two-step verification.
 	Passwords map[engine.Account]string
 }

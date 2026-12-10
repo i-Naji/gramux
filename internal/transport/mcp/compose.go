@@ -117,6 +117,22 @@ type translateArgs struct {
 	To         string `json:"to" jsonschema:"such as en"`
 }
 
+type inlineArgs struct {
+	toChat
+	Bot    string `json:"bot" jsonschema:"such as @gif"`
+	Query  string `json:"query"`
+	Cursor string `json:"cursor,omitempty" jsonschema:"next of the page before"`
+}
+
+type inlineSendArgs struct {
+	toChat
+	Bot      string `json:"bot"`
+	Query    string `json:"query"`
+	ResultID string `json:"result_id"`
+	Title    string `json:"title,omitempty" jsonschema:"its title, as shown"`
+	onceArgs
+}
+
 // sends is the annotation of a tool that sends something new.
 func sends() *mcp.ToolAnnotations {
 	return &mcp.ToolAnnotations{DestructiveHint: no(), OpenWorldHint: yes()}
@@ -251,5 +267,27 @@ func composeTools(s *toolbox, svc *app.Service, g app.Grant) {
 	}, func(ctx context.Context, in linkArgs) (any, error) {
 		return svc.LinkPreview(ctx, g, in.Account, app.LinkQuery{URL: in.URL})
 	})
-	return
+	if !g.Can(app.ScopeInteract) {
+		return
+	}
+	tool(s, &mcp.Tool{
+		Name: "inline_query", Title: "Ask an inline bot",
+		Description: "What a bot offers for a query typed after its name, such as GIFs. The bot sees the query; nothing is " +
+			"sent." + others,
+		Annotations: looks(),
+	}, func(ctx context.Context, in inlineArgs) (any, error) {
+		return svc.InlineQuery(ctx, g, in.Account, in.Chat, app.InlineRequest{Bot: in.Bot, Query: in.Query, Cursor: in.Cursor})
+	})
+	tool(s, &mcp.Tool{
+		Name: "inline_send", Title: "Send an inline result",
+		Description: "Sends one result of inline_query." + asked,
+		Annotations: sends(),
+	}, func(ctx context.Context, in inlineSendArgs) (any, error) {
+		at, err := in.time()
+		if err != nil {
+			return nil, err
+		}
+		return svc.InlineSend(ctx, g, in.Account, in.Chat, app.InlineSendRequest{Bot: in.Bot, Query: in.Query, ResultID: in.ResultID, Title: in.Title,
+			ReplyTo: in.ReplyTo, SendAt: at, IdempotencyKey: in.IdempotencyKey})
+	})
 }

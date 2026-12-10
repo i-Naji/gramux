@@ -7,6 +7,7 @@ import (
 
 	"github.com/gotd/td/tg"
 
+	"github.com/i-Naji/gramux/internal/chats"
 	"github.com/i-Naji/gramux/internal/engine"
 )
 
@@ -55,6 +56,20 @@ func (c *Client) watchAll() (news <-chan engine.FoundMessage, stop func()) {
 // changesIn is the key of a wait on any change in a chat, not only on a new
 // message.
 func changesIn(chat string) string { return "~" + chat }
+
+// WatchBot implements engine.BotChat from the account's update stream.
+func (e *Engine) WatchBot(ctx context.Context, a engine.Account, bot string) (<-chan struct{}, func(), error) {
+	c, b, _, err := e.botPeer(ctx, a, bot)
+	if err != nil {
+		return nil, nil, err
+	}
+	if c.Light {
+		changes, stop := ticks()
+		return changes, stop, nil
+	}
+	changes, stop := c.watch(changesIn(chatID(chats.Bot, b.ID)))
+	return changes, stop, nil
+}
 
 // announce wakes the waits on the chats that updates brought something to,
 // and hands what others wrote to the waits on every chat.

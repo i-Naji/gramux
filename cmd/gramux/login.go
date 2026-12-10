@@ -146,7 +146,13 @@ func login(ctx context.Context, o loginOptions) error {
 				if err := drawQR(o.Out, st.URL); err != nil {
 					return err
 				}
-				p("On your phone: Telegram, Settings, Devices, Link Desktop Device, then scan this code.")
+				if st.Reason == "pair" {
+					p("Pair the bot with your own Telegram account: scan this with your phone's camera, or open")
+					p("  %s", st.URL)
+					p("and press Start. Only the person who opens it becomes the bot's owner; the link works once.")
+				} else {
+					p("On your phone: Telegram, Settings, Devices, Link Desktop Device, then scan this code.")
+				}
 				p("The code is replaced when it expires.")
 			}
 			// Watch without asking Telegram until the code is used or runs out.

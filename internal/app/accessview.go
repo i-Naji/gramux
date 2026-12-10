@@ -19,6 +19,7 @@ type AccessView struct {
 	// used.
 	ReadChats []ChatRef `json:"read_chats,omitempty"`
 	SendTo    []ChatRef `json:"send_to,omitempty"`
+	Bots      []string  `json:"bots,omitempty"`
 	// Account says how to name the account in calls.
 	Account string `json:"account"`
 	// Login says who connects accounts.
@@ -30,6 +31,11 @@ type AccessView struct {
 // AccountView is one account of the caller.
 type AccountView struct {
 	ID string `json:"id"`
+	// Kind is user (acting as a person) or bot.
+	Kind string `json:"kind"`
+	// Link, for a bot, opens a chat with it; add ?start=VALUE for a deep
+	// link whose VALUE the bot receives as "/start VALUE".
+	Link string `json:"link,omitempty"`
 	// Mode is normal (follows updates while connected) or light (reads on
 	// demand; the chat list can be partial and wait_all is not offered).
 	Mode string `json:"mode"`
@@ -48,14 +54,15 @@ type ChatRef struct {
 
 // Access describes the grant.
 func (s *Service) Access(g Grant) AccessView {
-	v := AccessView{Token: g.Name, Scopes: slices.Clone(g.Scopes),
+	v := AccessView{Token: g.Name, Scopes: slices.Clone(g.Scopes), Bots: slices.Clone(g.Bots),
 		Login: "Only the owner connects accounts, on the service host: gramux login --account ID. An agent cannot log in or add accounts."}
 	for _, id := range g.Accounts {
 		mode := "normal"
 		if s.Light[engine.Account{Tenant: g.Tenant, User: id}] {
 			mode = "light"
 		}
-		view := AccountView{ID: id, Mode: mode}
+		kind := "user"
+		view := AccountView{ID: id, Kind: kind, Mode: mode}
 		v.Accounts = append(v.Accounts, view)
 	}
 	if len(g.Accounts) == 1 {

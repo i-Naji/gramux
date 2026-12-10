@@ -40,11 +40,15 @@ type Action struct {
 	ID       string
 	State    string
 	RandomID int64 // the identifier a send goes out under
-	Result   []byte
+	// Attempted is true once a caller claimed the action to carry it out.
+	Attempted bool
+	Result    []byte
 }
 
 // Kept is how long an action, and so its key, is remembered.
 const Kept = 30 * 24 * time.Hour
+
+const claimed = "attempted"
 
 // Store keeps actions in the service database.
 type Store struct {
@@ -91,6 +95,7 @@ func (s *Store) get(ctx context.Context, n New) (a Action, hash string, err erro
 		WHERE tenant = ? AND account = ? AND caller = ? AND idem_key <> '' AND idem_key = ?`, n.Tenant, n.Account, n.Caller, n.Key).
 		Scan(&a.ID, &a.State, &a.RandomID, &result, &hash)
 	if a.State == Reserved {
+		a.Attempted = result == claimed
 	} else {
 		a.Result = []byte(result)
 	}
@@ -155,6 +160,19 @@ func (s *Store) Begin(ctx context.Context, n New) (a Action, again bool, err err
 		return Action{}, false, ErrKeyReused
 	}
 	return a, took == 0, nil
+}
+
+// Claim marks an action as being carried out, and reports whether this
+// caller is the one who may. It is for an action Telegram cannot tell from
+// its repeat: whoever does not get the claim must not act.
+func (s *Store) Claim(ctx context.Context, id string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE bot_action SET result = ? WHERE id = ? AND state = ? AND result = ''`,
+		claimed, id, Reserved)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // Finish records how an action ended. The first outcome stands: one that

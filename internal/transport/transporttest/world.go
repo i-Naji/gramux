@@ -25,6 +25,8 @@ const (
 	OwnerToken = "owner-token" // tenant T1, account U1, every scope
 	AgentToken = "agent-token" // tenant T1, account U1, no scopes
 	OtherToken = "other-token" // tenant T2, account U2, every scope
+	// TalkerToken may talk to @shop_bot on T1/U1 and nothing else.
+	TalkerToken = "talker-token"
 	// SenderToken may send to Bob on T1/U1, without deleting.
 	SenderToken = "sender-token"
 	// ChatsToken may list and find chats on T1/U1, and nothing else.
@@ -85,6 +87,8 @@ func NewTimed(t testing.TB, writeTimeout time.Duration) *World {
 		OtherToken:  {Name: "other", Tenant: "T2", Accounts: []string{"U2"}, Scopes: all},
 		ChatsToken:  {Name: "chats", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats}},
 		SenderToken: {Name: "sender", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeSend}, SendTo: []string{"user:502"}},
+		TalkerToken: {Name: "talker", Tenant: "T1", Accounts: []string{"U1"},
+			Scopes: []string{app.ScopeInteract}, Bots: []string{"@shop_bot"}},
 	}
 	w.Grants = grants
 	w.Server = httptest.NewUnstartedServer(httpapi.New(w.Service, grants, mcpapi.New(w.Service)))

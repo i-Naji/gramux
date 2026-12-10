@@ -73,7 +73,7 @@ func (s *Service) journaled(ctx context.Context, g Grant, a engine.Account, kind
 	if err != nil {
 		return ActionResult{}, err
 	}
-	res.ActionID, res.Chat, res.State = act.ID, target, ActionDone
+	res.ActionID, res.Bot, res.Chat, res.State = act.ID, target, target, ActionDone
 	if res.Messages == nil {
 		res.Messages = []ChatMessage{}
 	}

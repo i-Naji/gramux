@@ -36,7 +36,7 @@ func call(t testing.TB, s *mcp.ClientSession, name string, args any) (map[string
 	t.Helper()
 	if fields, ok := args.(map[string]any); ok {
 		switch name {
-		case "send", "file_send", "message_forward", "poll_send", "album_send", "table_send", "location_send", "contact_send", "dice_send":
+		case "send", "file_send", "bot_start", "bot_send", "bot_press", "inline_send", "message_forward", "poll_send", "album_send", "table_send", "location_send", "contact_send", "dice_send":
 			if _, ok := fields["idempotency_key"]; !ok {
 				fields["idempotency_key"] = rand.Text()
 			}
@@ -84,18 +84,4 @@ func TestTheToolListFollowsTheCallersScopes(t *testing.T) {
 	if got := strings.Join(toolNames(t, w, AgentToken), " "); got != "access" {
 		t.Errorf("tools of a caller without the scope: %s", got)
 	}
-}
-
-func toolNames(t testing.TB, w *World, token string) []string {
-	t.Helper()
-	list, err := connect(t, w, token).ListTools(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var names []string
-	for _, tool := range list.Tools {
-		names = append(names, tool.Name)
-	}
-	sort.Strings(names)
-	return names
 }

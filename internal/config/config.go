@@ -66,6 +66,9 @@ type Token struct {
 	Tenant    string   `json:"tenant"`
 	Accounts  []string `json:"accounts"`
 	Scopes    []string `json:"scopes"`
+	// Bots lists the bots a caller with the interact scope may talk to,
+	// as "@name"; "*" allows any bot.
+	Bots []string `json:"bots,omitempty"`
 	// ReadChats lists the chats a caller with the read scope may read, by
 	// their id in the chat list, such as "user:123"; "*" allows any chat.
 	ReadChats []string `json:"read_chats,omitempty"`
@@ -294,6 +297,9 @@ func (c *Config) check() error {
 				return fmt.Errorf("token %s: unknown scope %q", t.Name, s)
 			}
 		}
+		if g.Can(app.ScopeInteract) != (len(t.Bots) > 0) {
+			return fmt.Errorf("token %s: the %s scope and a bots list go together", t.Name, app.ScopeInteract)
+		}
 		if g.Can(app.ScopeRead) != (len(t.ReadChats) > 0) {
 			return fmt.Errorf("token %s: the %s scope and a read_chats list go together", t.Name, app.ScopeRead)
 		}
@@ -330,6 +336,12 @@ func (c *Config) check() error {
 		}
 		if g.Can(app.ScopeFiles) && len(t.ReadChats) == 0 {
 			return fmt.Errorf("token %s: the %s scope downloads from the chats on read_chats; list them", t.Name, app.ScopeFiles)
+		}
+		for _, b := range t.Bots {
+			if b != "*" && !botName.MatchString(b) {
+				return fmt.Errorf("token %s: bot %q: write it as @name in lower case, or * for any bot", t.Name, b)
+			}
+			g.Bots = append(g.Bots, b)
 		}
 		c.grants[t.SHA256] = g
 	}

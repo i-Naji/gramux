@@ -24,7 +24,8 @@ func writeConfig(t *testing.T, engine string, extra ...map[string]any) (path, to
 		"accounts": []map[string]string{{"tenant": "T1", "id": "U1"}},
 		"tokens": []map[string]any{{
 			"name": "owner", "sha256": hash, "tenant": "T1", "accounts": []string{"U1"},
-			"scopes": []string{"accounts"},
+			"scopes": []string{"accounts", "interact"},
+			"bots":   []string{"@shop_bot"},
 		}},
 	}
 	for _, more := range extra {

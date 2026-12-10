@@ -32,6 +32,11 @@ CREATE TABLE IF NOT EXISTS bot_action (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS bot_action_caller_key ON bot_action (tenant, account, caller, idem_key) WHERE idem_key <> '';
 CREATE INDEX IF NOT EXISTS action_age ON bot_action (created_at);
+CREATE TABLE IF NOT EXISTS bot_peer (
+	user_id INTEGER NOT NULL, username TEXT NOT NULL, bot_id INTEGER NOT NULL, access_hash INTEGER NOT NULL,
+	title TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (user_id, username)
+);
 CREATE TABLE IF NOT EXISTS chat (
 	user_id INTEGER NOT NULL, ns TEXT NOT NULL, peer_id INTEGER NOT NULL, kind TEXT NOT NULL,
 	title TEXT NOT NULL DEFAULT '', username TEXT NOT NULL DEFAULT '',

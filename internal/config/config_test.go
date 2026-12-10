@@ -79,11 +79,16 @@ func TestAConfigThatWouldMisleadIsRefused(t *testing.T) {
      "scopes": ["chats"]`, `"accounts": ["other"], "scopes": ["chats"]`},
 		"a token without accounts": {`"accounts": ["main"],
      "scopes": ["chats"]`, `"accounts": [], "scopes": ["chats"]`},
-		"an account name with a path": {`"id": "main"`, `"id": "../main"`},
-		"listening beyond this host":  {`127.0.0.1:8787`, `0.0.0.0:8787`},
-		"an unknown engine":           {`"engine": "gotd"`, `"engine": "telethon"`},
-		"two tokens with one hash":    {`"sha256": "AGENT"`, `"sha256": "OWNER"`},
-		"no accounts":                 {`[{"tenant": "home", "id": "main"}]`, `[]`},
+		"an account name with a path":         {`"id": "main"`, `"id": "../main"`},
+		"listening beyond this host":          {`127.0.0.1:8787`, `0.0.0.0:8787`},
+		"an unknown engine":                   {`"engine": "gotd"`, `"engine": "telethon"`},
+		"two tokens with one hash":            {`"sha256": "AGENT"`, `"sha256": "OWNER"`},
+		"no accounts":                         {`[{"tenant": "home", "id": "main"}]`, `[]`},
+		"talking to bots without naming them": {`["chats"]`, `["chats", "interact"]`},
+		"a bots list without the scope":       {`["chats"]`, `["chats"], "bots": ["@shop_bot"]`},
+		"a bot that is not a username": {`["chats"]`,
+			`["chats", "interact"], "bots": ["Shop Bot"]`},
+		"an empty bots list": {`["chats"]`, `["chats", "interact"], "bots": []`},
 	}
 	for name, edit := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -113,5 +118,20 @@ func TestANewTokenMatchesItsHash(t *testing.T) {
 	other, _, _ := config.NewToken()
 	if other == token {
 		t.Error("two tokens are the same")
+	}
+}
+
+func TestATokenNamesTheBotsItMayTalkTo(t *testing.T) {
+	body := strings.Replace(valid, `["chats"]`, `["chats", "interact"], "bots": ["@shop_bot", "*"]`, 1)
+	c, err := config.Load(write(t, body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, _ := c.Grant("agent-secret")
+	if !agent.Can(app.ScopeInteract) || len(agent.Bots) != 2 || agent.Bots[0] != "@shop_bot" {
+		t.Errorf("agent grant: %+v", agent)
+	}
+	if owner, _ := c.Grant("owner-secret"); owner.Can(app.ScopeInteract) || len(owner.Bots) != 0 {
+		t.Errorf("owner grant: %+v", owner)
 	}
 }

@@ -22,6 +22,32 @@ type Login interface {
 	SubmitPassword(ctx context.Context, a Account, password string) (LoginState, error)
 }
 
+// BotChat lets an account talk to a bot. Every method names the bot by the
+// username ResolveBot returned. SendToBot, StartBot and PressButton change
+// things outside the service: each is one explicit call, and nothing a bot
+// writes is ever acted on by the engine.
+type BotChat interface {
+	// ResolveBot answers ErrNotFound for a name that is not a bot.
+	ResolveBot(ctx context.Context, a Account, username string) (BotInfo, error)
+	// BotMessages returns the newest limit messages with an ID above
+	// afterID, oldest first.
+	BotMessages(ctx context.Context, a Account, bot string, afterID, limit int) ([]ChatMessage, error)
+	// WatchBot says when something changes in the chat with a bot: the
+	// channel receives after a new message, an edit or a deletion the
+	// account's updates bring. One receive can stand for several changes,
+	// and for a deletion in another chat. stop ends the watch.
+	WatchBot(ctx context.Context, a Account, bot string) (changes <-chan struct{}, stop func(), err error)
+	// SendToBot sends text under an identifier the caller stored first.
+	// ErrDuplicateSend means that identifier was already used.
+	SendToBot(ctx context.Context, a Account, bot string, id int64, text string) (msgID int, err error)
+	// StartBot sends /start, with a start parameter when param is set.
+	StartBot(ctx context.Context, a Account, bot string, id int64, param string) (msgID int, err error)
+	// PressButton presses the callback button at row and col of a message,
+	// if its text is still expect. ErrNotFound: no such message or button.
+	// ErrRejected: the button changed, or it is not a callback button.
+	PressButton(ctx context.Context, a Account, bot string, msgID, row, col int, expect string) (CallbackAnswer, error)
+}
+
 // ChatList is the account's list of chats, kept locally as TDLib keeps it.
 type ChatList interface {
 	Chats(ctx context.Context, a Account, q ChatQuery) (ChatPage, error)
@@ -234,6 +260,16 @@ type Polls interface {
 	Ballots(ctx context.Context, a Account, chatID string, msgID int, cursor string, limit int) (BallotPage, error)
 }
 
+// Inline talks to bots that answer a query typed after their name, in any
+// chat.
+type Inline interface {
+	// InlineQuery asks a bot what it offers for a query in a chat.
+	InlineQuery(ctx context.Context, a Account, chatID, bot, query, cursor string) (InlinePage, error)
+	// SendInline asks again and sends the result with that ID and title.
+	// When the bot no longer offers it, it is ErrNotSent.
+	SendInline(ctx context.Context, a Account, chatID string, id int64, bot, query, resultID, title string, o SendOptions) (msgID int, err error)
+}
+
 // Language is what Telegram does with text.
 type Language interface {
 	// LinkPreview asks Telegram for the preview of a link. Telegram's own
@@ -268,7 +304,9 @@ type Chats interface {
 	Library
 	Composer
 	Polls
+	Inline
 	Language
+	BotChat
 }
 
 // Folders lists an account's chat folders.

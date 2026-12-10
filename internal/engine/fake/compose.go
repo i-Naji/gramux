@@ -102,6 +102,20 @@ func (e *Engine) Ballots(_ context.Context, a engine.Account, chatID string, msg
 		e.ask(a, "voters", chatID, "%d %q %d", msgID, cursor, limit)
 }
 
+// InlineQuery implements engine.Inline.
+func (e *Engine) InlineQuery(_ context.Context, a engine.Account, chatID, bot, query, cursor string) (engine.InlinePage, error) {
+	return engine.InlinePage{Results: []engine.InlineResult{{ID: "a1", Type: "article", Title: "Cat", Text: "meow"}}},
+		e.ask(a, "inline", chatID, "%s %q %q", bot, query, cursor)
+}
+
+// SendInline implements engine.Inline.
+func (e *Engine) SendInline(_ context.Context, a engine.Account, chatID string, id int64, bot, query, resultID, title string, o engine.SendOptions) (int, error) {
+	if resultID != "a1" || title != "Cat" {
+		return 0, fmt.Errorf("%w: no such result", engine.ErrNotSent)
+	}
+	return e.put(a, "inline", chatID, id, o)
+}
+
 // LinkPreview implements engine.Language.
 func (e *Engine) LinkPreview(_ context.Context, a engine.Account, url string) (engine.LinkPreview, error) {
 	e.mu.Lock()

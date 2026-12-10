@@ -86,3 +86,43 @@ func TestForwardBurst(t *testing.T) {
 		}
 	}
 }
+
+// A page names senders by id as well as by name, previews the messages it
+// answers that are not on it, and marks the ones that mention the account.
+func TestAPageCarriesWhatASummaryNeeds(t *testing.T) {
+	l := lane(t, filepath.Join(t.TempDir(), "svc.db"))
+	srv := l.Servers[t1]
+	if _, err := l.Engine.Chats(ctx, t1, engine.ChatQuery{}); err != nil {
+		t.Fatal(err)
+	}
+	srv.GiveHistory(601, 4)
+	srv.GiveReplies(601, 3)
+	page, err := l.Engine.ChatHistory(ctx, t1, "chat:601", engine.HistoryQuery{Limit: 3})
+	if err != nil || len(page) != 3 {
+		t.Fatalf("page: %d %v", len(page), err)
+	}
+	for _, m := range page {
+		if m.FromID != "user:502" || m.ReplyPreview != "message 0" {
+			t.Errorf("message %d: from_id %q preview %q", m.ID, m.FromID, m.ReplyPreview)
+		}
+	}
+	if !page[2].MentionsMe || page[0].MentionsMe {
+		t.Errorf("mentions: %v %v", page[0].MentionsMe, page[2].MentionsMe)
+	}
+	// The whole history has the replied-to message on the page: no preview.
+	all, err := l.Engine.ChatHistory(ctx, t1, "chat:601", engine.HistoryQuery{Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range all {
+		if m.ReplyPreview != "" {
+			t.Errorf("message %d previews a message on the page", m.ID)
+		}
+	}
+	// A failed lookup leaves the page without previews rather than failing it.
+	srv.FailNextGetMessages()
+	again, err := l.Engine.ChatHistory(ctx, t1, "chat:601", engine.HistoryQuery{Limit: 3})
+	if err != nil || len(again) != 3 {
+		t.Fatalf("page with a failed preview lookup: %d %v", len(again), err)
+	}
+}

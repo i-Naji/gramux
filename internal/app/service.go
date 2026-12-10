@@ -36,6 +36,9 @@ type Service struct {
 	ExportTime time.Duration
 	// Pause waits between two looks at a chat. Tests replace it.
 	Pause func(ctx context.Context, d time.Duration) error
+	// AnswerGrace is how long a press waits for the bot's answer before it
+	// starts watching the chat instead. Zero means two seconds.
+	AnswerGrace time.Duration
 
 	// doing holds the chats ShowDoing is at work in.
 	doing sync.Map

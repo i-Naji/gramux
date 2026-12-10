@@ -7,6 +7,7 @@ package script
 import (
 	"context"
 	"errors"
+	"github.com/i-Naji/gramux/internal/engine/botscript"
 	"sort"
 	"strings"
 	"sync"
@@ -38,6 +39,7 @@ type Server struct {
 	loseAck, dropTx bool
 	loseJoin        bool
 
+	bot      *botscript.Chat // this account's chat with the scripted bot
 	botExtra []*tg.Message
 	foreign  *tg.Message // a message in a chat that is not the bot's
 	failGet  int         // messages.getMessages fails this many more times
@@ -88,6 +90,7 @@ func New(f *fixture.Fixture, a engine.Account) *Server {
 		byLabel: map[string]*channel{}, byID: map[int64]*channel{},
 		calls: map[string]int{}, stall: map[string]bool{},
 		SliceLimit: 100, sink: map[int64]int{}, trials: 10,
+		bot: botscript.NewChat(f.Now),
 	}
 	s.seedDialogs()
 	salt := int64(0)
@@ -188,6 +191,9 @@ func (s *Server) Invoke(_ context.Context, input bin.Encoder, output bin.Decoder
 			}
 			return reply(output, res)
 		}
+	}
+	if handled, err := s.botRequest(input, output); handled {
+		return err
 	}
 	return s.research(input, output)
 }

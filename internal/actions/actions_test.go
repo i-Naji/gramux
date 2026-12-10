@@ -40,6 +40,23 @@ func begin(t *testing.T, s *actions.Store, n actions.New) (actions.Action, bool)
 	return a, again
 }
 
+func TestAnActionIsClaimedOnce(t *testing.T) {
+	s, _ := newStore(t)
+	a, again := begin(t, s, press("buy"))
+	if again || a.State != actions.Reserved {
+		t.Fatalf("a new action: %+v again=%v", a, again)
+	}
+	first, err := s.Claim(ctx, a.ID)
+	second, err2 := s.Claim(ctx, a.ID)
+	if err != nil || err2 != nil || !first || second {
+		t.Fatalf("two claims: %v %v (%v %v), want the first only", first, second, err, err2)
+	}
+	same, again := begin(t, s, press("buy"))
+	if !again || same.ID != a.ID || !same.Attempted {
+		t.Errorf("the same key again: %+v again=%v, want the claimed action", same, again)
+	}
+}
+
 func TestAnOutcomeIsRecordedOnce(t *testing.T) {
 	s, _ := newStore(t)
 	a, _ := begin(t, s, press("buy"))
@@ -72,7 +89,7 @@ func TestARefusedActionCanOnlyRetryTheSameRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, again := begin(t, s, press("buy"))
-	if again || b.State != actions.Reserved {
+	if again || b.State != actions.Reserved || b.Attempted {
 		t.Fatalf("a retry after a refusal: %+v again=%v, want a fresh action", b, again)
 	}
 	if b.RandomID == a.RandomID {

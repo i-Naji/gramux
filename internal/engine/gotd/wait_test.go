@@ -87,3 +87,76 @@ func TestAWaitLooksAgainWhenNoUpdateComes(t *testing.T) {
 		t.Fatalf("wait: %+v %v", ms, err)
 	}
 }
+
+// Whatever a bot does in its chat wakes a wait there: a message, an edit, a
+// deletion. What happens in other chats does not, but for a deletion, whose
+// update names no chat.
+func TestAChangeInABotsChatWakesItsWait(t *testing.T) {
+	l, srv := listedLane(t)
+	run, err := l.Start(ctx, t1, gotd.RunOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer run.Stop()
+	changes, stop, err := l.Engine.WatchBot(ctx, t1, "@shop_bot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	woken := func(within time.Duration) bool {
+		select {
+		case <-changes:
+			return true
+		case <-time.After(within):
+			return false
+		}
+	}
+	id := 0
+	for _, step := range []struct {
+		what string
+		do   func()
+	}{
+		{"a message", func() { id = srv.BotWrites("Your order is ready") }},
+		{"an edit", func() { srv.BotEdits(id, "Your order was sent") }},
+		{"a deletion", func() { srv.BotDeletes(id) }},
+	} {
+		step.do()
+		if !woken(2 * time.Second) {
+			t.Errorf("%s in the bot's chat did not wake the wait", step.what)
+		}
+	}
+	srv.PersonWrites(501, "unrelated")
+	if woken(150 * time.Millisecond) {
+		t.Error("a message in another chat woke the wait")
+	}
+	if _, _, err := l.Engine.WatchBot(ctx, t1, "@nobody_bot"); !errors.Is(err, engine.ErrNotFound) {
+		t.Errorf("a name that is no bot: %v", err)
+	}
+}
+
+// An edit is not a new message: a wait on every chat does not hand it out.
+func TestAnEditIsNotNews(t *testing.T) {
+	l, srv := listedLane(t)
+	run, err := l.Start(ctx, t1, gotd.RunOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer run.Stop()
+	seen, stop, err := l.Engine.WatchBot(ctx, t1, "@shop_bot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	id := srv.BotWrites("Order received")
+	<-seen // the message itself is old news now
+	time.AfterFunc(100*time.Millisecond, func() { srv.BotEdits(id, "Order sent") })
+	found, err := l.Engine.WaitAny(ctx, t1, func(string) bool { return true }, 600*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range found {
+		if f.Text == "Order sent" {
+			t.Errorf("an edited message was handed out as a new one: %+v", f)
+		}
+	}
+}

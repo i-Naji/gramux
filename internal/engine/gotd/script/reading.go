@@ -43,6 +43,28 @@ func (s *Server) GiveHistory(peerID int64, n int) {
 	}
 }
 
+// GiveReplies appends n messages to a group's history that answer its
+// first message, the newest of them mentioning the account.
+func (s *Server) GiveReplies(peerID int64, n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d := s.dialogs["chat:"+itoa(peerID)]
+	if d == nil || len(d.msgs) == 0 {
+		panic("GiveReplies needs a group with history")
+	}
+	first := d.msgs[0].ID
+	for i := range n {
+		s.nextMsg++
+		m := &tg.Message{ID: s.nextMsg, PeerID: d.peer, FromID: &tg.PeerUser{UserID: 502}, Message: "re " + itoa(int64(i)),
+			Date: int(s.f.Now.Unix()), ReplyTo: &tg.MessageReplyHeader{ReplyToMsgID: first}}
+		m.SetFlags()
+		if i == n-1 {
+			m.Mentioned = true
+		}
+		d.msgs = append(d.msgs, m)
+	}
+}
+
 // dialogHistory answers messages.getHistory for a person or a basic group
 // of the list: newest first, below OffsetID and above MinID.
 func (s *Server) dialogHistory(req *tg.MessagesGetHistoryRequest) (tg.MessagesMessagesClass, bool, error) {

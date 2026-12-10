@@ -241,6 +241,61 @@ func TestAPollIsClosedAndItsVotersListed(t *testing.T) {
 	}
 }
 
+// A bot's offers live for about a minute, so a send asks again and picks
+// the same one by its id and title.
+func TestAnInlineResultIsSent(t *testing.T) {
+	l, srv := listedLane(t)
+	title := "Cat"
+	script.Answer(srv, func(req *tg.MessagesGetInlineBotResultsRequest) (*tg.MessagesBotResults, error) {
+		if in, ok := req.Bot.(*tg.InputUser); !ok || in.UserID != script.BotID || req.Query != "cats" {
+			t.Errorf("asked %+v", req)
+		}
+		if _, ok := req.Peer.(*tg.InputPeerChat); !ok {
+			t.Errorf("asked about %+v", req.Peer)
+		}
+		article := &tg.BotInlineResult{ID: "a1", Type: "article", SendMessage: &tg.BotInlineMessageText{Message: "meow"}}
+		article.SetTitle(title)
+		article.SetDescription("A cat")
+		article.SetURL("https://example.org/cat")
+		res := &tg.MessagesBotResults{QueryID: 321, Results: []tg.BotInlineResultClass{article,
+			&tg.BotInlineMediaResult{ID: "p1", Type: "photo", SendMessage: &tg.BotInlineMessageMediaAuto{Message: "look"}}}, CacheTime: 60}
+		res.SetNextOffset("more")
+		return res, nil
+	})
+	page, err := l.Engine.InlineQuery(ctx, t1, "chat:601", "@shop_bot", "cats", "")
+	want := engine.InlinePage{Next: "more", Results: []engine.InlineResult{
+		{ID: "a1", Type: "article", Title: "Cat", Description: "A cat", URL: "https://example.org/cat", Text: "meow"}, {ID: "p1", Type: "photo", Text: "look"}}}
+	if err != nil || !reflect.DeepEqual(page, want) {
+		t.Fatalf("offers: %+v %v", page, err)
+	}
+	var sent *tg.MessagesSendInlineBotResultRequest
+	script.Answer(srv, func(req *tg.MessagesSendInlineBotResultRequest) (*tg.Updates, error) {
+		sent = req
+		return delivers(req.RandomID, 71), nil
+	})
+	id, err := l.Engine.SendInline(ctx, t1, "chat:601", 50, "@shop_bot", "cats", "a1", "Cat", engine.SendOptions{ReplyTo: 9})
+	if err != nil || id != 71 || sent.QueryID != 321 || sent.ID != "a1" || sent.RandomID != 50 || sent.ReplyTo == nil {
+		t.Errorf("sent %+v as %d: %v", sent, id, err)
+	}
+	// The bot now offers something else under that id.
+	sent, title = nil, "Dog"
+	if _, err := l.Engine.SendInline(ctx, t1, "chat:601", 51, "@shop_bot", "cats", "a1", "Cat", engine.SendOptions{}); !errors.Is(err, engine.ErrNotSent) || sent != nil {
+		t.Errorf("another result was sent: %+v %v", sent, err)
+	}
+	// Asked twice a bot can count twice, so a query is not repeated.
+	asked := 0
+	script.Answer(srv, func(*tg.MessagesGetInlineBotResultsRequest) (*tg.MessagesBotResults, error) {
+		asked++
+		return nil, script.Refusal(500, "INTERNAL")
+	})
+	if _, err := l.Engine.InlineQuery(ctx, t1, "chat:601", "@shop_bot", "cats", ""); !errors.Is(err, engine.ErrUnavailable) || asked != 1 {
+		t.Errorf("asked %d times: %v", asked, err)
+	}
+	if _, err := l.Engine.SendInline(ctx, t1, "chat:601", 52, "@shop_bot", "cats", "a1", "Dog", engine.SendOptions{}); !errors.Is(err, engine.ErrNotSent) {
+		t.Errorf("a send whose query got no answer: %v", err)
+	}
+}
+
 func TestALinksPreview(t *testing.T) {
 	l, srv := listedLane(t)
 	var page tg.WebPageClass

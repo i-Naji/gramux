@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -32,6 +33,52 @@ func listed(t *testing.T, w *World, token, query string) map[string]*mcp.Tool {
 		out[tool.Name] = tool
 	}
 	return out
+}
+
+func names(tools map[string]*mcp.Tool) string {
+	var out []string
+	for n := range tools {
+		out = append(out, n)
+	}
+	slices.Sort(out)
+	return strings.Join(out, " ")
+}
+
+// An agent is offered the everyday tools unless its address asks for more.
+func TestAnAgentIsOfferedTheEverydayTools(t *testing.T) {
+	w := New(t)
+	everyday := "access chats download find inbox read search send wait"
+	if got := names(listed(t, w, OwnerToken, "")); got != everyday {
+		t.Errorf("by default: %s", got)
+	}
+	if got := names(listed(t, w, OwnerToken, "?tools=poll_send")); got != "access poll_send" {
+		t.Errorf("a set and a name: %s", got)
+	}
+	if n := len(listed(t, w, OwnerToken, "?tools=all")); n < 55 {
+		t.Errorf("%d tools in all", n)
+	}
+	// A choice never offers what the token may not do.
+	if got := names(listed(t, w, ChatsToken, "?tools=all")); strings.Contains(got, "send") {
+		t.Errorf("a token that only lists chats: %s", got)
+	}
+	// A token with none of the everyday tools gets those it has.
+	if got := names(listed(t, w, TalkerToken, "?tools=bots")); got != "access bot_press bot_read bot_send bot_start" {
+		t.Errorf("a token for bots: %s", got)
+	}
+	if res := rpc(t, w, OwnerToken, "POST", "", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`); res.StatusCode != http.StatusOK {
+		t.Errorf("no choice: %d", res.StatusCode)
+	}
+	req, _ := http.NewRequest("POST", w.Server.URL+"/mcp?tools=core,nonsense", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	res, err := Client(OwnerToken).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusBadRequest {
+		t.Errorf("a set that is none: %d", res.StatusCode)
+	}
 }
 
 // A token with several accounts uses its first one unless a call names
@@ -121,4 +168,24 @@ type route struct {
 func (r route) ChatInfo(_ context.Context, a engine.Account, chat string) (engine.ChatInfo, error) {
 	*r.seen = a.User
 	return engine.ChatInfo{ID: chat}, nil
+}
+
+func TestExplicitEmptySelectionAndRequiredKey(t *testing.T) {
+	w := New(t)
+	// A selection with nothing else the token allows offers access, which
+	// says why, and the token's own audit.
+	if got := names(listed(t, w, TalkerToken, "?tools=core")); got != "access" {
+		t.Fatal(got)
+	}
+	s := connect(t, w, OwnerToken)
+	for _, key := range []any{nil, "  "} {
+		args := map[string]any{"chat": "user:501", "text": "test"}
+		if key != nil {
+			args["idempotency_key"] = key
+		}
+		result, err := s.CallTool(ctx, &mcp.CallToolParams{Name: "send", Arguments: args})
+		if err != nil || !result.IsError || !strings.Contains(text(result), "idempotency_key") {
+			t.Fatalf("%+v %v", result, err)
+		}
+	}
 }

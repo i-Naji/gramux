@@ -1,6 +1,7 @@
 package gotd
 
 import (
+	"errors"
 	"strings"
 	"time"
 
@@ -88,4 +89,12 @@ func sendErr(err error) error {
 		return &engine.Refusal{Kind: engine.ErrDuplicateSend, Reason: "RANDOM_ID_DUPLICATE"}
 	}
 	return classify(err)
+}
+
+// notApplied reports whether an error means the request changed nothing.
+func notApplied(err error) bool {
+	var flood engine.FloodWait
+	return errors.As(err, &flood) || errors.Is(err, engine.ErrRejected) || errors.Is(err, engine.ErrNotFound) ||
+		errors.Is(err, engine.ErrDenied) || errors.Is(err, engine.ErrNotAuthorized) || errors.Is(err, engine.ErrLimited) ||
+		errors.Is(err, engine.ErrNotSent)
 }

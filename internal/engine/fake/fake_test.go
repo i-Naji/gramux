@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/engine/enginetest"
 	"github.com/i-Naji/gramux/internal/fixture"
 )
 
@@ -40,4 +41,12 @@ func TestTwoStepVerificationAsksForThePassword(t *testing.T) {
 	if st, err := e.SubmitPassword(ctx, t1, "correct horse"); err != nil || st.State != engine.LoginDone {
 		t.Fatalf("right password: %+v %v", st, err)
 	}
+}
+
+func TestTheFixtureEngineTalksToTheScriptedBot(t *testing.T) {
+	f, err := fixture.Load("../../../testdata/fixture.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	enginetest.RunBotChat(t, New(f), engine.Account{Tenant: "T1", User: "U1"}, engine.Account{Tenant: "T2", User: "U2"})
 }
