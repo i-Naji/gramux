@@ -2,8 +2,6 @@ package gotd
 
 import (
 	"context"
-	"errors"
-	"fmt"
 
 	"github.com/gotd/td/tg"
 
@@ -23,6 +21,13 @@ func (e *Engine) SendTo(ctx context.Context, a engine.Account, chatID string, id
 	if len(o.Entities) > 0 {
 		req.SetEntities(entitiesOf(o.Entities))
 	}
+	if o.SendAs != "" {
+		_, as, err := e.sendTarget(ctx, a, o.SendAs)
+		if err != nil {
+			return 0, err
+		}
+		req.SetSendAs(as)
+	}
 	res, err := c.API.MessagesSendMessage(ctx, req)
 	if err != nil {
 		return 0, sendErr(err)
@@ -38,14 +43,7 @@ func schedule(req interface {
 	if o.ReplyTo > 0 {
 		req.SetReplyTo(&tg.InputReplyToMessage{ReplyToMsgID: o.ReplyTo})
 	}
-}
-
-// sendTarget addresses a chat to send to: a chat off the list is
-// ErrNotFound, any other failure ErrNotSent.
-func (e *Engine) sendTarget(ctx context.Context, a engine.Account, chatID string) (*Client, tg.InputPeerClass, error) {
-	c, in, err := e.target(ctx, a, chatID)
-	if err != nil && !errors.Is(err, engine.ErrNotFound) {
-		err = fmt.Errorf("%w: %w", engine.ErrNotSent, err)
+	if !o.At.IsZero() {
+		req.SetScheduleDate(int(o.At.Unix()))
 	}
-	return c, in, err
 }

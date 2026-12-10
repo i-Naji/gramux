@@ -39,17 +39,42 @@ type Engine struct {
 	// LastReaction is the last reaction set: "user:502 20 👍".
 	LastReaction string
 	sent         map[int]sentMessage // messages sent to chats, by ID
+	// LastFile is the last file sent to a chat.
+	LastFile SentFile
+	// Records of the last call of each kind, for tests.
+	LastVote     string
+	LastPoll     engine.OutPoll
+	LastAlbum    []SentFile
+	transcribing map[int]bool
+	// LastCard is the last card sent, Doings what the other side was shown,
+	// and DraftIn the chat that has a draft.
+	LastCard engine.Card
+	// LastTables are the last tables sent.
+	LastTables []engine.Table
+	Doings     []string
+	DraftIn    string
 	// LastOptions went with the last send to a chat.
 	LastOptions engine.SendOptions
-	long        []engine.ChatMessage
-	failRead    error
-	readsLeft   int
+	// LastAsk is what a call of details.go was asked last.
+	LastAsk   string
+	long      []engine.ChatMessage
+	failRead  error
+	readsLeft int
 	// ExtraChats are added to the chat list. SlowHistory makes each read of
 	// a chat take this long, and MaxReads is the most at once.
 	ExtraChats        []engine.Chat
 	SlowHistory       time.Duration
 	MaxReads, reading int
 
+	// SlowUpload makes each upload take this long, BeforeUpload runs in it
+	// before the file is opened, and MaxUploads is the most at once.
+	SlowUpload            time.Duration
+	BeforeUpload          func()
+	MaxUploads, uploading int
+	// Slow makes each download take this long.
+	Slow time.Duration
+	// Limits are the account's file limits; a plain account's at first.
+	Limits   engine.FileLimits
 	chatSink map[int64]int
 	fail     map[string]error
 	loseSend int // answers of sends to lose, the next first
@@ -173,6 +198,7 @@ func New(f *fixture.Fixture) *Engine {
 		offline: map[engine.Account]bool{},
 		flood:   map[string]time.Duration{},
 		login:   map[engine.Account]engine.LoginState{},
+		Limits:  engine.FileLimits{Upload: engine.MaxUpload, Download: engine.MaxDownload},
 	}
 	return e
 }
@@ -185,6 +211,8 @@ var (
 	_ engine.ChatMarker    = (*Engine)(nil)
 	_ engine.ChatSender    = (*Engine)(nil)
 	_ engine.MessageEditor = (*Engine)(nil)
+	_ engine.FileSender    = (*Engine)(nil)
+	_ engine.FileFetcher   = (*Engine)(nil)
 	_ engine.Directory     = (*Engine)(nil)
 	_ engine.ChatExtras    = (*Engine)(nil)
 )

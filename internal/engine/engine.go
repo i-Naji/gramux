@@ -5,6 +5,7 @@ package engine
 
 import (
 	"context"
+	"io"
 	"time"
 )
 
@@ -32,6 +33,15 @@ type ChatReader interface {
 	// ChatHistory returns messages oldest first. A chat that is not in the
 	// list answers ErrNotFound.
 	ChatHistory(ctx context.Context, a Account, chatID string, q HistoryQuery) ([]ChatMessage, error)
+}
+
+// FileFetcher downloads the file a message carries.
+type FileFetcher interface {
+	// DownloadFile writes the file of message msgID of a chat of the
+	// account's list to w. A file over max bytes answers ErrTooLarge before
+	// anything is fetched; a message that is not in the chat, or carries no
+	// file, answers ErrNotFound.
+	DownloadFile(ctx context.Context, a Account, chatID string, msgID int, max int64, w io.Writer) (FileInfo, error)
 }
 
 // ChatSearcher searches messages on Telegram's servers. Nothing found is
@@ -74,10 +84,24 @@ type ChatSender interface {
 
 // ChatExtras is the rest of what the service does in the account's chats.
 type ChatExtras interface {
+	// FileLimits asks Telegram what the account is: Premium raises its
+	// upload limit.
+	FileLimits(ctx context.Context, a Account) (FileLimits, error)
 	// WaitAny returns the new messages the account's updates bring to the
 	// chats keep accepts, as soon as there are any, or none when wait has
 	// passed.
 	WaitAny(ctx context.Context, a Account, keep func(chatID string) bool, wait time.Duration) ([]FoundMessage, error)
+	// SendPoll sends a poll under an identifier the caller stored first.
+	SendPoll(ctx context.Context, a Account, chatID string, id int64, p OutPoll, o SendOptions) (msgID int, err error)
+	// Vote chooses answers of a poll, by index; none takes the vote back.
+	Vote(ctx context.Context, a Account, chatID string, msgID int, options []int) error
+	// Transcribe asks Telegram for the words of a voice or video note.
+	// pending means Telegram is still at it: ask again.
+	Transcribe(ctx context.Context, a Account, chatID string, msgID int) (text string, pending bool, err error)
+	// SendAlbum sends 2 to 10 uploaded photos or files as one album with
+	// one caption, under the identifiers firstID, firstID+1, ..., one per
+	// file.
+	SendAlbum(ctx context.Context, a Account, chatID string, firstID int64, files []Upload, caption string, o SendOptions) (msgIDs []int, err error)
 }
 
 // Directory finds people and chats by name. It reads only.
@@ -85,6 +109,19 @@ type Directory interface {
 	// ResolveName looks up a public username, with or without "@".
 	// ErrNotFound means no one has it.
 	ResolveName(ctx context.Context, a Account, username string) (Found, error)
+}
+
+// FileSender sends files to chats of the list. Uploading and sending are
+// two calls, so a send asked again after a lost answer needs no second
+// upload.
+type FileSender interface {
+	// Upload puts a file on Telegram for a chat. Nothing is sent by it: a
+	// failure is ErrNotSent, a chat off the list ErrNotFound.
+	Upload(ctx context.Context, a Account, chatID string, f OutFile) (Upload, error)
+	// SendFile sends an uploaded file under an identifier the caller
+	// stored; ErrDuplicateSend means that identifier was already used, so
+	// the earlier send arrived.
+	SendFile(ctx context.Context, a Account, chatID string, id int64, up Upload, caption string, o SendOptions) (msgID int, err error)
 }
 
 // MessageEditor changes messages in chats of the list. ErrRejected means
@@ -107,6 +144,37 @@ type MessageEditor interface {
 	React(ctx context.Context, a Account, chatID string, msgID int, emoji string) error
 }
 
+// Composer sends what is neither text, file nor poll, and prepares what is
+// sent later. Failures are as for ChatSender.
+type Composer interface {
+	// SendCard sends a place, a contact or a throw of dice, whose value it
+	// returns.
+	SendCard(ctx context.Context, a Account, chatID string, id int64, card Card, o SendOptions) (msgID, value int, err error)
+	// SendTables sends one message made of tables.
+	SendTables(ctx context.Context, a Account, chatID string, id int64, tables []Table, o SendOptions) (msgID int, err error)
+	// Scheduled returns the messages waiting to be sent to a chat; their
+	// dates are when. SendScheduled sends some now and returns the numbers
+	// they have as sent messages; DropScheduled never sends them.
+	Scheduled(ctx context.Context, a Account, chatID string) ([]ChatMessage, error)
+	SendScheduled(ctx context.Context, a Account, chatID string, ids []int) (sent []int, err error)
+	DropScheduled(ctx context.Context, a Account, chatID string, ids []int) error
+	// Drafts returns the drafts of every chat. SaveDraft replaces the one of
+	// a chat; no text clears it.
+	Drafts(ctx context.Context, a Account) ([]Draft, error)
+	SaveDraft(ctx context.Context, a Account, chatID, text string, replyTo int) error
+	// ShowDoing shows the other side what the account is doing, for a few
+	// seconds.
+	ShowDoing(ctx context.Context, a Account, chatID, what string) error
+}
+
+// Polls is what happens to a poll after it is sent.
+type Polls interface {
+	// ClosePoll ends a poll the account sent.
+	ClosePoll(ctx context.Context, a Account, chatID string, msgID int) error
+	// Ballots returns who voted in a public poll.
+	Ballots(ctx context.Context, a Account, chatID string, msgID int, cursor string, limit int) (BallotPage, error)
+}
+
 // Self is an engine that knows an account's own user. Its chat, "user:N",
 // is the account's Saved Messages.
 type Self interface {
@@ -123,8 +191,12 @@ type Chats interface {
 	ChatMarker
 	ChatSender
 	MessageEditor
+	FileSender
+	FileFetcher
 	Directory
 	ChatExtras
+	Composer
+	Polls
 }
 
 // Copier forwards messages without their author, as new messages.

@@ -313,3 +313,10 @@ func sent(res tg.UpdatesClass, id int64) (int, error) {
 	}
 	return 0, fmt.Errorf("gotd: send reply %T carried no message ID", res)
 }
+
+func at(unix int) time.Time {
+	if unix <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(int64(unix), 0).UTC()
+}

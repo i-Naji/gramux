@@ -259,6 +259,14 @@ func (d *dialog) unreadAfter(id int) int {
 	return n
 }
 
+// files are the bytes of documents and photos given to chats, by ID.
+func (s *Server) addFile(id int64, data []byte) {
+	if s.files == nil {
+		s.files = map[int64][]byte{}
+	}
+	s.files[id] = data
+}
+
 func (s *Server) post(peerID int64, m *tg.Message) int {
 	key := "user:" + itoa(peerID)
 	d := s.dialogs[key]

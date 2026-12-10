@@ -226,3 +226,75 @@ func (s *Server) sendReaction(req *tg.MessagesSendReactionRequest) (tg.UpdatesCl
 	s.reactions[req.MsgID] = e.Emoticon
 	return &tg.Updates{Date: 1}, true, nil
 }
+
+// pollOf builds the poll a message carries from what was sent.
+func pollMedia(in *tg.InputMediaPoll) *tg.MessageMediaPoll {
+	p := in.Poll
+	res := tg.PollResults{}
+	var results []tg.PollAnswerVoters
+	for _, a := range p.Answers {
+		if v, ok := a.(*tg.PollAnswer); ok {
+			results = append(results, tg.PollAnswerVoters{Option: v.Option})
+		}
+	}
+	res.SetResults(results)
+	res.SetTotalVoters(0)
+	return &tg.MessageMediaPoll{Poll: p, Results: res}
+}
+
+// vote answers messages.sendVote.
+func (s *Server) vote(req *tg.MessagesSendVoteRequest) (tg.UpdatesClass, bool, error) {
+	key, handled, err := s.dialogKey(req.Peer)
+	if !handled || err != nil {
+		return nil, handled, err
+	}
+	d, i := s.find(req.MsgID)
+	if d == nil || d.key() != key {
+		return nil, true, rpc("MESSAGE_ID_INVALID")
+	}
+	media, ok := d.msgs[i].Media.(*tg.MessageMediaPoll)
+	if !ok {
+		return nil, true, rpc("MESSAGE_POLL_CLOSED")
+	}
+	if len(req.Options) > 1 && !media.Poll.MultipleChoice {
+		return nil, true, rpc("OPTIONS_TOO_MUCH")
+	}
+	chosen := map[string]bool{}
+	for _, o := range req.Options {
+		known := false
+		for _, r := range media.Results.Results {
+			known = known || string(r.Option) == string(o)
+		}
+		if !known {
+			return nil, true, rpc("OPTION_INVALID")
+		}
+		chosen[string(o)] = true
+	}
+	total := 0
+	for j := range media.Results.Results {
+		r := &media.Results.Results[j]
+		if r.Chosen {
+			r.Voters--
+		}
+		r.Chosen = chosen[string(r.Option)]
+		if r.Chosen {
+			r.Voters++
+		}
+		total += r.Voters
+	}
+	if len(chosen) > 0 {
+		media.Results.SetTotalVoters(1)
+	} else {
+		media.Results.SetTotalVoters(0)
+	}
+	_ = total
+	s.calls["vote"]++
+	return &tg.Updates{Date: 1}, true, nil
+}
+
+// PollOf is the poll as the account sent it.
+func (s *Server) PollOf(id int) *tg.InputMediaPoll {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.polls[id]
+}

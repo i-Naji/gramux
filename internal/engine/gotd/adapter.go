@@ -45,6 +45,10 @@ type Client struct {
 	follow    func(ctx context.Context, channelID, accessHash int64, pts int) error
 	hookOwner any
 
+	limitsMu sync.Mutex
+	limits   engine.FileLimits
+	limitsAt time.Time // when limits was asked; zero for never
+
 	// news wakes the waits for new messages, by chat.
 	pollMu  sync.Mutex
 	polls   map[pollKey]*poll

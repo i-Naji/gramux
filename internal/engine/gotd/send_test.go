@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/gotd/td/tg"
 	"github.com/i-Naji/gramux/internal/engine"
 )
 
@@ -56,9 +55,4 @@ func TestAReplyNamesTheMessageItAnswers(t *testing.T) {
 	if got := srv.ReplyOf(id); got != asked {
 		t.Errorf("the reply answers message %d, want %d", got, asked)
 	}
-}
-
-// delivers is the answer to a send that made message msgID.
-func delivers(random int64, msgID int, more ...tg.UpdateClass) *tg.Updates {
-	return &tg.Updates{Updates: append([]tg.UpdateClass{&tg.UpdateMessageID{ID: msgID, RandomID: random}}, more...), Date: 1}
 }

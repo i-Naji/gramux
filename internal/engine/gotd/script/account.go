@@ -15,3 +15,10 @@ func (s *Server) resolveDialog(username string) (*tg.ContactsResolvedPeer, bool)
 	}
 	return nil, false
 }
+
+// SetPremium makes the account a Premium one, or not.
+func (s *Server) SetPremium(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.premium = on
+}

@@ -62,9 +62,11 @@ type Server struct {
 	voices                map[int]string
 	asked                 map[int]bool
 	trials                int
+	stored                map[int64]SentFile
 	keptMedia             map[int64]tg.MessageMediaClass
 	groups                int
 	parts                 map[int64]map[int][]byte
+	sentFiles             map[int]SentFile
 	reactions             map[int]string
 	partMu                sync.Mutex
 	inFlight, maxParts    int
@@ -199,3 +201,23 @@ func (s *Server) Attach(push func(tg.UpdatesClass)) {
 
 // errNoReply is a transport failure: no answer from the server at all.
 var errNoReply = errors.New("script: connection lost")
+
+// Fault makes the next n requests of a type fail with err before they are
+// served, as Telegram answers a flood wait or a failure of its own.
+func (s *Server) Fault(typeID uint32, err error, n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.faults == nil {
+		s.faults = map[uint32][]error{}
+	}
+	for range n {
+		s.faults[typeID] = append(s.faults[typeID], err)
+	}
+}
+
+// Faulted is how many requests were answered with a fault.
+func (s *Server) Faulted() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.faulted
+}

@@ -1,11 +1,32 @@
 package gotd_test
 
 import (
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/gotd"
 )
+
+func TestFileLimitsFollowTheAccount(t *testing.T) {
+	for premium, want := range map[bool]engine.FileLimits{
+		false: {Upload: engine.MaxUpload, Download: engine.MaxDownload},
+		true:  {Upload: engine.MaxPremiumUpload, Download: engine.MaxDownload, Premium: true},
+	} {
+		l, srv := listedLane(t)
+		srv.SetPremium(premium)
+		for range 3 {
+			if got, err := l.Engine.FileLimits(ctx, t1); err != nil || got != want {
+				t.Fatalf("premium %v: %+v %v", premium, got, err)
+			}
+		}
+		// What the account is changes rarely: it is asked once in a while.
+		if n := srv.Calls()["get_self"]; n != 1 {
+			t.Errorf("Telegram was asked %d times, want once", n)
+		}
+	}
+}
 
 func TestAWaitOnAllChatsKeepsToTheChatsItMayRead(t *testing.T) {
 	l, srv := listedLane(t)
@@ -40,5 +61,92 @@ func TestAWaitOnAllChatsKeepsToTheChatsItMayRead(t *testing.T) {
 	began = time.Now()
 	if found, err := l.Engine.WaitAny(ctx, t1, keep, 200*time.Millisecond); err != nil || len(found) != 0 || time.Since(began) < 200*time.Millisecond {
 		t.Errorf("a quiet wait: %+v %v after %s", found, err, time.Since(began))
+	}
+}
+
+func TestAPollIsSentReadAndVotedOn(t *testing.T) {
+	l, srv := listedLane(t)
+	id, err := l.Engine.SendPoll(ctx, t1, "chat:601", 800, engine.OutPoll{Question: "Lunch?", Options: []string{"pizza", "soup"}}, engine.SendOptions{})
+	if err != nil || id == 0 || !srv.SentUnder(800) {
+		t.Fatalf("send: %d %v", id, err)
+	}
+	if _, err := l.Engine.SendPoll(ctx, t1, "chat:601", 800, engine.OutPoll{Question: "Lunch?", Options: []string{"pizza", "soup"}}, engine.SendOptions{}); !errors.Is(err, engine.ErrDuplicateSend) {
+		t.Errorf("the same identifier again: %v", err)
+	}
+	if err := l.Engine.Vote(ctx, t1, "chat:601", id, []int{1}); err != nil {
+		t.Fatal(err)
+	}
+	page, err := l.Engine.ChatHistory(ctx, t1, "chat:601", engine.HistoryQuery{Limit: 1})
+	if err != nil || len(page) != 1 || page[0].Poll == nil {
+		t.Fatalf("read: %+v %v", page, err)
+	}
+	p := page[0].Poll
+	if p.Question != "Lunch?" || len(p.Options) != 2 || p.Options[1].Text != "soup" || !p.Options[1].Chosen || p.Options[1].Voters != 1 || p.Voters != 1 || page[0].Media != "poll" {
+		t.Errorf("the poll: %+v", p)
+	}
+	if err := l.Engine.Vote(ctx, t1, "chat:601", id, nil); err != nil {
+		t.Fatal(err)
+	}
+	if page, _ := l.Engine.ChatHistory(ctx, t1, "chat:601", engine.HistoryQuery{Limit: 1}); page[0].Poll.Options[1].Chosen || page[0].Poll.Voters != 0 {
+		t.Errorf("after taking the vote back: %+v", page[0].Poll)
+	}
+	for name, opts := range map[string][]int{"an answer that is not there": {5}, "two answers of a single choice": {0, 1}} {
+		if err := l.Engine.Vote(ctx, t1, "chat:601", id, opts); !errors.Is(err, engine.ErrRejected) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	quiz, err := l.Engine.SendPoll(ctx, t1, "chat:601", 801, engine.OutPoll{Question: "2+2?", Options: []string{"3", "4"}, Quiz: true, Correct: 1}, engine.SendOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q := srv.PollOf(quiz); !q.Poll.Quiz || len(q.CorrectAnswers) != 1 || q.CorrectAnswers[0] != 1 {
+		t.Errorf("the quiz went out as %+v", q)
+	}
+}
+
+func TestAVoiceNoteIsTranscribed(t *testing.T) {
+	l, srv := listedLane(t)
+	voice := srv.GiveVoice(502, "hello from a voice note")
+	text, pending, err := l.Engine.Transcribe(ctx, t1, "user:502", voice)
+	if err != nil || !pending {
+		t.Fatalf("first answer: %q %v %v", text, pending, err)
+	}
+	text, pending, err = l.Engine.Transcribe(ctx, t1, "user:502", voice)
+	if err != nil || pending || text != "hello from a voice note" {
+		t.Fatalf("second answer: %q %v %v", text, pending, err)
+	}
+	if _, _, err := l.Engine.Transcribe(ctx, t1, "user:502", srv.Say(502, "plain text")); !errors.Is(err, engine.ErrRejected) {
+		t.Errorf("a text message: %v", err)
+	}
+	srv.SetTranscriptionTrials(0)
+	if _, _, err := l.Engine.Transcribe(ctx, t1, "user:502", srv.GiveVoice(502, "again")); !errors.Is(err, engine.ErrDenied) {
+		t.Errorf("without Premium or trials left: %v", err)
+	}
+}
+
+func TestAnAlbumIsSentOnce(t *testing.T) {
+	l, srv := listedLane(t)
+	one, two := outFile("a.jpg", "image/jpeg", []byte("photo one")), outFile("b.jpg", "image/jpeg", []byte("photo two"))
+	one.Kind, two.Kind = engine.AsPhoto, engine.AsPhoto
+	doc := outFile("c.pdf", "application/pdf", []byte("%PDF"))
+	ups := []engine.Upload{uploadOf(t, l, "chat:601", one), uploadOf(t, l, "chat:601", two)}
+	ids, err := l.Engine.SendAlbum(ctx, t1, "chat:601", 900, ups, "the album", engine.SendOptions{})
+	if err != nil || len(ids) != 2 || ids[0] == 0 || ids[1] == 0 {
+		t.Fatalf("album: %v %v", ids, err)
+	}
+	a, b := srv.FileOf(ids[0]), srv.FileOf(ids[1])
+	if string(a.Data) != "photo one" || string(b.Data) != "photo two" || !a.Photo || a.Caption != "the album" || b.Caption != "" {
+		t.Errorf("the album: %+v / %+v", a, b)
+	}
+	if !srv.SentUnder(900) || !srv.SentUnder(901) || srv.GroupOf(ids[0]) == 0 || srv.GroupOf(ids[0]) != srv.GroupOf(ids[1]) {
+		t.Error("not one album under the stored identifiers")
+	}
+	if _, err := l.Engine.SendAlbum(ctx, t1, "chat:601", 900, ups, "the album", engine.SendOptions{}); !errors.Is(err, engine.ErrDuplicateSend) {
+		t.Errorf("the same identifiers again: %v", err)
+	}
+	ups = []engine.Upload{uploadOf(t, l, "chat:601", doc), uploadOf(t, l, "chat:601", doc)}
+	docs, err := l.Engine.SendAlbum(ctx, t1, "chat:601", 910, ups, "", engine.SendOptions{ReplyTo: srv.Say(601, "send them")})
+	if err != nil || len(docs) != 2 || srv.FileOf(docs[1]).Name != "c.pdf" || srv.ReplyOf(docs[0]) == 0 {
+		t.Errorf("an album of files as a reply: %v %v", docs, err)
 	}
 }

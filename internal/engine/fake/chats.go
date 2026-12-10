@@ -2,6 +2,7 @@ package fake
 
 import (
 	"context"
+	"fmt"
 	"sort"
 	"time"
 
@@ -69,4 +70,14 @@ func (e *Engine) listed(chatID string) bool {
 		}
 	}
 	return false
+}
+
+func (e *Engine) inList(a engine.Account, op, chatID string) error {
+	if err := e.gate(a, op); err != nil {
+		return err
+	}
+	if !e.listed(chatID) {
+		return fmt.Errorf("%w: %s is not in the chat list", engine.ErrNotFound, chatID)
+	}
+	return nil
 }

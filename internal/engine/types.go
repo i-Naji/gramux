@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"io"
 	"time"
 
 	"github.com/i-Naji/gramux/internal/format"
@@ -115,6 +116,17 @@ type PollOption struct {
 	Correct bool   `json:"correct,omitempty"`
 }
 
+// OutPoll is a poll to send. Correct is the index of the right answer of
+// a quiz.
+type OutPoll struct {
+	Question string
+	Options  []string
+	Multiple bool
+	Quiz     bool
+	Correct  int
+	Public   bool
+}
+
 // Chat is one entry of the account's chat list.
 type Chat struct {
 	// ID names the chat for this account: "user:N", "chat:N" or
@@ -174,6 +186,14 @@ type HistoryQuery struct {
 	BeforeDate time.Time
 }
 
+// FileInfo describes the file of a message.
+type FileInfo struct {
+	Name     string `json:"name"`
+	MimeType string `json:"mime_type"`
+	Size     int64  `json:"size"`
+	Media    string `json:"media"` // as ChatMessage.Media
+}
+
 // SearchQuery selects the messages of one chat that contain Text: at most
 // Limit, older than BeforeID when it is set.
 type SearchQuery struct {
@@ -223,6 +243,21 @@ type GlobalPage struct {
 	Next     string
 }
 
+// Telegram's file sizes for a user account: uploads of 4000 parts of 512
+// KiB, twice that with Premium; files themselves go up to the larger.
+const (
+	MaxUpload        = 4000 * 512 << 10
+	MaxPremiumUpload = 8000 * 512 << 10
+	MaxDownload      = MaxPremiumUpload
+)
+
+// FileLimits are the largest files the account may send and fetch.
+type FileLimits struct {
+	Upload   int64 `json:"upload"`
+	Download int64 `json:"download"`
+	Premium  bool  `json:"premium"`
+}
+
 // Found is a person, bot, group or channel found by name.
 type Found struct {
 	ID       string `json:"id"`
@@ -244,12 +279,109 @@ type ChatAccess struct {
 	Send bool `json:"send,omitempty"`
 }
 
+// OutFile is a file to upload. Open returns its Size bytes, or an error
+// when they are no longer what was described.
+type OutFile struct {
+	Name     string
+	MimeType string
+	Size     int64
+	Open     func() (io.ReadCloser, error)
+	// Kind says how Telegram shows it; "" is as a file.
+	Kind string
+	// Length is how long a voice or video note plays, Side how wide and
+	// high a video note is.
+	Length time.Duration
+	Side   int
+}
+
+// Kinds of an OutFile.
+const (
+	AsPhoto     = "photo"      // an image, which Telegram compresses
+	AsVoice     = "voice"      // a voice note
+	AsVideoNote = "video_note" // a round video
+)
+
 // SendOptions go with any send to a chat.
 type SendOptions struct {
 	// ReplyTo is the message it answers, 0 for none.
 	ReplyTo int
 	// Entities format the text: bold, links, code and so on.
 	Entities []format.Entity
+	// At is when Telegram sends it; zero is now. Until then it is one of
+	// the chat's scheduled messages, with an identifier among those.
+	At time.Time
+	// SendAs, when set, is a channel the account sends as instead of
+	// itself, where the chat allows it.
+	SendAs string
+}
+
+// Upload is a file Telegram keeps, ready to be sent to the chat it was
+// uploaded for, any number of times. Handle is the engine's own.
+type Upload struct{ Handle any }
+
+// Card is what a message can carry that is neither text nor a file: a
+// place, a person's number, or a throw of dice. One of them is set.
+type Card struct {
+	Place   *Place  `json:"place,omitempty"`
+	Contact *Number `json:"contact,omitempty"`
+	Dice    string  `json:"dice,omitempty"` // the emoji thrown
+}
+
+// Table is a table in a message. Every row has one cell for each column. A
+// cell that is a web address is a link; a column of numbers keeps to the
+// right.
+type Table struct {
+	Title   string     `json:"title,omitempty"`
+	Columns []string   `json:"columns"`
+	Rows    [][]string `json:"rows"`
+}
+
+// Place is a point on the map; with a Title it is a venue.
+type Place struct {
+	Lat     float64 `json:"lat"`
+	Long    float64 `json:"long"`
+	Title   string  `json:"title,omitempty"`
+	Address string  `json:"address,omitempty"`
+}
+
+// Number is a person's phone number, as one shares a contact.
+type Number struct {
+	Phone     string `json:"phone"`
+	FirstName string `json:"first_name"`
+	LastName  string `json:"last_name,omitempty"`
+}
+
+// Draft is text the account began to write in a chat and has not sent.
+type Draft struct {
+	Chat    string    `json:"chat"`
+	Title   string    `json:"title,omitempty"`
+	Text    string    `json:"text"`
+	ReplyTo int       `json:"reply_to,omitempty"`
+	Date    time.Time `json:"date,omitzero"`
+}
+
+// What the other side can be shown the account is doing.
+const (
+	Typing         = "typing"
+	RecordingVoice = "recording_voice"
+	SendingFile    = "sending_file"
+	DoingNothing   = "nothing" // takes it away
+)
+
+// Ballot is how one person voted: the answers they chose, by index.
+type Ballot struct {
+	ID      string    `json:"id"`
+	Name    string    `json:"name,omitempty"`
+	Date    time.Time `json:"date,omitzero"`
+	Options []int     `json:"options"`
+}
+
+// BallotPage is who voted in a poll. Next is empty when there is nothing
+// more.
+type BallotPage struct {
+	Count   int      `json:"count"`
+	Ballots []Ballot `json:"ballots"`
+	Next    string   `json:"next,omitempty"`
 }
 
 // SearchFilters are the kinds a search can keep to, with what each keeps.

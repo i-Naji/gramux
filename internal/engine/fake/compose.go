@@ -1,0 +1,108 @@
+package fake
+
+import (
+	"context"
+
+	"github.com/i-Naji/gramux/internal/engine"
+)
+
+// put records one send of a kind under its identifier, like SendTo.
+func (e *Engine) put(a engine.Account, kind, chatID string, id int64, o engine.SendOptions) (int, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.inList(a, kind, chatID); err != nil {
+		return 0, err
+	}
+	ids, err := e.take(id, 1, kind+":"+chatID)
+	if err != nil {
+		return 0, err
+	}
+	e.LastOptions = o
+	e.sent[ids[0]] = sentMessage{chatID}
+	return ids[0], nil
+}
+
+// SendCard implements engine.Composer; every throw of dice is a five.
+func (e *Engine) SendCard(_ context.Context, a engine.Account, chatID string, id int64, card engine.Card, o engine.SendOptions) (int, int, error) {
+	msgID, err := e.put(a, "card", chatID, id, o)
+	if err != nil {
+		return 0, 0, err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.LastCard = card
+	if card.Dice != "" {
+		return msgID, 5, nil
+	}
+	return msgID, 0, nil
+}
+
+// Scheduled implements engine.Composer: one message, due tomorrow.
+func (e *Engine) Scheduled(_ context.Context, a engine.Account, chatID string) ([]engine.ChatMessage, error) {
+	return []engine.ChatMessage{{ID: 3, Text: "good morning", Out: true, Date: e.f.Now.AddDate(0, 0, 1)}}, e.ask(a, "scheduled", chatID, "")
+}
+
+// SendScheduled implements engine.Composer.
+func (e *Engine) SendScheduled(_ context.Context, a engine.Account, chatID string, ids []int) ([]int, error) {
+	return []int{88}, e.ask(a, "scheduled now", chatID, "%v", ids)
+}
+
+// DropScheduled implements engine.Composer.
+func (e *Engine) DropScheduled(_ context.Context, a engine.Account, chatID string, ids []int) error {
+	return e.ask(a, "scheduled drop", chatID, "%v", ids)
+}
+
+// Drafts implements engine.Composer: one in the chat DraftIn names, or none
+// when it is empty.
+func (e *Engine) Drafts(_ context.Context, a engine.Account) ([]engine.Draft, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.gate(a, "drafts"); err != nil {
+		return nil, err
+	}
+	if e.DraftIn == "" {
+		return []engine.Draft{}, nil
+	}
+	return []engine.Draft{{Chat: e.DraftIn, Text: "half a thought", Date: e.f.Now}}, nil
+}
+
+// SaveDraft implements engine.Composer.
+func (e *Engine) SaveDraft(_ context.Context, a engine.Account, chatID, text string, replyTo int) error {
+	return e.ask(a, "draft", chatID, "%q %d", text, replyTo)
+}
+
+// ShowDoing implements engine.Composer; Doings lists what was shown.
+func (e *Engine) ShowDoing(ctx context.Context, a engine.Account, chatID, what string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.inList(a, "doing", chatID); err != nil {
+		return err
+	}
+	e.Doings = append(e.Doings, what)
+	return nil
+}
+
+// ClosePoll implements engine.Polls.
+func (e *Engine) ClosePoll(_ context.Context, a engine.Account, chatID string, msgID int) error {
+	return e.ask(a, "close", chatID, "%d", msgID)
+}
+
+// Ballots implements engine.Polls.
+func (e *Engine) Ballots(_ context.Context, a engine.Account, chatID string, msgID int, cursor string, limit int) (engine.BallotPage, error) {
+	return engine.BallotPage{Count: 1, Ballots: []engine.Ballot{{ID: "user:501", Name: "Alice", Options: []int{1}}}},
+		e.ask(a, "voters", chatID, "%d %q %d", msgID, cursor, limit)
+}
+
+// SendTables implements engine.Composer.
+func (e *Engine) SendTables(_ context.Context, a engine.Account, chatID string, id int64, tables []engine.Table, o engine.SendOptions) (int, error) {
+	msgID, err := e.put(a, "table", chatID, id, o)
+	if err == nil {
+		e.mu.Lock()
+		e.LastTables = tables
+		e.mu.Unlock()
+	}
+	return msgID, err
+}

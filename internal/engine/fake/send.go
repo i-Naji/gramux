@@ -134,6 +134,43 @@ func (e *Engine) React(_ context.Context, a engine.Account, chatID string, msgID
 	return nil
 }
 
+// SendPoll implements engine.ChatExtras once per identifier.
+func (e *Engine) SendPoll(_ context.Context, a engine.Account, chatID string, id int64, p engine.OutPoll, o engine.SendOptions) (int, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.inList(a, "poll", chatID); err != nil {
+		return 0, err
+	}
+	if e.chatSink == nil {
+		e.chatSink = map[int64]int{}
+		e.sent = map[int]sentMessage{}
+	}
+	if _, dup := e.chatSink[id]; dup {
+		return 0, engine.ErrDuplicateSend
+	}
+	e.chatSink[id] = 7000 + len(e.chatSink)
+	e.sent[e.chatSink[id]] = sentMessage{chatID}
+	e.LastPoll, e.LastOptions = p, o
+	e.Calls["poll:"+chatID]++
+	return e.chatSink[id], nil
+}
+
+// Vote implements engine.ChatExtras for polls of two answers.
+func (e *Engine) Vote(_ context.Context, a engine.Account, chatID string, msgID int, options []int) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.inList(a, "vote", chatID); err != nil {
+		return err
+	}
+	for _, o := range options {
+		if o > 1 {
+			return fmt.Errorf("%w: no answer %d", engine.ErrRejected, o)
+		}
+	}
+	e.LastVote = fmt.Sprintf("%s %v", chatID, options)
+	return nil
+}
+
 // EditFormatted is EditMessage with formatting; LastEntities records it.
 func (e *Engine) EditFormatted(ctx context.Context, a engine.Account, chatID string, msgID int, text string, ents []format.Entity) error {
 	if err := e.EditMessage(ctx, a, chatID, msgID, text); err != nil {

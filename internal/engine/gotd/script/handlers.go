@@ -5,6 +5,7 @@ import (
 
 	"github.com/gotd/td/bin"
 	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
 )
 
 // handler answers one kind of request. handled false passes the request to
@@ -89,6 +90,32 @@ func handlers() map[uint32][]handler {
 		on(t, maybe((*Server).channelDelete))
 		on(t, maybe((*Server).forwardMessages))
 		on(t, maybe((*Server).sendReaction))
+		on(t, maybe((*Server).vote))
+		// Files.
+		on(t, func(s *Server, req *tg.UploadGetFileRequest) (bin.Encoder, bool, error) {
+			res, err := s.getFile(req)
+			if err != nil {
+				return nil, true, err
+			}
+			// A part takes a moment to arrive, outside the server's lock,
+			// so parts asked for together are seen together.
+			s.mu.Unlock()
+			s.partWait()
+			s.mu.Lock()
+			return res, true, nil
+		})
+		on(t, func(s *Server, req *tg.UploadSaveFilePartRequest) (bin.Encoder, bool, error) {
+			s.savePart(req.FileID, req.FilePart, req.Bytes)
+			return &tg.BoolTrue{}, true, nil
+		})
+		on(t, func(s *Server, req *tg.UploadSaveBigFilePartRequest) (bin.Encoder, bool, error) {
+			s.savePart(req.FileID, req.FilePart, req.Bytes)
+			return &tg.BoolTrue{}, true, nil
+		})
+		on(t, maybe((*Server).sendMedia))
+		on(t, maybe((*Server).uploadMedia))
+		on(t, maybe((*Server).sendMultiMedia))
+		on(t, maybe((*Server).transcribe))
 		// The account, its contacts and its chats' places.
 		on(t, func(s *Server, req *tg.UsersGetUsersRequest) (bin.Encoder, bool, error) {
 			if len(req.ID) != 1 {
@@ -126,3 +153,7 @@ func Answer[T typed, R bin.Encoder](s *Server, f func(req T) (R, error)) {
 		return res, true, err
 	}
 }
+
+// Refusal is Telegram's answer of a code and a type, such as 400 and
+// "MSG_ID_INVALID".
+func Refusal(code int, kind string) error { return tgerr.New(code, kind) }

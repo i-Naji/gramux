@@ -196,6 +196,28 @@ func (e *Engine) WaitAny(_ context.Context, a engine.Account, _ func(string) boo
 	return out, nil
 }
 
+// Transcribe implements engine.ChatExtras: Alice's message 8 is a voice
+// note; Telegram is at work on it the first time it is asked.
+func (e *Engine) Transcribe(_ context.Context, a engine.Account, chatID string, msgID int) (string, bool, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.inList(a, "transcribe", chatID); err != nil {
+		return "", false, err
+	}
+	e.Calls["transcribe"]++
+	if chatID != "user:501" || msgID != 8 {
+		return "", false, &engine.Refusal{Kind: engine.ErrRejected, Reason: "MSG_VOICE_MISSING"}
+	}
+	if e.transcribing == nil {
+		e.transcribing = map[int]bool{}
+	}
+	if !e.transcribing[msgID] {
+		e.transcribing[msgID] = true
+		return "", true, nil
+	}
+	return "hello from a voice note", false, nil
+}
+
 // within reports whether t is in [since, until), either bound optional.
 func within(t, since, until time.Time) bool {
 	return (since.IsZero() || !t.Before(since)) && (until.IsZero() || t.Before(until))
