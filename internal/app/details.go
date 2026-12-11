@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"regexp"
+	"strings"
 
 	"github.com/i-Naji/gramux/internal/engine"
 )
@@ -250,6 +251,42 @@ func (s *Service) UnseenList(ctx context.Context, g Grant, account, chat string,
 		return ChatView{}, err
 	}
 	return ChatView{Chat: chat, Messages: chatMessages(ms)}, nil
+}
+
+// PostQuery selects posts of public channels by hashtag.
+type PostQuery struct {
+	Hashtag string `json:"hashtag"`
+	Cursor  string `json:"cursor,omitempty"`
+	Limit   int    `json:"limit,omitempty"`
+}
+
+var hashtag = regexp.MustCompile(`^[\p{L}\p{N}_]{1,64}$`)
+
+// PostSearch finds posts of any public channel that carry a hashtag. No
+// list names those channels, so it is for a grant that may research any
+// channel and see what posts say.
+func (s *Service) PostSearch(ctx context.Context, g Grant, account string, q PostQuery) (view GlobalView, err error) {
+	c, err := s.enter("post search", g, account, need{scope: ScopeResearch, chats: true})
+	defer func() { c.done(err, "found", len(view.Messages)) }()
+	if err != nil {
+		return GlobalView{}, err
+	}
+	if !g.Can(ScopeEvidence) || len(g.Sources) > 0 {
+		return GlobalView{}, ErrForbidden
+	}
+	tag := strings.TrimPrefix(q.Hashtag, "#")
+	if !hashtag.MatchString(tag) {
+		return GlobalView{}, bad("hashtag", "is one word of letters, digits or _, with or without #")
+	}
+	limit, err := page(q.Limit, HistoryPage)
+	if err != nil {
+		return GlobalView{}, err
+	}
+	found, err := s.Chats.SearchPosts(ctx, c.a, tag, q.Cursor, limit)
+	if err != nil {
+		return GlobalView{}, cursorErr(err)
+	}
+	return GlobalView{Messages: found.Messages, Next: found.Next}, nil
 }
 
 // SavedQuery selects the parts of Saved Messages.

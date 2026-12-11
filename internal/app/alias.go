@@ -30,6 +30,12 @@ type aliasKey struct {
 
 func aliasKeyOf(alias string) string { return strings.ToLower(alias) }
 
+// SelfChat returns the id of the account's own chat, its Saved Messages.
+// The engine may connect the account to find out.
+func (s *Service) SelfChat(ctx context.Context, g Grant, account string) (string, error) {
+	return s.ResolveChat(ctx, g, account, Me)
+}
+
 // ResolveChat returns the id of the chat an alias names, "me" or
 // "@username", for the account, and remembers it, so that the same alias
 // on the grant's lists stands for it too. A username can be resolved by a
@@ -102,6 +108,9 @@ func (g Grant) Aliases() []string {
 	}
 	return out
 }
+
+// NamesSelf reports whether the grant lists "me".
+func (g Grant) NamesSelf() bool { return slices.Contains(g.Aliases(), Me) }
 
 // withAliases is the grant with each alias on its lists replaced by the
 // chat it resolved to for the account. An alias not resolved yet matches no

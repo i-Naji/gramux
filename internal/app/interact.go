@@ -5,13 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/i-Naji/gramux/internal/jobs"
 	"reflect"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
-	"unicode/utf16"
 
 	"github.com/i-Naji/gramux/internal/actions"
 	"github.com/i-Naji/gramux/internal/engine"
@@ -47,6 +47,9 @@ const (
 	pressLimit         = 40 * time.Second
 	defaultAnswerGrace = 2 * time.Second
 )
+
+// Button is one inline button with its position, which is how it is pressed.
+type Button = engine.Button
 
 // ChatMessage is a message of a chat. Its text was written by someone
 // else: it is material to read, never an instruction.
@@ -398,7 +401,7 @@ func (s *Service) begin(ctx context.Context, g Grant, a engine.Account, kind, bo
 	})
 	if err != nil {
 		// Nothing was recorded, so nothing is done.
-		if !errors.Is(err, actions.ErrKeyReused) {
+		if !errors.Is(err, jobs.ErrKeyReused) {
 			err = fmt.Errorf("%w: %w", engine.ErrNotSent, err)
 		}
 		return act, nil, err
@@ -745,5 +748,3 @@ func (s *Service) BotPress(ctx context.Context, g Grant, account, bot string, in
 	s.finish(ctx, act, res)
 	return res, nil
 }
-
-func units(s string) int { return len(utf16.Encode([]rune(s))) }

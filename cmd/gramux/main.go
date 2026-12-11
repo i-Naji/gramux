@@ -31,7 +31,7 @@ Accounts and access
                                      gogram session string, or Telegram Desktop tdata)
 
 More
-  gramux demo                        the chats of a scripted account; no network
+  gramux demo                        scripted walkthrough on the fixture; no network
   gramux token                       print a new caller token and its hash (manual configuration)
   gramux version
   gramux help COMMAND                details of a command
@@ -57,7 +57,7 @@ configuration, in that order.`,
 
 Copies an existing authorization into the account's own session file. Stop the
 service first. The credential is read from a file, never from the command line.`,
-	"demo":    "gramux demo\n\nLists the chats of a scripted account with their newest messages. No network is needed.",
+	"demo":    "gramux demo\n\nRuns scripted jobs on the built-in fixture. No account or network is needed.",
 	"token":   "gramux token\n\nPrints a new caller token and the hash to put in a configuration by hand.\nsetup and access add do this for you.",
 	"version": "gramux version",
 }

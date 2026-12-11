@@ -51,7 +51,7 @@ func TestAnAgentIsOfferedTheEverydayTools(t *testing.T) {
 	if got := names(listed(t, w, OwnerToken, "")); got != everyday {
 		t.Errorf("by default: %s", got)
 	}
-	if got := names(listed(t, w, OwnerToken, "?tools=poll_send")); got != "access poll_send" {
+	if got := names(listed(t, w, OwnerToken, "?tools=research,poll_send")); got != "access channel_join poll_send posts_search research_cancel research_result research_start research_status" {
 		t.Errorf("a set and a name: %s", got)
 	}
 	if n := len(listed(t, w, OwnerToken, "?tools=all")); n < 55 {
@@ -78,6 +78,29 @@ func TestAnAgentIsOfferedTheEverydayTools(t *testing.T) {
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusBadRequest {
 		t.Errorf("a set that is none: %d", res.StatusCode)
+	}
+}
+
+// A token with one account need not name it, and is not asked to.
+func TestTheOnlyAccountNeedsNoName(t *testing.T) {
+	w := New(t)
+	tool := listed(t, w, OwnerToken, "?tools=all")["chat_info"]
+	raw, _ := json.Marshal(tool.InputSchema)
+	if strings.Contains(string(raw), "account") || strings.Contains(string(raw), "additionalProperties") || !strings.Contains(string(raw), `"required":["chat"]`) {
+		t.Errorf("chat_info takes %s", raw)
+	}
+	s := connect(t, w, OwnerToken)
+	for _, args := range []map[string]any{{"chat": "user:501"}, {"chat": "user:501", "account": "U1"}} {
+		if _, res := call(t, s, "chat_info", args); res.IsError {
+			t.Errorf("%v: %s", args, text(res))
+		}
+	}
+	if _, res := call(t, s, "chat_info", map[string]any{"chat": "user:501", "account": "U9"}); !res.IsError {
+		t.Error("another account was taken for the only one")
+	}
+	// A tool that takes no account is not given one.
+	if _, res := call(t, s, "research_status", map[string]any{"job_id": "none"}); !strings.Contains(text(res), "not_found") {
+		t.Errorf("research_status: %s", text(res))
 	}
 }
 

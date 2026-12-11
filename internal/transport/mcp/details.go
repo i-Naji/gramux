@@ -65,6 +65,13 @@ type unseenArgs struct {
 	outputArgs
 }
 
+type postsArgs struct {
+	Account string `json:"account" jsonschema:"the Telegram account"`
+	Hashtag string `json:"hashtag"`
+	Cursor  string `json:"cursor,omitempty" jsonschema:"next of the page before"`
+	Limit   int    `json:"limit,omitempty" jsonschema:"default 20, at most 100"`
+}
+
 type savedArgs struct {
 	onChat
 	Cursor string `json:"cursor,omitempty" jsonschema:"next of the page before"`
@@ -99,6 +106,16 @@ func saves() *mcp.ToolAnnotations {
 
 // detailTools offers what looks closer at a chat, a person or a message.
 func detailTools(s *toolbox, svc *app.Service, g app.Grant) {
+	if g.Can(app.ScopeResearch) && g.Can(app.ScopeEvidence) && len(g.Sources) == 0 {
+		tool(s, &mcp.Tool{
+			Name:        "posts_search",
+			Title:       "Find public posts by hashtag",
+			Description: "Posts of any public channel with a hashtag, with links." + others,
+			Annotations: looks(),
+		}, func(ctx context.Context, in postsArgs) (any, error) {
+			return svc.PostSearch(ctx, g, in.Account, app.PostQuery{Hashtag: in.Hashtag, Cursor: in.Cursor, Limit: in.Limit})
+		})
+	}
 	if g.Can(app.ScopeFiles) {
 		tool(s, &mcp.Tool{
 			Name:        "profile_photo_save",

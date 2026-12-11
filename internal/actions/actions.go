@@ -10,15 +10,12 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"errors"
 	"sync"
 	"time"
 
+	"github.com/i-Naji/gramux/internal/jobs"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 )
-
-// ErrKeyReused means a key came back with another request.
-var ErrKeyReused = errors.New("actions: the idempotency key was used for another request")
 
 // States of an action.
 const (
@@ -114,7 +111,7 @@ func (s *Store) Known(ctx context.Context, tenant, account, caller, key string) 
 // same key of the same caller and account; again is true for the latter. A
 // key is its caller's own: another caller cannot hold or guess it. An
 // identical retry after a refusal starts a fresh attempt. A key that names a different request
-// answers ErrKeyReused. Without a key every call is a new action.
+// answers jobs.ErrKeyReused. Without a key every call is a new action.
 func (s *Store) Begin(ctx context.Context, n New) (a Action, again bool, err error) {
 	if err := s.prune(ctx); err != nil {
 		return Action{}, false, err
@@ -157,7 +154,7 @@ func (s *Store) Begin(ctx context.Context, n New) (a Action, again bool, err err
 		return Action{}, false, err
 	}
 	if stored != hash {
-		return Action{}, false, ErrKeyReused
+		return Action{}, false, jobs.ErrKeyReused
 	}
 	return a, took == 0, nil
 }

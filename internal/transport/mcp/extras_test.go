@@ -13,7 +13,7 @@ func TestAnAgentUsesTheRest(t *testing.T) {
 	tools := []string{"message_pin", "pinned_list", "message_context", "wait_all", "poll_send", "poll_vote", "chat_organize", "voice_transcribe", "album_send"}
 	for _, tool := range tools {
 		if slices.Contains(toolNames(t, w, AgentToken), tool) {
-			t.Errorf("%s is offered to a caller without the scope", tool)
+			t.Errorf("%s is offered to a research-only caller", tool)
 		}
 	}
 	if slices.Contains(toolNames(t, w, SenderToken), "chat_organize") {

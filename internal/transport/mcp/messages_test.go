@@ -11,7 +11,7 @@ func TestAnAgentChangesMessages(t *testing.T) {
 	w := New(t)
 	for _, tool := range []string{"message_edit", "message_forward", "message_react", "message_delete"} {
 		if slices.Contains(toolNames(t, w, AgentToken), tool) {
-			t.Errorf("%s is offered to a caller without the scope", tool)
+			t.Errorf("%s is offered to a research-only caller", tool)
 		}
 	}
 	sender := toolNames(t, w, SenderToken)

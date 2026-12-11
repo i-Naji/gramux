@@ -1,0 +1,83 @@
+package app_test
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/i-Naji/gramux/internal/app"
+	"github.com/i-Naji/gramux/internal/engine"
+)
+
+var fetcher = app.Grant{Name: "fetcher", Tenant: "T1", Accounts: []string{"U1"},
+	Scopes: []string{app.ScopeRead, app.ScopeFiles}, ReadChats: []string{"user:501"}}
+
+func fileWorld(t *testing.T) *world {
+	t.Helper()
+	w := newWorld(t)
+	w.svc.Chats, w.svc.FilesDir = w.eng, filepath.Join(t.TempDir(), "files")
+	return w
+}
+
+func TestAFileIsSavedPrivatelyUnderAPlainName(t *testing.T) {
+	w := fileWorld(t)
+	log := logged(w)
+	saved, err := w.svc.DownloadFile(ctx, fetcher, "U1", "user:501", 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(saved.Path, w.svc.FilesDir) || filepath.Base(saved.Path) != "user_501-9-photo.jpg" {
+		t.Errorf("saved at %s", saved.Path)
+	}
+	info, err := os.Stat(saved.Path)
+	if err != nil || info.Mode().Perm() != 0o600 || info.Size() != saved.Size {
+		t.Errorf("the file: %v %v", info, err)
+	}
+	if !strings.Contains(log.String(), "file download") || !strings.Contains(log.String(), "bytes=") {
+		t.Errorf("the log:\n%s", log.String())
+	}
+	// A name from Telegram cannot leave the folder.
+	saved, err = w.svc.DownloadFile(ctx, fetcher, "U1", "user:501", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rel, _ := filepath.Rel(w.svc.FilesDir, saved.Path); strings.Contains(rel, "..") || strings.ContainsAny(filepath.Base(saved.Path), `/\`) {
+		t.Errorf("a hostile name was saved as %s", saved.Path)
+	}
+}
+
+func TestDownloadsNeedTheScopeAndAReadableChat(t *testing.T) {
+	w := fileWorld(t)
+	noFiles := fetcher
+	noFiles.Scopes = []string{app.ScopeRead}
+	otherChat := fetcher
+	otherChat.ReadChats = []string{"user:502"}
+	for name, g := range map[string]app.Grant{"no files scope": noFiles, "a chat not on the list": otherChat} {
+		if _, err := w.svc.DownloadFile(ctx, g, "U1", "user:501", 9); !errors.Is(err, app.ErrForbidden) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	var input *app.InputError
+	if _, err := w.svc.DownloadFile(ctx, fetcher, "U1", "user:501", 0); !errors.As(err, &input) || input.Field != "message_id" {
+		t.Errorf("no message: %v", err)
+	}
+	w.svc.MaxFile = 10
+	if _, err := w.svc.DownloadFile(ctx, fetcher, "U1", "user:501", 9); !errors.Is(err, engine.ErrTooLarge) {
+		t.Errorf("over the cap: %v", err)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(w.svc.FilesDir, "T1", "U1")); len(entries) != 0 {
+		t.Errorf("a refused download left %d files", len(entries))
+	}
+}
+
+func TestViewRefusesWhatItCouldNotShow(t *testing.T) {
+	w := fileWorld(t)
+	if _, err := w.svc.ViewFile(ctx, fetcher, "U1", "user:501", 9, 1); !errors.Is(err, engine.ErrTooLarge) {
+		t.Errorf("a file over the view limit: %v", err)
+	}
+	if _, err := w.svc.ViewFile(ctx, fetcher, "U1", "user:501", 9, 20<<20); err != nil {
+		t.Errorf("within it: %v", err)
+	}
+}

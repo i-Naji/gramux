@@ -2,20 +2,27 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/i-Naji/gramux/internal/actions"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/jobs"
 )
 
 // Service is the set of use cases behind every entry point.
 type Service struct {
+	Jobs *jobs.Store
 	// Accounts are the Telegram accounts this instance serves.
 	Accounts map[engine.Account]bool
 	Light    map[engine.Account]bool
+	Limits   Limits
 	Now      func() time.Time
+	// Wake, when set, tells the worker that a job was added.
+	Wake func()
 	// Login connects accounts to Telegram. It is nil when the engine has
 	// no login of its own.
 	Login engine.Login
@@ -29,6 +36,9 @@ type Service struct {
 	// bytes when that is set.
 	FilesDir string
 	MaxFile  int64
+	// Research joins channels on request. It is nil when joining is left to
+	// jobs alone.
+	Research engine.Research
 	// Log receives one line for every call that reads or changes a chat or
 	// a membership, and the failures a caller is not shown. It may be nil.
 	Log *slog.Logger
@@ -47,4 +57,257 @@ type Service struct {
 	// folders holds what "folder:Title" on grants stood for: see
 	// ResolveFolders.
 	folders sync.Map
+}
+
+// SourceProgress is the state of one source of a job.
+type SourceProgress struct {
+	Source  string `json:"source"`
+	State   string `json:"state"`
+	Reason  string `json:"reason,omitempty"`
+	Join    string `json:"join,omitempty"`
+	Pages   int    `json:"history_pages"`
+	Records int    `json:"records_read"`
+}
+
+// Delivery is where a job's result goes and what became of it.
+type Delivery struct {
+	To     string `json:"to"`
+	State  string `json:"state"`
+	Reason string `json:"reason,omitempty"`
+	Parts  int    `json:"parts,omitempty"`
+}
+
+// Job is what a caller sees of a job.
+type Job struct {
+	ID              string           `json:"id"`
+	Account         string           `json:"account"`
+	State           string           `json:"state"`
+	Reason          string           `json:"reason,omitempty"`
+	Phase           string           `json:"phase,omitempty"`
+	CancelRequested bool             `json:"cancel_requested,omitempty"`
+	Created         time.Time        `json:"created"`
+	Deadline        time.Time        `json:"deadline"`
+	NextRun         time.Time        `json:"next_run"`
+	Finished        *time.Time       `json:"finished,omitempty"`
+	ResultReady     bool             `json:"result_ready"`
+	ResearchStatus  string           `json:"research_status,omitempty"`
+	Delivery        Delivery         `json:"delivery"`
+	Sources         []SourceProgress `json:"sources"`
+}
+
+func (s *Service) view(ctx context.Context, j jobs.Job) (Job, error) {
+	srcs, err := sourcesOf(ctx, s.Jobs.DB(), j.ID)
+	if err != nil {
+		return Job{}, err
+	}
+	return view(j, srcs)
+}
+
+// view is the public view of a job and its sources.
+func view(j jobs.Job, srcs []source) (Job, error) {
+	var req Request
+	if err := json.Unmarshal(j.Request, &req); err != nil {
+		return Job{}, err
+	}
+	out := Job{
+		ID: j.ID, Account: j.Account, State: j.State, Reason: j.Reason, Phase: j.Phase,
+		CancelRequested: j.CancelRequested, Created: j.Created, Deadline: j.Deadline, NextRun: j.NextRun,
+		ResultReady: len(j.Result) > 0,
+		Delivery:    Delivery{To: req.DeliverTo, State: j.Delivery, Reason: j.DeliveryReason, Parts: j.DeliveryParts},
+	}
+	if !j.Finished.IsZero() {
+		out.Finished = &j.Finished
+	}
+	if out.ResultReady {
+		var res struct {
+			Status string `json:"status"`
+		}
+		if err := json.Unmarshal(j.Result, &res); err != nil {
+			return Job{}, err
+		}
+		out.ResearchStatus = res.Status
+	}
+	for _, src := range srcs {
+		out.Sources = append(out.Sources, SourceProgress{Source: src.ref, State: src.state, Reason: src.reason, Join: src.join, Pages: src.pages, Records: src.records})
+	}
+	if len(srcs) == 0 {
+		for _, ref := range req.Sources {
+			out.Sources = append(out.Sources, SourceProgress{Source: ref, State: srcPending})
+		}
+	}
+	return out, nil
+}
+
+// Start accepts a job and returns at once. created is false when the same
+// request, or the same idempotency key, already has a job.
+func (s *Service) Start(ctx context.Context, g Grant, r Request) (job Job, created bool, err error) {
+
+	if !g.Can(ScopeResearch) {
+		return Job{}, false, ErrForbidden
+	}
+	req, err := s.Limits.normalize(r)
+	if err != nil {
+		return Job{}, false, err
+	}
+	// The account comes from the grant's own list, never from anything a
+	// request or a post can name freely.
+	if !g.account(req.Account) {
+		return Job{}, false, ErrForbidden
+	}
+	if !s.Accounts[engine.Account{Tenant: g.Tenant, User: req.Account}] {
+		return Job{}, false, bad("account", "%s is not an account of this service", req.Account)
+	}
+	if req.Join && !g.Can(ScopeJoin) {
+		return Job{}, false, ErrForbidden
+	}
+	if req.DeliverTo == SavedMessages && !g.Can(ScopeDeliver) {
+		return Job{}, false, ErrForbidden
+	}
+	for _, ref := range req.Sources {
+		if !g.source(ref) {
+			return Job{}, false, ErrForbidden
+		}
+	}
+	body, key, err := canonical(req)
+	if err != nil {
+		return Job{}, false, err
+	}
+	j, created, err := s.Jobs.Create(ctx, jobs.New{
+		Tenant: g.Tenant, Account: req.Account, Caller: g.Name, Key: key, Request: body,
+		Deadline: time.Duration(req.DeadlineSeconds) * time.Second,
+		// A key the service derived from the request must not pin the
+		// caller to a job that ended without a result.
+		Renew: strings.HasPrefix(key, "auto:"),
+	})
+	if err != nil {
+		return Job{}, false, err
+	}
+	if created && s.Wake != nil {
+		s.Wake()
+	}
+	job, err = s.view(ctx, j)
+	return job, created, err
+}
+
+// find returns a job the grant may see.
+func (s *Service) find(ctx context.Context, g Grant, id string) (jobs.Job, error) {
+	if !g.Can(ScopeResearch) {
+		return jobs.Job{}, ErrForbidden
+	}
+	j, found, err := s.Jobs.Get(ctx, g.Tenant, id)
+	if err != nil {
+		return jobs.Job{}, err
+	}
+	if !found {
+		return jobs.Job{}, ErrNotFound
+	}
+	visible, err := g.sees(j)
+	if err != nil {
+		return jobs.Job{}, err
+	}
+	if !visible {
+		return jobs.Job{}, ErrNotFound
+	}
+	return j, nil
+}
+
+// sees reports whether a job of the grant's tenant is one the grant may
+// look at: on one of its accounts and, for a grant limited to some sources,
+// inside that limit, whoever started it.
+func (g Grant) sees(j jobs.Job) (bool, error) {
+	if !g.account(j.Account) {
+		return false, nil
+	}
+	var req Request
+	if err := json.Unmarshal(j.Request, &req); err != nil {
+		return false, err
+	}
+	for _, ref := range req.Sources {
+		if !g.source(ref) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// List returns the newest jobs the grant can see.
+func (s *Service) List(ctx context.Context, g Grant, limit int) ([]Job, error) {
+	if !g.Can(ScopeResearch) {
+		return nil, ErrForbidden
+	}
+	if limit <= 0 || limit > 50 {
+		limit = 50
+	}
+	list, err := s.Jobs.List(ctx, g.Tenant, limit, g.sees)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, len(list))
+	for i, j := range list {
+		ids[i] = j.ID
+	}
+	srcs, err := sources(ctx, s.Jobs.DB(), ids...)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Job, len(list))
+	for i, j := range list {
+		if out[i], err = view(j, srcs[j.ID]); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// Status reports a job and the progress of each of its sources.
+func (s *Service) Status(ctx context.Context, g Grant, id string) (Job, error) {
+	j, err := s.find(ctx, g, id)
+	if err != nil {
+		return Job{}, err
+	}
+	return s.view(ctx, j)
+}
+
+// Cancel asks a job to stop. Work stops before its next step. Joins already
+// made and messages already delivered are not undone.
+func (s *Service) Cancel(ctx context.Context, g Grant, id string) (job Job, err error) {
+	defer func() {
+		account := job.Account
+		if account == "" && len(g.Accounts) == 1 {
+			account = g.Accounts[0]
+		}
+	}()
+	if _, err := s.find(ctx, g, id); err != nil {
+		return Job{}, err
+	}
+	j, found, err := s.Jobs.RequestCancel(ctx, g.Tenant, id)
+	if err != nil {
+		return Job{}, err
+	}
+	if !found {
+		return Job{}, ErrNotFound
+	}
+	return s.view(ctx, j)
+}
+
+// Result returns the stored result of a job. A caller without the evidence
+// scope gets it without the text of the posts.
+func (s *Service) Result(ctx context.Context, g Grant, id string) (*Result, error) {
+	j, err := s.find(ctx, g, id)
+	if err != nil {
+		return nil, err
+	}
+	if len(j.Result) == 0 {
+		return nil, ErrNotReady
+	}
+	var res Result
+	if err := json.Unmarshal(j.Result, &res); err != nil {
+		return nil, err
+	}
+	if !g.Can(ScopeEvidence) {
+		for i := range res.Findings {
+			res.Findings[i].Excerpt, res.Findings[i].Author = "", ""
+		}
+	}
+	return &res, nil
 }

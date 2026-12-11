@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -24,6 +25,9 @@ import (
 	"github.com/i-Naji/gramux/internal/engine/gotd"
 	"github.com/i-Naji/gramux/internal/engine/gotd/state"
 	"github.com/i-Naji/gramux/internal/fixture"
+	"github.com/i-Naji/gramux/internal/jobs"
+	"github.com/i-Naji/gramux/internal/mirror"
+	"github.com/i-Naji/gramux/internal/outbox"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 	httpapi "github.com/i-Naji/gramux/internal/transport/admin"
 	mcpapi "github.com/i-Naji/gramux/internal/transport/mcp"
@@ -34,6 +38,7 @@ import (
 type instance struct {
 	handler  http.Handler
 	db       *sqlite.DB
+	runner   *jobs.Runner
 	live     *gotd.Live
 	fixture  *fake.Engine // set for the fixture engine
 	accounts []engine.Account
@@ -73,6 +78,7 @@ func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*i
 	}
 	inst.db = db
 
+	var eng engine.Research
 	var login engine.Login
 	var chat engine.Chats
 	switch cfg.Engine {
@@ -83,11 +89,14 @@ func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*i
 			return nil, err
 		}
 		inst.fixture = fake.New(f)
-		login, chat = inst.fixture, inst.fixture
+		eng, login, chat = inst.fixture, inst.fixture, inst.fixture
 	case config.EngineGotd:
 		inst.live = &gotd.Live{
 			AppID: apiID, AppHash: apiHash, Dir: cfg.Sessions,
 			Store: state.New(db), Chats: chats.New(db, time.Now), Engine: gotd.New(), Now: time.Now, Log: log,
+		}
+		if cfg.Mirror {
+			inst.live.Mirror = mirror.New(db)
 		}
 		inst.live.Idle = cfg.Idle()
 		inst.live.Light = light
@@ -101,17 +110,35 @@ func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*i
 				TData: src.TData, TDataAccount: src.TDataAccount, PasscodeFile: src.PasscodeFile, StringFile: src.StringFile,
 			}
 		}
-		login, chat = inst.live, inst.live.Engine
+		eng, login, chat = inst.live.Engine, inst.live, inst.live.Engine
 	}
 
+	limits := app.DefaultLimits()
+	store := jobs.NewStore(db, time.Now)
+	host, _ := os.Hostname()
+	inst.runner = &jobs.Runner{
+		Store: store, Owner: fmt.Sprintf("%s-%d", host, os.Getpid()),
+		Lease: time.Minute, Poll: 2 * time.Second, Retry: 2 * time.Second, MaxFailures: 5,
+		// Shorter than the lease, so a step that is cut off still holds
+		// the job when it records the failure.
+		StepTimeout: 40 * time.Second,
+		OnError: func(j jobs.Job, err error) {
+			log.Error("job step failed", "job", j.ID, "phase", j.Phase, "err", err)
+		},
+		Handler: &app.Worker{Research: eng, Outbox: outbox.New(db, time.Now, 2*time.Minute), Limits: limits, Now: time.Now},
+	}
 	svc := &app.Service{
-		Accounts: cfg.Accounts(), Now: time.Now,
-		Login: login, Chats: chat,
+		Jobs: store, Accounts: cfg.Accounts(), Limits: limits, Now: time.Now,
+		Wake: inst.runner.Wake, Login: login, Research: eng, Chats: chat,
 		FilesDir: cfg.FilesDir(), MaxFile: cfg.MaxFile(),
 		Actions: actions.NewStoreWithRetention(db, time.Now, time.Duration(cfg.ActionDays)*24*time.Hour), Log: log,
 	}
 	if inst.live != nil {
 		svc.Light = inst.live.Light
+	}
+	if !slices.ContainsFunc(cfg.Tokens, func(t config.Token) bool { return slices.Contains(t.Scopes, app.ScopeResearch) }) {
+		inst.runner = nil
+		svc.Wake = nil
 	}
 	var auth httpapi.Auth = cfg
 	inst.handler = httpapi.New(svc, auth, mcpapi.New(svc))
@@ -120,9 +147,25 @@ func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*i
 
 func (i *instance) close() { i.db.Close() }
 
-// work runs the account connections until ctx ends.
+// work runs the job worker and the account connections until ctx ends.
 func (i *instance) work(ctx context.Context) {
 	var wg sync.WaitGroup
+	if i.runner != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for ctx.Err() == nil {
+				// Run returns early only when the store fails.
+				if err := i.runner.Run(ctx); err != nil {
+					i.log.Error("worker stopped; restarting", "err", err)
+				}
+				select {
+				case <-ctx.Done():
+				case <-time.After(2 * time.Second):
+				}
+			}
+		}()
+	}
 	if i.live != nil {
 		wg.Add(1)
 		go func() {

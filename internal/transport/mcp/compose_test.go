@@ -22,7 +22,7 @@ func TestAnAgentComposes(t *testing.T) {
 			t.Errorf("%s is not offered to the owner", tool)
 		}
 		if slices.Contains(agents, tool) {
-			t.Errorf("%s is offered to a caller without the scope", tool)
+			t.Errorf("%s is offered to a research-only caller", tool)
 		}
 	}
 	// Inline bots need the interact scope, which the owner's token here

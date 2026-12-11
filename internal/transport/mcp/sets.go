@@ -26,11 +26,12 @@ const defaultSet = "core"
 var sets = map[string][]string{
 	defaultSet: {"find", "chats", "read", "search", "send", "wait", "download", "inbox"},
 	"media":    {"view", "download", "file_send", "album_send", "voice_transcribe", "profile_photos", "profile_photo_save"},
-	"manage":   {"chat_mark", "chat_organize", "message_edit", "message_delete", "message_pin", "message_react", "unpin_all", "poll_close"},
+	"manage":   {"chat_mark", "chat_organize", "message_edit", "message_delete", "message_pin", "message_react", "unpin_all", "channel_join", "poll_close"},
 	"compose":  {"format_preview", "table_send", "poll_send", "location_send", "contact_send", "dice_send", "draft_save", "draft_clear", "scheduled_change", "message_forward", "file_send"},
 	"bots":     {"bot_start", "bot_read", "bot_send", "bot_press", "inline_query", "inline_send"},
 	"admin":    {"contacts_manage", "folders_manage", "chat_manage", "topic_manage", "profile_manage", "extras_manage"},
 	"watch":    {"wait", "wait_all", "inbox", "pending_replies"},
+	"research": {"research_start", "research_status", "research_result", "research_cancel", "channel_join", "posts_search"},
 }
 
 // everything is the choice of every tool the token allows.
@@ -46,7 +47,7 @@ func chosen(text string) (string, error) {
 	for i, p := range parts {
 		parts[i] = strings.TrimSpace(p)
 		if _, set := sets[parts[i]]; !set && parts[i] != everything && !known(parts[i]) {
-			return "", fmt.Errorf("tools: there is no set or tool called %.40q; the sets are core, media, manage, compose, bots and all", parts[i])
+			return "", fmt.Errorf("tools: there is no set or tool called %.40q; the sets are core, media, manage, compose, bots, research and all", parts[i])
 		}
 	}
 	if slices.Contains(parts, everything) {

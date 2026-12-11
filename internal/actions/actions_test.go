@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/actions"
+	"github.com/i-Naji/gramux/internal/jobs"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 	"github.com/i-Naji/gramux/internal/testkit"
 )
@@ -85,7 +86,7 @@ func TestARefusedActionCanOnlyRetryTheSameRequest(t *testing.T) {
 	// A changed request needs its own key.
 	other := press("buy")
 	other.Request = []byte(`{"msg":2}`)
-	if _, _, err := s.Begin(ctx, other); !errors.Is(err, actions.ErrKeyReused) {
+	if _, _, err := s.Begin(ctx, other); !errors.Is(err, jobs.ErrKeyReused) {
 		t.Fatal(err)
 	}
 	b, again := begin(t, s, press("buy"))
@@ -96,7 +97,7 @@ func TestARefusedActionCanOnlyRetryTheSameRequest(t *testing.T) {
 		t.Error("the retry goes out under the refused attempt's identifier")
 	}
 	// From here the key names the retry.
-	if _, _, err := s.Begin(ctx, other); !errors.Is(err, actions.ErrKeyReused) {
+	if _, _, err := s.Begin(ctx, other); !errors.Is(err, jobs.ErrKeyReused) {
 		t.Errorf("the first request again: %v, want key reused", err)
 	}
 }

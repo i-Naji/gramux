@@ -52,6 +52,7 @@ var statuses = map[string]int{
 	"forbidden":             http.StatusForbidden,
 	"denied":                http.StatusForbidden,
 	"not_found":             http.StatusNotFound,
+	"not_ready":             http.StatusConflict,
 	"key_reused":            http.StatusConflict,
 	"rejected":              http.StatusConflict,
 	"account_not_connected": http.StatusConflict,

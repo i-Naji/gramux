@@ -12,7 +12,7 @@ func TestAnAgentReadsTheInboxAndMarksAChat(t *testing.T) {
 	w := New(t)
 	for _, tool := range []string{"inbox", "chat_mark"} {
 		if slices.Contains(toolNames(t, w, AgentToken), tool) {
-			t.Errorf("%s is offered to a caller without the scope", tool)
+			t.Errorf("%s is offered to a research-only caller", tool)
 		}
 	}
 	s := connect(t, w, OwnerToken)

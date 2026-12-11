@@ -19,9 +19,9 @@ const valid = `{
   "accounts": [{"tenant": "home", "id": "main"}],
   "tokens": [
     {"name": "owner", "sha256": "OWNER", "tenant": "home", "accounts": ["main"],
-     "scopes": ["accounts"]},
+     "scopes": ["research", "join", "deliver", "evidence", "accounts"]},
     {"name": "agent", "sha256": "AGENT", "tenant": "home", "accounts": ["main"],
-     "scopes": ["chats"]}
+     "scopes": ["research"], "sources": ["@a_channel"]}
   ]
 }`
 
@@ -42,11 +42,11 @@ func TestATokenIsKnownOnlyByItsHash(t *testing.T) {
 		t.Fatal(err)
 	}
 	g, ok := c.Grant("owner-secret")
-	if !ok || g.Name != "owner" || g.Tenant != "home" || !g.Can(app.ScopeAccounts) {
+	if !ok || g.Name != "owner" || g.Tenant != "home" || !g.Can(app.ScopeDeliver) {
 		t.Fatalf("owner grant: %+v %v", g, ok)
 	}
 	agent, ok := c.Grant("agent-secret")
-	if !ok || agent.Can(app.ScopeAccounts) {
+	if !ok || agent.Can(app.ScopeJoin) || len(agent.Sources) != 1 {
 		t.Fatalf("agent grant: %+v %v", agent, ok)
 	}
 	for _, wrong := range []string{"", "owner", config.Hash("owner-secret"), "owner-secret "} {
@@ -74,21 +74,22 @@ func TestAConfigThatWouldMisleadIsRefused(t *testing.T) {
 	cases := map[string][2]string{
 		"a token written in the file": {`"name": "owner",`, `"name": "owner", "token": "owner-secret",`},
 		"a hash that is not SHA-256":  {`"sha256": "OWNER"`, `"sha256": "owner-secret"`},
-		"an unknown scope":            {`["chats"]`, `["chats", "root"]`},
+		"an unknown scope":            {`["research"]`, `["research", "root"]`},
 		"a token for an unknown account": {`"accounts": ["main"],
-     "scopes": ["chats"]`, `"accounts": ["other"], "scopes": ["chats"]`},
+     "scopes": ["research"]`, `"accounts": ["other"], "scopes": ["research"]`},
 		"a token without accounts": {`"accounts": ["main"],
-     "scopes": ["chats"]`, `"accounts": [], "scopes": ["chats"]`},
+     "scopes": ["research"]`, `"accounts": [], "scopes": ["research"]`},
 		"an account name with a path":         {`"id": "main"`, `"id": "../main"`},
 		"listening beyond this host":          {`127.0.0.1:8787`, `0.0.0.0:8787`},
 		"an unknown engine":                   {`"engine": "gotd"`, `"engine": "telethon"`},
+		"a source that is not a reference":    {`["@a_channel"]`, `["a_channel"]`},
 		"two tokens with one hash":            {`"sha256": "AGENT"`, `"sha256": "OWNER"`},
 		"no accounts":                         {`[{"tenant": "home", "id": "main"}]`, `[]`},
-		"talking to bots without naming them": {`["chats"]`, `["chats", "interact"]`},
-		"a bots list without the scope":       {`["chats"]`, `["chats"], "bots": ["@shop_bot"]`},
-		"a bot that is not a username": {`["chats"]`,
-			`["chats", "interact"], "bots": ["Shop Bot"]`},
-		"an empty bots list": {`["chats"]`, `["chats", "interact"], "bots": []`},
+		"talking to bots without naming them": {`["research"], "sources"`, `["research", "interact"], "sources"`},
+		"a bots list without the scope":       {`["research"], "sources"`, `["research"], "bots": ["@shop_bot"], "sources"`},
+		"a bot that is not a username": {`["research"], "sources"`,
+			`["research", "interact"], "bots": ["Shop Bot"], "sources"`},
+		"an empty bots list": {`["research"], "sources"`, `["research", "interact"], "bots": [], "sources"`},
 	}
 	for name, edit := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -122,7 +123,7 @@ func TestANewTokenMatchesItsHash(t *testing.T) {
 }
 
 func TestATokenNamesTheBotsItMayTalkTo(t *testing.T) {
-	body := strings.Replace(valid, `["chats"]`, `["chats", "interact"], "bots": ["@shop_bot", "*"]`, 1)
+	body := strings.Replace(valid, `["research"], "sources"`, `["research", "interact"], "bots": ["@shop_bot", "*"], "sources"`, 1)
 	c, err := config.Load(write(t, body))
 	if err != nil {
 		t.Fatal(err)

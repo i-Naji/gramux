@@ -13,6 +13,40 @@ import (
 	"github.com/i-Naji/gramux/internal/config"
 )
 
+func TestTheDemoShowsACompleteAPartialAndAFailedDelivery(t *testing.T) {
+	var out bytes.Buffer
+	if err := demo(context.Background(), &out); err != nil {
+		t.Fatalf("demo: %v\n%s", err, out.String())
+	}
+	text := out.String()
+	sections := strings.Split(text, "\n== ")
+	if len(sections) != 6 {
+		t.Fatalf("want an introduction and 5 sections, got %d:\n%s", len(sections), text)
+	}
+	for i, want := range [][]string{
+		{"No network"},
+		{"1. Completed", "research: complete", "delivery: sent", "findings: 5", "Aria 2.1 stable release"},
+		{"2. Partial", "research: partial", "delivery: sent", "+invC", "approval pending"},
+		{"3. Failed delivery", "delivery: failed", "result by pull: 200, 5 findings"},
+		{"Boundaries", "calls that name D: 0", "all to T1/U1", "another tenant's token: read 404, start 403",
+			"research-only token: start with join 403", "same result over MCP: 5 findings"},
+		{"A conversation with a bot", "tools of this token: access, bot_press, bot_read, bot_send, bot_start",
+			"Welcome to Shop", "[Plans] [Help]", "(url) Website", "press Plans", "Plans:", "press 1 month",
+			`alert "Order created"`, "Order #1", "orders the bot took: 1",
+			"a bot that is not on the list: forbidden", "pressing the link button: rejected",
+			"the same press again under one key: repeated, orders still 1"},
+	} {
+		for _, w := range want {
+			if !strings.Contains(sections[i], w) {
+				t.Errorf("section %d lacks %q:\n%s", i, w, sections[i])
+			}
+		}
+	}
+	if strings.Contains(sections[3], "Saved Messages of T1/U1 received") && !strings.Contains(sections[3], "received 0") {
+		t.Errorf("the failed delivery shows a delivered message:\n%s", sections[3])
+	}
+}
+
 func writeConfig(t *testing.T, engine string, extra ...map[string]any) (path, token string) {
 	t.Helper()
 	token, hash, err := config.NewToken()
@@ -24,7 +58,7 @@ func writeConfig(t *testing.T, engine string, extra ...map[string]any) (path, to
 		"accounts": []map[string]string{{"tenant": "T1", "id": "U1"}},
 		"tokens": []map[string]any{{
 			"name": "owner", "sha256": hash, "tenant": "T1", "accounts": []string{"U1"},
-			"scopes": []string{"accounts", "interact"},
+			"scopes": []string{"research", "join", "deliver", "evidence", "accounts", "interact"},
 			"bots":   []string{"@shop_bot"},
 		}},
 	}

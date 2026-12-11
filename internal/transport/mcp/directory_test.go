@@ -11,7 +11,7 @@ func TestAnAgentFindsPeopleAndChats(t *testing.T) {
 	w := New(t)
 	for _, tool := range []string{"contacts_list", "find", "username_resolve"} {
 		if slices.Contains(toolNames(t, w, AgentToken), tool) {
-			t.Errorf("%s is offered to a caller without the scope", tool)
+			t.Errorf("%s is offered to a research-only caller", tool)
 		}
 	}
 	chatsOnly := toolNames(t, w, ChatsToken)

@@ -15,6 +15,8 @@ import (
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/fake"
 	"github.com/i-Naji/gramux/internal/fixture"
+	"github.com/i-Naji/gramux/internal/jobs"
+	"github.com/i-Naji/gramux/internal/outbox"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 	httpapi "github.com/i-Naji/gramux/internal/transport/admin"
 	mcpapi "github.com/i-Naji/gramux/internal/transport/mcp"
@@ -23,7 +25,7 @@ import (
 // Tokens of the three callers every test world has.
 const (
 	OwnerToken = "owner-token" // tenant T1, account U1, every scope
-	AgentToken = "agent-token" // tenant T1, account U1, no scopes
+	AgentToken = "agent-token" // tenant T1, account U1, research only
 	OtherToken = "other-token" // tenant T2, account U2, every scope
 	// TalkerToken may talk to @shop_bot on T1/U1 and nothing else.
 	TalkerToken = "talker-token"
@@ -33,7 +35,7 @@ const (
 	ChatsToken = "chats-token"
 )
 
-var all = []string{app.ScopeAccounts, app.ScopeChats, app.ScopeRead, app.ScopeFiles, app.ScopeSend, app.ScopeMark, app.ScopeDelete, app.ScopeContacts, app.ScopeOrganize}
+var all = []string{app.ScopeResearch, app.ScopeJoin, app.ScopeDeliver, app.ScopeEvidence, app.ScopeAccounts, app.ScopeChats, app.ScopeRead, app.ScopeFiles, app.ScopeSend, app.ScopeMark, app.ScopeDelete, app.ScopeContacts, app.ScopeOrganize}
 
 // World is one running instance.
 type World struct {
@@ -41,6 +43,7 @@ type World struct {
 	Fixture *fixture.Fixture
 	Engine  *fake.Engine
 	Service *app.Service
+	Runner  *jobs.Runner
 	Server  *httptest.Server
 	DB      *sqlite.DB
 	// Grants may be added to before a token is used.
@@ -74,16 +77,22 @@ func NewTimed(t testing.TB, writeTimeout time.Duration) *World {
 	}
 	w := &World{T: t, Fixture: f, Engine: fake.New(f), DB: db, now: f.Now}
 	now := func() time.Time { return w.now }
+	store := jobs.NewStore(db, now)
+	limits := app.DefaultLimits()
 	w.Service = &app.Service{
-		Now: now, Login: w.Engine, Chats: w.Engine,
+		Jobs: store, Limits: limits, Now: now, Login: w.Engine, Research: w.Engine, Chats: w.Engine,
 		FilesDir: filepath.Join(t.TempDir(), "files"),
 		Actions:  actions.NewStore(db, now),
 		Pause:    func(context.Context, time.Duration) error { return nil },
 		Accounts: map[engine.Account]bool{{Tenant: "T1", User: "U1"}: true, {Tenant: "T2", User: "U2"}: true},
 	}
+	w.Runner = &jobs.Runner{
+		Store: store, Owner: "w1", Lease: time.Minute, Retry: time.Second, MaxFailures: 5,
+		Handler: &app.Worker{Research: w.Engine, Outbox: outbox.New(db, now, 2*time.Minute), Limits: limits, Now: now},
+	}
 	grants := Grants{
 		OwnerToken:  {Name: "owner", Tenant: "T1", Accounts: []string{"U1"}, Scopes: all, ReadChats: []string{"user:501"}, SendTo: []string{"user:502"}},
-		AgentToken:  {Name: "agent", Tenant: "T1", Accounts: []string{"U1"}, Scopes: nil},
+		AgentToken:  {Name: "agent", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeResearch}},
 		OtherToken:  {Name: "other", Tenant: "T2", Accounts: []string{"U2"}, Scopes: all},
 		ChatsToken:  {Name: "chats", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats}},
 		SenderToken: {Name: "sender", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeSend}, SendTo: []string{"user:502"}},
@@ -99,6 +108,20 @@ func NewTimed(t testing.TB, writeTimeout time.Duration) *World {
 		db.Close()
 	})
 	return w
+}
+
+// Drain runs every job that is runnable now.
+func (w *World) Drain() {
+	w.T.Helper()
+	for {
+		worked, err := w.Runner.RunOne(context.Background())
+		if err != nil {
+			w.T.Fatalf("run: %v", err)
+		}
+		if !worked {
+			return
+		}
+	}
 }
 
 // Request is the fixture's question as a caller would post it.

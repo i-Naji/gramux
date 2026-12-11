@@ -1,15 +1,12 @@
-// Package app holds the service's use cases. HTTP and MCP both call it, and
-// it reaches Telegram only through engine.Engine.
 package app
 
 import (
-	"github.com/i-Naji/gramux/internal/actions"
-
 	"errors"
 	"fmt"
 	"math"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/jobs"
 )
 
 // Problem is what a caller is told about a failure: a stable code, words for
@@ -46,6 +43,7 @@ var problems = map[string]struct{ message, action string }{
 	"invalid_request":       {"the request is not valid", "correct the request and send it again"},
 	"forbidden":             {"this token is not allowed to do that", "do not retry: call access to see the accounts and chats this token may use (me is the owner's Saved Messages), or ask the owner to change the token"},
 	"not_found":             {"nothing by that name for this token", "check the id or name"},
+	"not_ready":             {"the job has no result yet", "ask again later"},
 	"key_reused":            {"this idempotency key already names a different request", "use a new key for a new request"},
 	"unsupported":           {"this instance does not support that", "do not retry"},
 	"rejected":              {"that does not apply here: this kind of chat or message does not have it, it is not the account's to change, or a button changed meanwhile", "do not repeat the same request; read the chat again"},
@@ -74,7 +72,9 @@ func Code(err error) string {
 		return "forbidden"
 	case errors.Is(err, ErrNotFound), errors.Is(err, engine.ErrNotFound):
 		return "not_found"
-	case errors.Is(err, actions.ErrKeyReused):
+	case errors.Is(err, ErrNotReady):
+		return "not_ready"
+	case errors.Is(err, jobs.ErrKeyReused):
 		return "key_reused"
 	case errors.Is(err, ErrUnsupported):
 		return "unsupported"
@@ -125,21 +125,4 @@ func Explain(err error) Problem {
 		p.Telegram = refused.Reason
 	}
 	return p
-}
-
-// Where a result goes.
-const (
-	// SavedMessages delivers to the Saved Messages of the account the job
-	// runs on. It is the only Telegram destination: a result is never sent
-	// to a chat named anywhere else.
-	SavedMessages = "saved_messages"
-)
-
-// InputError says which part of a request is not acceptable.
-type InputError struct{ Field, Problem string }
-
-func (e *InputError) Error() string { return e.Field + ": " + e.Problem }
-
-func bad(field, format string, args ...any) error {
-	return &InputError{Field: field, Problem: fmt.Sprintf(format, args...)}
 }

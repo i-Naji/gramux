@@ -69,8 +69,8 @@ func TestAnAccountMayUseAnAuthorizationInPlace(t *testing.T) {
 }
 
 func TestATokenThatReadsChatsListsThem(t *testing.T) {
-	body := strings.Replace(valid, `"scopes": ["chats"]}`,
-		`"scopes": ["chats", "read"], "read_chats": ["user:501", "chat:7"]}`, 1)
+	body := strings.Replace(valid, `"scopes": ["research"], "sources": ["@a_channel"]}`,
+		`"scopes": ["research", "read"], "sources": ["@a_channel"], "read_chats": ["user:501", "chat:7"]}`, 1)
 	c, err := config.Load(write(t, body))
 	if err != nil {
 		t.Fatal(err)
@@ -79,11 +79,11 @@ func TestATokenThatReadsChatsListsThem(t *testing.T) {
 		t.Errorf("read_chats: %+v", g.ReadChats)
 	}
 	for name, token := range map[string]string{
-		"read without a list": `"scopes": ["chats", "read"]}`,
-		"a list without read": `"scopes": ["chats"], "read_chats": ["user:1"]}`,
-		"an id that is no id": `"scopes": ["chats", "read"], "read_chats": ["alice"]}`,
+		"read without a list": `"scopes": ["research", "read"], "sources": ["@a_channel"]}`,
+		"a list without read": `"scopes": ["research"], "sources": ["@a_channel"], "read_chats": ["user:1"]}`,
+		"an id that is no id": `"scopes": ["research", "read"], "sources": ["@a_channel"], "read_chats": ["alice"]}`,
 	} {
-		bad := strings.Replace(valid, `"scopes": ["chats"]}`, token, 1)
+		bad := strings.Replace(valid, `"scopes": ["research"], "sources": ["@a_channel"]}`, token, 1)
 		if _, err := config.Load(write(t, bad)); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
@@ -105,14 +105,14 @@ func TestDownloadsHaveAFolderAndAnOptionalSizeLimit(t *testing.T) {
 	if c, err := config.Load(path); err != nil || c.FilesDir() != filepath.Join(filepath.Dir(path), "dl") || c.MaxFile() != 5<<20 {
 		t.Errorf("set: %v", err)
 	}
-	noList := strings.Replace(valid, `"scopes": ["chats"]}`, `"scopes": ["chats", "files"]}`, 1)
+	noList := strings.Replace(valid, `"scopes": ["research"], "sources": ["@a_channel"]}`, `"scopes": ["research", "files"], "sources": ["@a_channel"]}`, 1)
 	if _, err := config.Load(write(t, noList)); err == nil {
 		t.Error("the files scope without a read_chats list was accepted")
 	}
 }
 
 func TestATokenThatSendsListsItsChats(t *testing.T) {
-	ok := strings.Replace(valid, `"scopes": ["chats"]}`, `"scopes": ["chats", "send"], "send_to": ["user:5"]}`, 1)
+	ok := strings.Replace(valid, `"scopes": ["research"], "sources": ["@a_channel"]}`, `"scopes": ["research", "send"], "sources": ["@a_channel"], "send_to": ["user:5"]}`, 1)
 	c, err := config.Load(write(t, ok))
 	if err != nil {
 		t.Fatal(err)
@@ -121,12 +121,12 @@ func TestATokenThatSendsListsItsChats(t *testing.T) {
 		t.Errorf("send_to: %+v", g.SendTo)
 	}
 	for name, token := range map[string]string{
-		"send without a list": `"scopes": ["chats", "send"]}`,
-		"a list without send": `"scopes": ["chats"], "send_to": ["user:5"]}`,
-		"any chat":            `"scopes": ["chats", "send"], "send_to": ["*"]}`,
-		"an id that is no id": `"scopes": ["chats", "send"], "send_to": ["bob"]}`,
+		"send without a list": `"scopes": ["research", "send"], "sources": ["@a_channel"]}`,
+		"a list without send": `"scopes": ["research"], "sources": ["@a_channel"], "send_to": ["user:5"]}`,
+		"any chat":            `"scopes": ["research", "send"], "sources": ["@a_channel"], "send_to": ["*"]}`,
+		"an id that is no id": `"scopes": ["research", "send"], "sources": ["@a_channel"], "send_to": ["bob"]}`,
 	} {
-		bad := strings.Replace(valid, `"scopes": ["chats"]}`, token, 1)
+		bad := strings.Replace(valid, `"scopes": ["research"], "sources": ["@a_channel"]}`, token, 1)
 		if _, err := config.Load(write(t, bad)); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
@@ -142,13 +142,13 @@ func TestChatScopesNeedTheirLists(t *testing.T) {
 		{"delete", `"send_to": ["user:5"]`},
 		{"organize", `"read_chats": ["user:5"]`},
 	} {
-		with := strings.Replace(valid, `"scopes": ["chats"]}`,
-			`"scopes": ["chats", "read", "send", "`+c.scope+`"], "read_chats": ["user:5"], "send_to": ["user:5"]}`, 1)
+		with := strings.Replace(valid, `"scopes": ["research"], "sources": ["@a_channel"]}`,
+			`"scopes": ["research", "read", "send", "`+c.scope+`"], "sources": ["@a_channel"], "read_chats": ["user:5"], "send_to": ["user:5"]}`, 1)
 		if _, err := config.Load(write(t, with)); err != nil {
 			t.Errorf("%s with its list: %v", c.scope, err)
 		}
-		without := strings.Replace(valid, `"scopes": ["chats"]}`,
-			`"scopes": ["chats", "`+c.scope+`"]}`, 1)
+		without := strings.Replace(valid, `"scopes": ["research"], "sources": ["@a_channel"]}`,
+			`"scopes": ["research", "`+c.scope+`"], "sources": ["@a_channel"]}`, 1)
 		if _, err := config.Load(write(t, without)); err == nil {
 			t.Errorf("%s without %s was accepted", c.scope, c.list)
 		}
@@ -156,7 +156,7 @@ func TestChatScopesNeedTheirLists(t *testing.T) {
 }
 
 func TestTheContactsScopeNeedsNoList(t *testing.T) {
-	with := strings.Replace(valid, `"scopes": ["chats"]}`, `"scopes": ["chats", "contacts"]}`, 1)
+	with := strings.Replace(valid, `"scopes": ["research"], "sources": ["@a_channel"]}`, `"scopes": ["research", "contacts"], "sources": ["@a_channel"]}`, 1)
 	c, err := config.Load(write(t, with))
 	if err != nil {
 		t.Fatal(err)

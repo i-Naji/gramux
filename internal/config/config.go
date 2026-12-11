@@ -60,12 +60,13 @@ type Connection struct {
 // Token is one caller.
 type Token struct {
 	// ExpiresAt, when set, is when the access stops working (RFC 3339).
-	ExpiresAt string   `json:"expires_at,omitempty"`
-	Name      string   `json:"name"`
-	SHA256    string   `json:"sha256"`
-	Tenant    string   `json:"tenant"`
-	Accounts  []string `json:"accounts"`
-	Scopes    []string `json:"scopes"`
+	ExpiresAt string    `json:"expires_at,omitempty"`
+	Name      string    `json:"name"`
+	SHA256    string    `json:"sha256"`
+	Tenant    string    `json:"tenant"`
+	Accounts  []string  `json:"accounts"`
+	Scopes    []string  `json:"scopes"`
+	Sources   *[]string `json:"sources,omitempty"`
 	// Bots lists the bots a caller with the interact scope may talk to,
 	// as "@name"; "*" allows any bot.
 	Bots []string `json:"bots,omitempty"`
@@ -94,6 +95,7 @@ type Config struct {
 	// database. MaxFileMB caps one file; absent leaves it to Telegram's
 	// limit for the account.
 	Files     string `json:"files,omitempty"`
+	Mirror    bool   `json:"mirror,omitempty"`
 	MaxFileMB int    `json:"max_file_mb,omitempty"`
 
 	grants map[string]app.Grant // by token hash
@@ -295,6 +297,19 @@ func (c *Config) check() error {
 		for _, s := range t.Scopes {
 			if !slices.Contains(app.Scopes, s) {
 				return fmt.Errorf("token %s: unknown scope %q", t.Name, s)
+			}
+		}
+		if t.Sources != nil {
+			// An empty list would read as "no limit" to the policy.
+			if len(*t.Sources) == 0 {
+				return fmt.Errorf("token %s: sources is empty; list them or leave the field out", t.Name)
+			}
+			for _, s := range *t.Sources {
+				ref, err := app.ParseSource(s)
+				if err != nil {
+					return fmt.Errorf("token %s: source %q: %w", t.Name, s, err)
+				}
+				g.Sources = append(g.Sources, ref)
 			}
 		}
 		if g.Can(app.ScopeInteract) != (len(t.Bots) > 0) {

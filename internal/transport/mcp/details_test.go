@@ -11,14 +11,14 @@ import (
 func TestAnAgentLooksCloser(t *testing.T) {
 	w := New(t)
 	all := []string{"thread_read", "topics_list", "chat_info", "profile_photos", "profile_photo_save", "common_chats", "message_readers",
-		"message_reactions", "unseen_list", "saved_chats", "saved_read", "chat_export"}
+		"message_reactions", "unseen_list", "posts_search", "saved_chats", "saved_read", "chat_export"}
 	offered, agents := toolNames(t, w, OwnerToken), toolNames(t, w, AgentToken)
 	for _, tool := range all {
 		if !slices.Contains(offered, tool) {
 			t.Errorf("%s is not offered to the owner", tool)
 		}
 		if slices.Contains(agents, tool) {
-			t.Errorf("%s is offered to a caller without the scope", tool)
+			t.Errorf("%s is offered to a research-only caller", tool)
 		}
 	}
 	s := connect(t, w, OwnerToken)
@@ -38,6 +38,7 @@ func TestAnAgentLooksCloser(t *testing.T) {
 		{"message_readers", map[string]any{"chat": chat, "message_id": 5}, "readers user:501 5", `"read"`},
 		{"message_reactions", map[string]any{"chat": chat, "message_id": 5}, `reactions user:501 5 "" 50`, "👍"},
 		{"unseen_list", map[string]any{"chat": chat, "what": "mentions"}, "unseen user:501 mentions 30", "@me look"},
+		{"posts_search", map[string]any{"hashtag": "vpn"}, `posts vpn "" 20`, "https://t.me/open_net/40"},
 		{"saved_chats", map[string]any{"chat": chat}, `saved user:501 "" 50`, "Recipes"},
 		{"saved_read", map[string]any{"chat": chat, "from": "channel:798"}, "saved from user:501 channel:798 before 0 after 0 limit 20", "a post"},
 		{"chat_export", map[string]any{"chat": chat}, "", `"complete":true`},
