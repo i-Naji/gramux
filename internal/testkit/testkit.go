@@ -37,6 +37,13 @@ func (c *Clock) Add(d time.Duration) {
 	c.t = c.t.Add(d)
 }
 
+// Set puts the clock at a time.
+func (c *Clock) Set(t time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = t
+}
+
 // DB opens a new service database in the test's folder and closes it at
 // the end of the test.
 func DB(t testing.TB) *sqlite.DB {

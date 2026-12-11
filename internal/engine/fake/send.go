@@ -11,7 +11,7 @@ import (
 )
 
 // sentMessage is a message the account sent to a chat of the list.
-type sentMessage struct{ chat string }
+type sentMessage struct{ chat, text string }
 
 // SendTo implements engine.ChatSender for the chats of the fixture's list.
 func (e *Engine) SendTo(_ context.Context, a engine.Account, chatID string, id int64, text string, o engine.SendOptions) (int, error) {
@@ -35,7 +35,7 @@ func (e *Engine) SendTo(_ context.Context, a engine.Account, chatID string, id i
 		return 0, engine.ErrDuplicateSend
 	}
 	e.chatSink[id] = 7000 + len(e.chatSink)
-	e.sent[e.chatSink[id]] = sentMessage{chatID}
+	e.sent[e.chatSink[id]] = sentMessage{chatID, text}
 	e.LastReply, e.LastOptions = o.ReplyTo, o
 	e.Calls["send_to:"+chatID]++
 	if e.loseSend > 0 {
@@ -43,6 +43,13 @@ func (e *Engine) SendTo(_ context.Context, a engine.Account, chatID string, id i
 		return 0, errors.New("connection reset")
 	}
 	return e.chatSink[id], nil
+}
+
+// TextOf is the text of a message the account sent; "" once deleted.
+func (e *Engine) TextOf(msgID int) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.sent[msgID].text
 }
 
 // own reports whether every message is one the account sent to the chat.
@@ -65,7 +72,7 @@ func (e *Engine) EditMessage(_ context.Context, a engine.Account, chatID string,
 	if !e.own(chatID, msgID) {
 		return fmt.Errorf("%w: not the account's message", engine.ErrRejected)
 	}
-	e.sent[msgID] = sentMessage{chatID}
+	e.sent[msgID] = sentMessage{chatID, text}
 	return nil
 }
 
@@ -106,10 +113,10 @@ func (e *Engine) Forward(_ context.Context, a engine.Account, fromChat string, i
 		}
 	}
 	out := make([]int, len(ids))
-	for i, _ := range ids {
+	for i, id := range ids {
 		out[i] = 7000 + len(e.chatSink)
 		e.chatSink[firstID+int64(i)] = out[i]
-		e.sent[out[i]] = sentMessage{toChat}
+		e.sent[out[i]] = sentMessage{toChat, "forwarded " + strconv.Itoa(id)}
 	}
 	e.Calls["forward:"+toChat]++
 	if e.loseSend > 0 {
@@ -132,6 +139,24 @@ func (e *Engine) React(_ context.Context, a engine.Account, chatID string, msgID
 	}
 	e.LastReaction = chatID + " " + strconv.Itoa(msgID) + " " + emoji
 	return nil
+}
+
+// SentTo is how many messages went to a chat.
+func (e *Engine) SentTo(chatID string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.Calls["send_to:"+chatID]
+}
+
+// LoseNextSendAnswer applies the next send to a chat and loses its answer.
+func (e *Engine) LoseNextSendAnswer() { e.LoseSendAnswers(1) }
+
+// LoseSendAnswers loses the answers of the next n attempts to send to a
+// chat; the first is applied.
+func (e *Engine) LoseSendAnswers(n int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.loseSend = n
 }
 
 // Pin implements engine.ChatExtras; LastPin records it.
@@ -176,7 +201,7 @@ func (e *Engine) SendPoll(_ context.Context, a engine.Account, chatID string, id
 		return 0, engine.ErrDuplicateSend
 	}
 	e.chatSink[id] = 7000 + len(e.chatSink)
-	e.sent[e.chatSink[id]] = sentMessage{chatID}
+	e.sent[e.chatSink[id]] = sentMessage{chatID, p.Question}
 	e.LastPoll, e.LastOptions = p, o
 	e.Calls["poll:"+chatID]++
 	return e.chatSink[id], nil

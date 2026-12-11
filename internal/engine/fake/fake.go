@@ -4,7 +4,11 @@ package fake
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,9 +20,11 @@ import (
 
 // Engine serves the fixture. Calls counts every operation by "op:peer".
 type Engine struct {
-	mu    sync.Mutex
-	f     *fixture.Fixture
-	Calls map[string]int
+	mu     sync.Mutex
+	f      *fixture.Fixture
+	owner  engine.Account
+	member map[string]engine.Membership // account/peer
+	Calls  map[string]int
 	// ChatMessages holds the messages of chats other than Alice's, oldest first.
 	ChatMessages map[string][]engine.ChatMessage
 	// LastAdmin is the last admin operation.
@@ -88,6 +94,24 @@ type Engine struct {
 	chatSink map[int64]int
 	fail     map[string]error
 	loseSend int // answers of sends to lose, the next first
+
+	// StallHistory makes History for the named peers return the first batch
+	// with a cursor that never advances.
+	StallHistory map[string]bool
+	// DenyHistory makes History for the named peers answer "denied", as
+	// when the account is removed from a channel between two calls.
+	DenyHistory map[string]bool
+
+	// sink is the independent record of applied sends: identifier to
+	// message ID. It is written before any simulated lost reply.
+	sink map[int64]int
+	Sent []Sent
+	// LoseNextAck applies the next send and then fails without an answer.
+	LoseNextAck bool
+	// DropNextSend fails the next send before it is applied.
+	DropNextSend bool
+	// RejectSends makes Telegram refuse every send.
+	RejectSends bool
 
 	offline map[engine.Account]bool
 	flood   map[string]time.Duration
@@ -162,6 +186,24 @@ func (e *Engine) Scan(a engine.Account) {
 	delete(e.offline, a)
 }
 
+// FloodOnce makes the next call of the operation ("history", "search",
+// "link", "join", "membership" or "fetch") answer with a flood wait.
+func (e *Engine) FloodOnce(op string, wait time.Duration) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.flood[op] = wait
+}
+
+// FailOnce makes the next call of op fail with err before it does anything.
+func (e *Engine) FailOnce(op string, err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.fail == nil {
+		e.fail = map[string]error{}
+	}
+	e.fail[op] = err
+}
+
 // gate refuses a call of a disconnected account and applies an armed flood
 // wait.
 func (e *Engine) gate(a engine.Account, op string) error {
@@ -200,18 +242,353 @@ func (e *Engine) Authorized(a engine.Account) bool {
 	return !e.offline[a]
 }
 
+// label maps an owner's reference to the fixture's peer label. A public
+// peer has the handle "@<label>_channel"; a private one the invite
+// "+inv<LABEL>". A fixture label is accepted as it is.
+func (e *Engine) label(a engine.Account, ref string) (string, bool) {
+	if e.known(a, ref) {
+		return ref, true
+	}
+	seen := map[string]bool{}
+	for _, m := range e.f.Messages {
+		if m.Tenant != a.Tenant || m.Account != a.User || seen[m.Peer] {
+			continue
+		}
+		seen[m.Peer] = true
+		want := "+inv" + m.Peer
+		if m.Public {
+			want = "@" + strings.ToLower(m.Peer) + "_channel"
+		}
+		if ref == want {
+			return m.Peer, true
+		}
+	}
+	return "", false
+}
+
+var _ engine.Research = (*Engine)(nil)
+
 // New builds the adapter in the fixture's initial membership state.
 func New(f *fixture.Fixture) *Engine {
 	e := &Engine{
-		f:     f,
-		Calls: map[string]int{},
-
+		f:            f,
+		owner:        engine.Account{Tenant: f.Destination[0], User: f.Destination[1]},
+		member:       map[string]engine.Membership{},
+		Calls:        map[string]int{},
+		StallHistory: map[string]bool{}, DenyHistory: map[string]bool{},
+		sink:    map[int64]int{},
 		offline: map[engine.Account]bool{},
 		flood:   map[string]time.Duration{},
 		login:   map[engine.Account]engine.LoginState{},
 		Limits:  engine.FileLimits{Upload: engine.MaxUpload, Download: engine.MaxDownload},
 	}
+	e.member[e.owner.String()+"/B"] = engine.Member
+	for _, m := range f.Messages {
+		a := engine.Account{Tenant: m.Tenant, User: m.Account}
+		if a != e.owner {
+			e.member[a.String()+"/"+m.Peer] = engine.Member
+		}
+	}
 	return e
+}
+
+func (e *Engine) count(op, peer string) { e.Calls[op+":"+peer]++ }
+
+// CallCounts returns a copy of the counters.
+func (e *Engine) CallCounts() map[string]int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make(map[string]int, len(e.Calls))
+	for k, v := range e.Calls {
+		out[k] = v
+	}
+	return out
+}
+
+func (e *Engine) known(a engine.Account, peer string) bool {
+	for _, m := range e.f.Messages {
+		if m.Tenant == a.Tenant && m.Account == a.User && m.Peer == peer {
+			return true
+		}
+	}
+	return false
+}
+
+// readable: A is public and readable before joining; C and D never are.
+func (e *Engine) readable(a engine.Account, peer string) bool {
+	if !e.known(a, peer) {
+		return false
+	}
+	if a != e.owner {
+		return true
+	}
+	return peer == "A" || peer == "B"
+}
+
+func (e *Engine) Resolve(_ context.Context, a engine.Account, ref string) (string, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.offline[a] {
+		return "", engine.ErrNotAuthorized
+	}
+	e.count("resolve", ref)
+	peer, ok := e.label(a, ref)
+	if !ok {
+		return "", engine.ErrNotFound
+	}
+	return peer, nil
+}
+
+func (e *Engine) Membership(_ context.Context, a engine.Account, peer string) (engine.Membership, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.gate(a, "membership"); err != nil {
+		return 0, err
+	}
+	e.count("membership", peer)
+	if !e.known(a, peer) {
+		return 0, engine.ErrNotFound
+	}
+	return e.member[a.String()+"/"+peer], nil
+}
+
+func (e *Engine) Join(_ context.Context, a engine.Account, peer string) (engine.JoinOutcome, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.gate(a, "join"); err != nil {
+		return 0, err
+	}
+	e.count("join", peer)
+	if !e.known(a, peer) {
+		return 0, engine.ErrNotFound
+	}
+	key := a.String() + "/" + peer
+	switch {
+	case e.member[key] == engine.Member:
+		return engine.AlreadyMember, nil
+	case e.member[key] == engine.Pending:
+		return engine.Requested, nil
+	case peer == "A":
+		e.member[key] = engine.Member
+		return engine.Joined, nil
+	case peer == "C":
+		e.member[key] = engine.Pending
+		e.count("join_request", peer)
+		return engine.Requested, nil
+	}
+	return 0, engine.ErrDenied
+}
+
+func (e *Engine) convert(m fixture.Message) engine.Message {
+	out := engine.Message{
+		Ref:     engine.MsgRef{Peer: m.Peer, ID: m.ID},
+		Date:    m.Date,
+		Text:    m.Text,
+		Author:  m.Author,
+		Public:  m.Public,
+		ReplyTo: m.ReplyTo,
+	}
+	if p, id, ok := m.ForwardOrigin(); ok {
+		out.Forward = &engine.MsgRef{Peer: p, ID: id}
+	}
+	return out
+}
+
+func (e *Engine) byID(a engine.Account, peer string, ids []int) []engine.Message {
+	out := make([]engine.Message, 0, len(ids))
+	for _, id := range ids {
+		if m, ok := e.f.Message(a.Tenant, a.User, peer, id); ok {
+			out = append(out, e.convert(m))
+		}
+	}
+	return out
+}
+
+// batches returns the listed pages for the fixture's own account and a single
+// newest-first page for any other account.
+func (e *Engine) batches(a engine.Account, peer string) [][]int {
+	if a == e.owner {
+		return e.f.HistoryPages[peer]
+	}
+	var ids []int
+	for _, m := range e.f.Messages {
+		if m.Tenant == a.Tenant && m.Account == a.User && m.Peer == peer {
+			ids = append(ids, m.ID)
+		}
+	}
+	sort.Sort(sort.Reverse(sort.IntSlice(ids)))
+	return [][]int{ids}
+}
+
+func cursor(a engine.Account, peer string, oldest int) engine.Cursor {
+	return engine.Cursor(fmt.Sprintf("%s/%s/%d", a, peer, oldest))
+}
+
+func (e *Engine) History(_ context.Context, a engine.Account, peer string, c engine.Cursor) (engine.Page, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.gate(a, "history"); err != nil {
+		return engine.Page{}, err
+	}
+	e.count("history", peer)
+	if !e.readable(a, peer) {
+		return engine.Page{}, engine.ErrDenied
+	}
+	pages := e.batches(a, peer)
+	next := 0
+	if c != "" {
+		prefix := a.String() + "/" + peer + "/"
+		oldest, err := strconv.Atoi(strings.TrimPrefix(string(c), prefix))
+		if !strings.HasPrefix(string(c), prefix) || err != nil {
+			return engine.Page{}, engine.ErrUnknownCursor
+		}
+		next = -1
+		for i, b := range pages {
+			if len(b) > 0 && b[len(b)-1] == oldest {
+				next = i + 1
+			}
+		}
+		if next < 0 {
+			return engine.Page{}, engine.ErrUnknownCursor
+		}
+	}
+	if e.DenyHistory[peer] {
+		return engine.Page{}, engine.ErrDenied
+	}
+	if e.StallHistory[peer] {
+		b := pages[0]
+		return engine.Page{Messages: e.byID(a, peer, b), Next: cursor(a, peer, b[len(b)-1])}, nil
+	}
+	if next >= len(pages) {
+		return engine.Page{End: true}, nil
+	}
+	b := pages[next]
+	return engine.Page{Messages: e.byID(a, peer, b), Next: cursor(a, peer, b[len(b)-1])}, nil
+}
+
+// Search filters the listed hits to the raw term. It does not normalize,
+// which is how the fixture models server search missing the Persian form.
+func (e *Engine) Search(_ context.Context, a engine.Account, peer, term string) ([]engine.Message, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.gate(a, "search"); err != nil {
+		return nil, err
+	}
+	e.count("search", peer)
+	if !e.readable(a, peer) {
+		return nil, engine.ErrDenied
+	}
+	var ids []int
+	if a == e.owner {
+		ids = e.f.SearchHits[peer]
+	} else {
+		ids = e.batches(a, peer)[0]
+	}
+	var out []engine.Message
+	for _, m := range e.byID(a, peer, ids) {
+		if strings.Contains(strings.ToLower(m.Text), strings.ToLower(term)) {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+// Link returns the fixture's link for a message the account can read.
+func (e *Engine) Link(_ context.Context, a engine.Account, ref engine.MsgRef) (string, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.gate(a, "link"); err != nil {
+		return "", err
+	}
+	e.count("link", ref.Peer)
+	if !e.readable(a, ref.Peer) {
+		return "", engine.ErrDenied
+	}
+	m, ok := e.f.Message(a.Tenant, a.User, ref.Peer, ref.ID)
+	if !ok {
+		return "", engine.ErrNotFound
+	}
+	return m.Link, nil
+}
+
+// Fetch returns the fixture's records for the given IDs.
+func (e *Engine) Fetch(_ context.Context, a engine.Account, refs []engine.MsgRef) ([]engine.Message, []engine.MsgRef, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.gate(a, "fetch"); err != nil {
+		return nil, nil, err
+	}
+	var found []engine.Message
+	var gone []engine.MsgRef
+	for _, ref := range refs {
+		e.count("fetch", ref.Peer)
+		if !e.readable(a, ref.Peer) {
+			return nil, nil, engine.ErrDenied
+		}
+		if m, ok := e.f.Message(a.Tenant, a.User, ref.Peer, ref.ID); ok {
+			found = append(found, e.convert(m))
+		} else {
+			gone = append(gone, ref)
+		}
+	}
+	return found, gone, nil
+}
+
+var errNoReply = errors.New("fake: connection lost")
+
+// Sent is one message the fake Telegram applied to an account's Saved
+// Messages.
+type Sent struct {
+	Account engine.Account
+	Text    string
+}
+
+// Delivered returns the applied sends in order.
+func (e *Engine) Delivered() []Sent {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]Sent(nil), e.Sent...)
+}
+
+// Send appends to the sink unless the identifier was already used.
+func (e *Engine) Send(_ context.Context, a engine.Account, id int64, text string) (int, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.offline[a] {
+		return 0, engine.ErrNotAuthorized
+	}
+	e.count("send", "self")
+	if e.RejectSends {
+		return 0, fmt.Errorf("%w: CHAT_WRITE_FORBIDDEN", engine.ErrRejected)
+	}
+	if e.DropNextSend {
+		e.DropNextSend = false
+		return 0, errNoReply
+	}
+	if _, used := e.sink[id]; used {
+		return 0, engine.ErrDuplicateSend
+	}
+	e.sink[id] = 9001 + len(e.sink)
+	e.Sent = append(e.Sent, Sent{Account: a, Text: text})
+	if e.LoseNextAck {
+		e.LoseNextAck = false
+		return 0, errNoReply
+	}
+	return e.sink[id], nil
+}
+
+// SinkSize returns how many sends were applied.
+func (e *Engine) SinkSize() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return len(e.sink)
+}
+
+// Break arms one fault for the next send.
+func (e *Engine) Break(loseAck, drop bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.LoseNextAck, e.DropNextSend = loseAck, drop
 }
 
 var (
@@ -227,3 +604,10 @@ var (
 	_ engine.Directory     = (*Engine)(nil)
 	_ engine.ChatExtras    = (*Engine)(nil)
 )
+
+// AfterReads makes the read of a chat after n more fail with err.
+func (e *Engine) AfterReads(n int, err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.readsLeft, e.failRead = n, err
+}

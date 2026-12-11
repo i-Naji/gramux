@@ -104,3 +104,13 @@ func Parse(b []byte) (*Fixture, error) {
 	f.SHA256 = digest
 	return &f, nil
 }
+
+// Message looks a record up inside one account.
+func (f *Fixture) Message(tenant, account, peer string, id int) (Message, bool) {
+	for _, m := range f.Messages {
+		if m.Tenant == tenant && m.Account == account && m.Peer == peer && m.ID == id {
+			return m, true
+		}
+	}
+	return Message{}, false
+}

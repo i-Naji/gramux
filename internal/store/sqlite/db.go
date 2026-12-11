@@ -82,6 +82,11 @@ func (d *DB) ExecContext(ctx context.Context, query string, args ...any) (sql.Re
 	return st.ExecContext(ctx, args...)
 }
 
+// WriteRowContext writes and returns the one row the statement returns.
+func (d *DB) WriteRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	return d.DB.QueryRowContext(ctx, query, args...)
+}
+
 // Close closes both sides. The writer goes last: it folds the log back into
 // the database file.
 func (d *DB) Close() error { return errors.Join(d.reader.Close(), d.DB.Close()) }

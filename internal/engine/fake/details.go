@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
 )
@@ -90,6 +91,21 @@ func (e *Engine) ClearUnseen(_ context.Context, a engine.Account, chatID, what s
 	return e.ask(a, "clear", chatID, "%s", what)
 }
 
+// SearchPosts implements engine.Library.
+func (e *Engine) SearchPosts(_ context.Context, a engine.Account, hashtag, cursor string, limit int) (engine.GlobalPage, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.gate(a, "posts"); err != nil {
+		return engine.GlobalPage{}, err
+	}
+	if cursor != "" && cursor != "go-on" {
+		return engine.GlobalPage{}, engine.ErrUnknownCursor
+	}
+	e.LastAsk = fmt.Sprintf("posts %s %q %d", hashtag, cursor, limit)
+	return engine.GlobalPage{Next: "go-on", Messages: []engine.FoundMessage{{Chat: "channel:796", ChatTitle: "Open", Link: "https://t.me/open_net/40",
+		ChatMessage: engine.ChatMessage{ID: 40, Text: "#vpn works", Date: e.f.Now}}}}, nil
+}
+
 // SavedChats implements engine.Library; user:501 stands for Saved Messages.
 func (e *Engine) SavedChats(_ context.Context, a engine.Account, chatID, cursor string, limit int) (engine.SavedPage, error) {
 	if cursor != "" && cursor != "go-on" {
@@ -102,4 +118,14 @@ func (e *Engine) SavedChats(_ context.Context, a engine.Account, chatID, cursor 
 // SavedHistory implements engine.Library.
 func (e *Engine) SavedHistory(_ context.Context, a engine.Account, chatID, from string, q engine.HistoryQuery) ([]engine.ChatMessage, error) {
 	return []engine.ChatMessage{{ID: 70, Text: "older"}, {ID: 80, Text: "a post"}}, e.ask(a, "saved from", chatID, "%s %s", from, history(q))
+}
+
+// LongHistory makes the chat with Alice n messages long, numbered from 1.
+func (e *Engine) LongHistory(n int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.long = nil
+	for i := 1; i <= n; i++ {
+		e.long = append(e.long, engine.ChatMessage{ID: i, From: "Alice", Text: fmt.Sprint("line ", i), Date: e.f.Now.Add(time.Duration(i-n) * time.Minute)})
+	}
 }

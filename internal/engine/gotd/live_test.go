@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/gotd"
 	"github.com/i-Naji/gramux/internal/engine/gotd/script"
+	"github.com/i-Naji/gramux/internal/testkit"
 )
 
 // scriptedConn is one connection to the scripted Telegram. It answers the
@@ -75,9 +77,97 @@ type liveRig struct {
 	done chan error
 }
 
+// serve runs one connection of T1/U1 until the test ends or stop is called.
+func serve(t *testing.T, signedIn bool) *liveRig {
+	t.Helper()
+	l := lane(t, filepath.Join(t.TempDir(), "svc.db"))
+	r := &liveRig{
+		lane: l, conn: &scriptedConn{srv: l.Servers[t1], signedIn: signedIn}, done: make(chan error, 1),
+		live: &gotd.Live{Store: l.Store, Mirror: l.Mirror, Engine: gotd.New(), Now: time.Now},
+	}
+	run, cancel := context.WithCancel(ctx)
+	r.stop = cancel
+	go func() { r.done <- r.live.Serve(run, t1, r.conn) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-r.done:
+		case <-time.After(5 * time.Second):
+			t.Error("the connection did not end")
+		}
+	})
+	return r
+}
+
+func (r *liveRig) usable() bool {
+	_, err := r.live.Engine.Resolve(ctx, t1, "@a_channel")
+	return err == nil
+}
+
+func TestASignedInConnectionServesTheAccountUntilItEnds(t *testing.T) {
+	r := serve(t, true)
+	testkit.Eventually(t, "the account became usable", r.usable)
+	if st, err := r.live.LoginStatus(ctx, t1); err != nil || st.State != engine.LoginDone {
+		t.Errorf("login status: %+v %v", st, err)
+	}
+	if st, err := r.live.StartLogin(ctx, t1); err != nil || st.State != engine.LoginDone || st.URL != "" {
+		t.Errorf("start login on a connected account: %+v %v", st, err)
+	}
+	page, err := r.live.Engine.History(ctx, t1, "@a_channel", "")
+	if err != nil || len(page.Messages) == 0 {
+		t.Fatalf("history: %+v %v", page, err)
+	}
+	// Updates reach the mirror through the handler the connection is given.
+	if reason, open, _ := r.lane.Mirror.Gap(ctx, t1, "@a_channel"); !open || reason != "tracking_started" {
+		t.Errorf("the update loop is not tracking the source: gap=%q open=%v", reason, open)
+	}
+
+	r.stop()
+	if err := <-r.done; !errors.Is(err, context.Canceled) {
+		t.Errorf("serve ended with %v", err)
+	}
+	r.done <- nil
+	if _, err := r.live.Engine.Resolve(ctx, t1, "@a_channel"); !errors.Is(err, engine.ErrNotAuthorized) {
+		t.Errorf("after the connection ended: %v, want ErrNotAuthorized", err)
+	}
+	if st, _ := r.live.LoginStatus(ctx, t1); st.State != engine.LoginNone || st.Reason != "connecting" {
+		t.Errorf("login status without a connection: %+v", st)
+	}
+}
+
+func TestAnAccountIsUnusableUntilItsOwnerScansTheCode(t *testing.T) {
+	r := serve(t, false)
+	testkit.Eventually(t, "the login is ready", func() bool {
+		st, _ := r.live.LoginStatus(ctx, t1)
+		return st.Reason != "connecting"
+	})
+	if r.usable() {
+		t.Fatal("an account nobody signed in is usable")
+	}
+	st, err := r.live.StartLogin(ctx, t1)
+	if err != nil || st.State != engine.LoginScan || !strings.HasPrefix(st.URL, "tg://login?token=") {
+		t.Fatalf("start login: %+v %v", st, err)
+	}
+	if calls := r.lane.Servers[t1].Calls(); len(calls) != 0 {
+		t.Errorf("requests before the account was signed in: %v", calls)
+	}
+
+	// The owner scans; Telegram pushes the notice on the same connection.
+	r.conn.mu.Lock()
+	r.conn.scanned = true
+	r.conn.mu.Unlock()
+	if err := r.live.Updates(t1).Handle(ctx, &tg.UpdateShort{Update: &tg.UpdateLoginToken{}}); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Eventually(t, "the account became usable after the scan", r.usable)
+	if st, _ := r.live.LoginStatus(ctx, t1); st.State != engine.LoginDone {
+		t.Errorf("login status after the scan: %+v", st)
+	}
+}
+
 func TestLoginIsOnlyForAccountsThisInstanceRuns(t *testing.T) {
 	l := lane(t, filepath.Join(t.TempDir(), "svc.db"))
-	live := &gotd.Live{Store: l.Store, Engine: gotd.New(), Now: time.Now}
+	live := &gotd.Live{Store: l.Store, Mirror: l.Mirror, Engine: gotd.New(), Now: time.Now}
 	if _, err := live.StartLogin(ctx, t1); !errors.Is(err, engine.ErrNotFound) {
 		t.Errorf("login for an account that was never started: %v", err)
 	}

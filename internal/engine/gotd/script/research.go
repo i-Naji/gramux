@@ -1,9 +1,11 @@
 package script
 
 import (
+	"fmt"
 	"github.com/i-Naji/gramux/internal/fixture"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/gotd/td/bin"
 	"github.com/gotd/td/tg"
@@ -26,6 +28,19 @@ type event struct {
 	pts  int
 	kind string // "new", "edit" or "delete"
 	id   int
+}
+
+// Sources maps each label to the reference its owner would configure.
+func (s *Server) Sources() map[string]string {
+	out := map[string]string{}
+	for l, c := range s.byLabel {
+		if c.username != "" {
+			out[l] = "@" + c.username
+		} else {
+			out[l] = "+" + c.invite
+		}
+	}
+	return out
 }
 
 // Stall makes history of a source repeat its first batch forever.
@@ -429,6 +444,46 @@ func (s *Server) update(c *channel, e event) tg.UpdateClass {
 	return &tg.UpdateNewChannelMessage{Message: s.message(c, m), Pts: e.pts, PtsCount: 1}
 }
 
+// record appends an event and returns the envelope to push to a connected
+// client, if one is attached.
+func (s *Server) record(c *channel, kind string, id int) func() {
+	c.pts++
+	e := event{pts: c.pts, kind: kind, id: id}
+	c.log = append(c.log, e)
+	push, u := s.push, s.update(c, e)
+	if push == nil || u == nil || (!c.member && c.username == "") {
+		return func() {}
+	}
+	// A pushed update crosses the wire like a reply does. Without the round
+	// trip the optional fields would carry no flags and gotd would read the
+	// channel as having no access hash.
+	var (
+		buf bin.Buffer
+		box tg.UpdatesBox
+	)
+	env := &tg.Updates{Updates: []tg.UpdateClass{u}, Chats: []tg.ChatClass{s.chat(c)}, Date: 1}
+	if err := env.Encode(&buf); err != nil {
+		panic("script: encode pushed update: " + err.Error())
+	}
+	if err := box.Decode(&buf); err != nil {
+		panic("script: decode pushed update: " + err.Error())
+	}
+	return func() { push(box.Updates) }
+}
+
+// Post publishes a new message in a channel.
+func (s *Server) Post(label string, id int, text string, at time.Time) {
+	s.mu.Lock()
+	c := s.byLabel[label]
+	c.msgs[id] = fixture.Message{
+		Tenant: s.acct.Tenant, Account: s.acct.User, Peer: label, ID: id, Date: at, Text: text,
+		Author: "author-" + label, Link: fmt.Sprintf("fixture://%s/%s/%d", s.acct, label, id), Public: c.username != "",
+	}
+	push := s.record(c, "new", id)
+	s.mu.Unlock()
+	push()
+}
+
 // Edit replaces the text of a message.
 func (s *Server) Edit(label string, id int, text string) {
 	s.mu.Lock()
@@ -437,7 +492,9 @@ func (s *Server) Edit(label string, id int, text string) {
 	m.Text = text
 	c.msgs[id] = m
 	c.edits[id] = int(m.Date.Unix()) + 3600
+	push := s.record(c, "edit", id)
 	s.mu.Unlock()
+	push()
 }
 
 // Delete removes a message.
@@ -445,7 +502,9 @@ func (s *Server) Delete(label string, id int) {
 	s.mu.Lock()
 	c := s.byLabel[label]
 	delete(c.msgs, id)
+	push := s.record(c, "delete", id)
 	s.mu.Unlock()
+	push()
 }
 
 // Approve accepts the account's pending join request.
@@ -471,6 +530,35 @@ func (s *Server) Break(loseAck, drop bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.loseAck, s.dropTx = loseAck, drop
+}
+
+// LoseNextJoinAnswer makes the server apply the next join request and never
+// answer it, as when the connection or the process dies in between.
+func (s *Server) LoseNextJoinAnswer() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.loseJoin = true
+}
+
+// CloseInvite makes the invite link of a channel stop working.
+func (s *Server) CloseInvite(label string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.byLabel[label].closed = true
+}
+
+// SinkSize returns how many sends the server applied.
+func (s *Server) SinkSize() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.sink)
+}
+
+// RejectNextSend answers the next send with an RPC error, without applying it.
+func (s *Server) RejectNextSend(code int, msg string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rejectTx = tgerr.New(code, msg)
 }
 
 // ChannelID returns the server's ID of a source, which a client learns only

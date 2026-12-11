@@ -12,6 +12,7 @@ import (
 	"github.com/i-Naji/gramux/internal/engine/gotd"
 	"github.com/i-Naji/gramux/internal/engine/gotd/state"
 	"github.com/i-Naji/gramux/internal/fixture"
+	"github.com/i-Naji/gramux/internal/mirror"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 )
 
@@ -22,6 +23,7 @@ type Lane struct {
 	Servers map[engine.Account]*Server
 	UserIDs map[engine.Account]int64
 	Store   *state.Store
+	Mirror  *mirror.Mirror
 	DB      *sqlite.DB
 	stop    context.CancelFunc
 	clients map[engine.Account]*gotd.Client
@@ -48,7 +50,7 @@ func (r *Running) Wait() error {
 
 // Start runs the account's update loop, as a process start does.
 func (l *Lane) Start(ctx context.Context, a engine.Account, opt gotd.RunOptions) (*Running, error) {
-	u, err := l.clients[a].StartUpdates(ctx, opt)
+	u, err := l.clients[a].StartUpdates(ctx, l.Mirror, opt)
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +74,7 @@ func Open(f *fixture.Fixture, path string) (*Lane, error) {
 	}
 	l := &Lane{
 		Servers: map[engine.Account]*Server{}, UserIDs: map[engine.Account]int64{},
-		Store: state.New(db), DB: db,
+		Store: state.New(db), Mirror: mirror.New(db), DB: db,
 		clients: map[engine.Account]*gotd.Client{},
 	}
 	seen := map[engine.Account]bool{}
@@ -90,7 +92,7 @@ func Open(f *fixture.Fixture, path string) (*Lane, error) {
 		l.Servers[a], l.UserIDs[a] = srv, int64(i+1)
 		c := &gotd.Client{
 			Account: a, UserID: int64(i + 1), API: tg.NewClient(srv), Store: l.Store,
-			Chats: chats.New(db, time.Now),
+			Sources: srv.Sources(), PageSize: f.Limits.PageSize, Chats: chats.New(db, time.Now),
 		}
 		l.clients[a] = c
 		clients = append(clients, c)

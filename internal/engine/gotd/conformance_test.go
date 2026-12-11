@@ -8,7 +8,22 @@ import (
 
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/enginetest"
+	"github.com/i-Naji/gramux/internal/engine/gotd/script"
+	"github.com/i-Naji/gramux/internal/fixture"
 )
+
+// The adapter talks to a scripted server through gotd's generated client, so
+// every request and reply crosses the real TL encoding.
+func TestGotdAdapterSatisfiesTheEngineContract(t *testing.T) {
+	enginetest.Run(t, "../../../testdata/fixture.json", func(t *testing.T, f *fixture.Fixture) engine.Research {
+		lane, err := script.Open(f, filepath.Join(t.TempDir(), "svc.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(lane.Close)
+		return lane.Engine
+	})
+}
 
 func TestGotdAdapterTalksToTheScriptedBot(t *testing.T) {
 	l := lane(t, filepath.Join(t.TempDir(), "svc.db"))

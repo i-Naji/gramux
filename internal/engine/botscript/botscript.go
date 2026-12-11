@@ -198,6 +198,20 @@ func (c *Chat) Press(msgID int, data string) (ans Answer, found bool) {
 	return Answer{}, true
 }
 
+// Delete is the bot deleting one of the chat's messages. It reports whether
+// there was such a message.
+func (c *Chat) Delete(id int) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i, m := range c.msgs {
+		if m.ID == id {
+			c.msgs = append(c.msgs[:i], c.msgs[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
 // Orders is how many orders the bot took.
 func (c *Chat) Orders() int {
 	c.mu.Lock()

@@ -123,7 +123,7 @@ func (e *Engine) SendFile(_ context.Context, a engine.Account, chatID string, id
 	f.Caption, f.ReplyTo = caption, o.ReplyTo
 	e.LastOptions = o
 	e.LastFile = f
-	e.sent[ids[0]] = sentMessage{chatID}
+	e.sent[ids[0]] = sentMessage{chatID, caption}
 	return ids[0], nil
 }
 

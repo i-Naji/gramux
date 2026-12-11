@@ -14,6 +14,7 @@ import (
 
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/gotd"
+	"github.com/i-Naji/gramux/internal/testkit"
 )
 
 // onDemand runs T1/U1 the way serve does with an idle limit: nothing
@@ -23,7 +24,7 @@ func onDemand(t *testing.T, idle time.Duration, configure ...func(*gotd.Live)) (
 	l := lane(t, filepath.Join(t.TempDir(), "svc.db"))
 	r := &liveRig{
 		lane: l, conn: &scriptedConn{srv: l.Servers[t1], signedIn: true}, done: make(chan error, 1),
-		live: &gotd.Live{Store: l.Store, Engine: gotd.New(), Now: time.Now,
+		live: &gotd.Live{Store: l.Store, Mirror: l.Mirror, Engine: gotd.New(), Now: time.Now,
 			Idle: idle, IdleCheck: 5 * time.Millisecond, ConnectWait: 2 * time.Second},
 	}
 	r.live.Engine.Demand = r.live.Demand
@@ -50,6 +51,54 @@ func onDemand(t *testing.T, idle time.Duration, configure ...func(*gotd.Live)) (
 		}
 	})
 	return r, dials
+}
+
+func TestAnAccountConnectsWhenUsedAndLeavesWhenIdle(t *testing.T) {
+	r, dials := onDemand(t, 150*time.Millisecond)
+	time.Sleep(40 * time.Millisecond)
+	if n := dials.Load(); n != 0 || r.live.Engine.Connected(t1) {
+		t.Fatalf("connected before any use: %d dials", n)
+	}
+	// The first call connects and is served.
+	if _, err := r.live.Engine.Resolve(ctx, t1, "@a_channel"); err != nil {
+		t.Fatalf("a call on a disconnected account: %v", err)
+	}
+	// Use keeps it: calls closer together than the idle limit.
+	for range 4 {
+		time.Sleep(60 * time.Millisecond)
+		if _, err := r.live.Engine.Resolve(ctx, t1, "@a_channel"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := dials.Load(); n != 1 {
+		t.Errorf("%d connections while in use, want 1", n)
+	}
+	testkit.Eventually(t, "the idle account to disconnect", func() bool { return !r.live.Engine.Connected(t1) })
+	// It left cleanly: the next start needs no reload. The account is out
+	// of use a moment before its stop is recorded.
+	testkit.Eventually(t, "the idle disconnect to read as a clean end", func() bool {
+		var running int
+		err := r.lane.DB.QueryRow(`SELECT running FROM run_state`).Scan(&running)
+		return err == nil && running == 0
+	})
+	if _, err := r.live.Engine.Resolve(ctx, t1, "@a_channel"); err != nil {
+		t.Fatalf("a call after the idle disconnect: %v", err)
+	}
+	if n := dials.Load(); n != 2 {
+		t.Errorf("%d connections, want 2", n)
+	}
+}
+
+func TestAnAccountThatCannotConnectAnswersNotConnected(t *testing.T) {
+	r, _ := onDemand(t, time.Minute)
+	r.conn.mu.Lock()
+	r.conn.signedIn = false // nobody has signed it in
+	r.conn.mu.Unlock()
+	r.live.ConnectWait = 50 * time.Millisecond
+	_, err := r.live.Engine.Resolve(ctx, t1, "@a_channel")
+	if !errors.Is(err, engine.ErrNotAuthorized) {
+		t.Errorf("a call on an account nobody signed in: %v", err)
+	}
 }
 
 // A pending login keeps the connection although nothing else uses it.

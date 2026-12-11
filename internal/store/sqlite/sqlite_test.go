@@ -24,7 +24,7 @@ func TestTheDatabaseFileIsPrivate(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.Exec(`INSERT INTO access_hash VALUES (1,'user',2,3)`); err != nil {
+	if _, err := db.Exec(`INSERT INTO outbox (tenant, account, key, random_id, text, state) VALUES ('t','a','k',1,'x','reserved')`); err != nil {
 		t.Fatal(err)
 	}
 	files, _ := filepath.Glob(path + "*")
@@ -88,5 +88,17 @@ func TestReadsDoNotWaitForEachOther(t *testing.T) {
 		defer rows.Close()
 		rows.Next()
 		open[i] = rows
+	}
+}
+
+// A write sent down the reading side is an error, not a second writer.
+func TestAReadCannotWrite(t *testing.T) {
+	db := testkit.DB(t)
+	var id int
+	if err := db.QueryRowContext(ctx, `INSERT INTO run_state (user_id, running) VALUES (7, 0) RETURNING user_id`).Scan(&id); err == nil {
+		t.Error("a read wrote to the database")
+	}
+	if err := db.WriteRowContext(ctx, `INSERT INTO run_state (user_id, running) VALUES (7, 0) RETURNING user_id`).Scan(&id); err != nil || id != 7 {
+		t.Errorf("a write that returns a row: %d %v", id, err)
 	}
 }

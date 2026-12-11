@@ -24,6 +24,12 @@ CREATE TABLE IF NOT EXISTS access_hash (
 	user_id INTEGER NOT NULL, kind TEXT NOT NULL, id INTEGER NOT NULL, hash INTEGER NOT NULL,
 	PRIMARY KEY (user_id, kind, id)
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS peer (
+	user_id INTEGER NOT NULL, name TEXT NOT NULL, ref TEXT NOT NULL,
+	channel_id INTEGER NOT NULL DEFAULT 0, public INTEGER NOT NULL DEFAULT 0, pending INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (user_id, name)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS peer_channel ON peer (user_id, channel_id) WHERE channel_id <> 0;
 CREATE TABLE IF NOT EXISTS bot_action (
 	id TEXT PRIMARY KEY, tenant TEXT NOT NULL, account TEXT NOT NULL, caller TEXT NOT NULL,
 	idem_key TEXT NOT NULL, kind TEXT NOT NULL, bot TEXT NOT NULL, request_hash TEXT NOT NULL,
@@ -88,6 +94,63 @@ CREATE TRIGGER IF NOT EXISTS chat_changed AFTER UPDATE OF kind,unread,marked,fol
  INSERT INTO chat_counts VALUES(NEW.user_id,NEW.kind,1,NEW.unread>0 OR NEW.marked,NEW.folder=1)
  ON CONFLICT(user_id,kind) DO UPDATE SET total=total+1,unread=unread+excluded.unread,archived=archived+excluded.archived;
 END;
+CREATE TABLE IF NOT EXISTS outbox (
+	tenant TEXT NOT NULL, account TEXT NOT NULL, key TEXT NOT NULL,
+	random_id INTEGER NOT NULL, text TEXT NOT NULL, state TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',
+	msg_id INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, in_doubt_since INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (tenant, account, key)
+);
+CREATE TABLE IF NOT EXISTS mirror_gap (
+	tenant TEXT NOT NULL, account TEXT NOT NULL, peer TEXT NOT NULL, reason TEXT NOT NULL,
+	upto INTEGER NOT NULL DEFAULT 0, gen INTEGER NOT NULL DEFAULT 1,
+	PRIMARY KEY (tenant, account, peer)
+);
+CREATE TABLE IF NOT EXISTS mirror_seen (
+	tenant TEXT NOT NULL, account TEXT NOT NULL, peer TEXT NOT NULL, msg_id INTEGER NOT NULL,
+	edited INTEGER NOT NULL, hash TEXT NOT NULL,
+	PRIMARY KEY (tenant, account, peer, msg_id, edited, hash)
+);
+CREATE TABLE IF NOT EXISTS mirror_message (
+	tenant TEXT NOT NULL, account TEXT NOT NULL, peer TEXT NOT NULL, msg_id INTEGER NOT NULL,
+	version INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0,
+	date INTEGER NOT NULL, edited INTEGER NOT NULL DEFAULT 0,
+	text TEXT NOT NULL, norm TEXT NOT NULL, author TEXT NOT NULL, link TEXT NOT NULL,
+	public INTEGER NOT NULL, fwd_peer TEXT NOT NULL DEFAULT '', fwd_id INTEGER NOT NULL DEFAULT 0,
+	reply_to INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (tenant, account, peer, msg_id)
+);
+CREATE TABLE IF NOT EXISTS job (
+	id TEXT PRIMARY KEY,
+	tenant TEXT NOT NULL, account TEXT NOT NULL, caller TEXT NOT NULL,
+	idem_key TEXT NOT NULL, request_hash TEXT NOT NULL, request TEXT NOT NULL,
+	state TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', phase TEXT NOT NULL DEFAULT '',
+	cancel_requested INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL, deadline_at INTEGER NOT NULL, next_run_at INTEGER NOT NULL,
+	finished_at INTEGER NOT NULL DEFAULT 0,
+	lease_owner TEXT NOT NULL DEFAULT '', lease_until INTEGER NOT NULL DEFAULT 0, fence INTEGER NOT NULL DEFAULT 0,
+	failures INTEGER NOT NULL DEFAULT 0,
+	result TEXT NOT NULL DEFAULT '',
+	delivery TEXT NOT NULL DEFAULT '', delivery_reason TEXT NOT NULL DEFAULT '',
+	delivery_parts INTEGER NOT NULL DEFAULT 0, delivery_tries INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS job_idem ON job (tenant, account, idem_key);
+CREATE INDEX IF NOT EXISTS job_runnable ON job (state, next_run_at);
+CREATE INDEX IF NOT EXISTS job_newest ON job (tenant, created_at);
+CREATE TABLE IF NOT EXISTS job_source (
+	job_id TEXT NOT NULL, idx INTEGER NOT NULL, ref TEXT NOT NULL, peer TEXT NOT NULL DEFAULT '',
+	state TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', join_state TEXT NOT NULL DEFAULT '',
+	cursor TEXT NOT NULL DEFAULT '', pages INTEGER NOT NULL DEFAULT 0, searched INTEGER NOT NULL DEFAULT 0,
+	records INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (job_id, idx)
+);
+CREATE TABLE IF NOT EXISTS job_record (
+	job_id TEXT NOT NULL, peer TEXT NOT NULL, msg_id INTEGER NOT NULL,
+	date INTEGER NOT NULL, edited INTEGER NOT NULL DEFAULT 0,
+	text TEXT NOT NULL, author TEXT NOT NULL, public INTEGER NOT NULL,
+	fwd_peer TEXT NOT NULL DEFAULT '', fwd_id INTEGER NOT NULL DEFAULT 0, reply_to INTEGER NOT NULL DEFAULT 0,
+	link TEXT NOT NULL DEFAULT '', linked INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (job_id, peer, msg_id)
+);
 `
 
 // Open opens the database at path, in WAL mode with full synchronous

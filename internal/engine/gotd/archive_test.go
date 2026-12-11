@@ -12,6 +12,50 @@ import (
 	"github.com/i-Naji/gramux/internal/engine/gotd/script"
 )
 
+// A search for a hashtag reaches channels the account is not in. It never
+// offers to pay for one.
+func TestPublicPostsAreFoundByHashtag(t *testing.T) {
+	l, srv := listedLane(t)
+	var asked []*tg.ChannelsSearchPostsRequest
+	script.Answer(srv, func(req *tg.ChannelsSearchPostsRequest) (*tg.MessagesMessagesSlice, error) {
+		asked = append(asked, req)
+		p := &tg.Message{ID: 40, PeerID: &tg.PeerChannel{ChannelID: 796}, Message: "#vpn works", Date: 1500, Post: true}
+		q := &tg.Message{ID: 41, PeerID: &tg.PeerChannel{ChannelID: 797}, Message: "#vpn too", Date: 1400, Post: true}
+		res := &tg.MessagesMessagesSlice{Count: 90, Messages: []tg.MessageClass{p, q},
+			Chats: []tg.ChatClass{channel(796, "Open", "open_net", true), channel(797, "Nameless", "", true)}}
+		res.SetNextRate(1399)
+		return res, nil
+	})
+	page, err := l.Engine.SearchPosts(ctx, t1, "vpn", "", 2)
+	if err != nil || len(page.Messages) != 2 {
+		t.Fatalf("posts: %+v %v", page, err)
+	}
+	first := page.Messages[0]
+	if first.Chat != "channel:796" || first.ChatTitle != "Open" || first.Link != "https://t.me/open_net/40" || first.Text != "#vpn works" {
+		t.Errorf("a post: %+v", first)
+	}
+	if page.Messages[1].Link != "" {
+		t.Errorf("a channel without a username has no public link: %+v", page.Messages[1])
+	}
+	if page, err = l.Engine.SearchPosts(ctx, t1, "vpn", page.Next, 2); err != nil || page.Next == "" {
+		t.Fatalf("the next page: %+v %v", page, err)
+	}
+	for i, req := range asked {
+		tag, _ := req.GetHashtag()
+		if _, pays := req.GetAllowPaidStars(); pays || tag != "vpn" || req.Limit != 2 {
+			t.Errorf("request %d: %+v", i, req)
+		}
+	}
+	// The hash of a channel met in a search is known from then on.
+	if in, ok := asked[1].OffsetPeer.(*tg.InputPeerChannel); !ok || in.ChannelID != 797 || in.AccessHash != 797*7+3 ||
+		asked[1].OffsetRate != 1399 || asked[1].OffsetID != 41 {
+		t.Errorf("the second page was asked for from %+v", asked[1])
+	}
+	if _, err := l.Engine.SearchPosts(ctx, t1, "vpn", "nonsense", 2); !errors.Is(err, engine.ErrUnknownCursor) {
+		t.Errorf("a cursor it did not give: %v", err)
+	}
+}
+
 // Saved Messages is kept in parts, by the chat each was saved from.
 func TestSavedMessagesAreReadByTheirOrigin(t *testing.T) {
 	l, srv := listedLane(t)

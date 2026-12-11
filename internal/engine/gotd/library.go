@@ -12,6 +12,29 @@ import (
 
 var _ engine.Library = (*Engine)(nil)
 
+// SearchPosts implements engine.Library with channels.searchPosts. A search
+// by hashtag is free; the request names no Stars, so none can be spent.
+func (e *Engine) SearchPosts(ctx context.Context, a engine.Account, hashtag, cursor string, limit int) (engine.GlobalPage, error) {
+	from, err := parsePlace(cursor)
+	if err != nil {
+		return engine.GlobalPage{}, err
+	}
+	c, err := e.client(ctx, a)
+	if err != nil {
+		return engine.GlobalPage{}, err
+	}
+	req := &tg.ChannelsSearchPostsRequest{OffsetPeer: &tg.InputPeerEmpty{}, OffsetRate: from.date, OffsetID: from.id, Limit: pageOf(limit)}
+	req.SetHashtag(hashtag)
+	if in := c.offsetPeer(ctx, from); in != nil {
+		req.OffsetPeer = in
+	}
+	res, err := c.API.ChannelsSearchPosts(ctx, req)
+	if err != nil {
+		return engine.GlobalPage{}, classify(err)
+	}
+	return c.foundPage(ctx, res, req.Limit)
+}
+
 // saved checks that a chat is the account's Saved Messages.
 func (e *Engine) saved(ctx context.Context, a engine.Account, chat string) (*Client, error) {
 	c, in, err := e.target(ctx, a, chat)

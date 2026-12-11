@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"io"
 	"time"
 
@@ -11,6 +12,55 @@ import (
 type Account struct{ Tenant, User string }
 
 func (a Account) String() string { return a.Tenant + "/" + a.User }
+
+// Membership is what the account currently is in a peer.
+type Membership int
+
+const (
+	NotMember Membership = iota
+	Member
+	Pending // a join request is awaiting approval
+)
+
+// JoinOutcome is the typed result of asking to join.
+type JoinOutcome int
+
+const (
+	Joined JoinOutcome = iota
+	AlreadyMember
+	Requested // sent, approval pending
+)
+
+// MsgRef identifies a message inside one account.
+type MsgRef struct {
+	Peer string
+	ID   int
+}
+
+func (r MsgRef) String() string { return fmt.Sprintf("%s/%d", r.Peer, r.ID) }
+
+// Message is the engine-neutral record the job layer turns into evidence.
+type Message struct {
+	Ref     MsgRef
+	Date    time.Time
+	Text    string
+	Author  string
+	Link    string // filled by Engine.Link only; never invented by the host
+	Public  bool
+	Forward *MsgRef   // original identity when the message is a forward
+	Edited  time.Time // zero when never edited; orders competing versions
+	ReplyTo int
+}
+
+// Cursor is opaque and scoped to the account and peer that produced it.
+type Cursor string
+
+// Page is one history read, newest first.
+type Page struct {
+	Messages []Message
+	Next     Cursor
+	End      bool // no further records exist
+}
 
 // Login states.
 const (

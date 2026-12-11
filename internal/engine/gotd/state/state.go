@@ -193,6 +193,64 @@ func (s *Store) GetUserAccessHash(ctx context.Context, userID, targetUserID int6
 	return s.getHash(ctx, userID, "user", targetUserID)
 }
 
+// Peer is a source the owner named, with what is known about it so far.
+// ChannelID is zero until Telegram has revealed the channel, which for an
+// invite awaiting approval is not before the request is accepted.
+type Peer struct {
+	Name      string // the owner's label
+	Ref       string // "@username" or "+invitehash"
+	ChannelID int64
+	Public    bool
+	Pending   bool // a join request is out; do not send another
+}
+
+// SavePeer stores or replaces a source by name.
+func (s *Store) SavePeer(ctx context.Context, userID int64, p Peer) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO peer (user_id, name, ref, channel_id, public, pending) VALUES (?,?,?,?,?,?)
+		ON CONFLICT (user_id, name) DO UPDATE SET ref=excluded.ref, channel_id=excluded.channel_id,
+			public=excluded.public, pending=excluded.pending`,
+		userID, p.Name, p.Ref, p.ChannelID, p.Public, p.Pending)
+	return err
+}
+
+// Peer returns a stored source by name.
+func (s *Store) Peer(ctx context.Context, userID int64, name string) (Peer, bool, error) {
+	p := Peer{Name: name}
+	err := s.db.QueryRowContext(ctx, `SELECT ref, channel_id, public, pending FROM peer WHERE user_id = ? AND name = ?`, userID, name).
+		Scan(&p.Ref, &p.ChannelID, &p.Public, &p.Pending)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Peer{}, false, nil
+	}
+	return p, err == nil, err
+}
+
+// PeerName returns the stored name of a channel for this user.
+func (s *Store) PeerName(ctx context.Context, userID, channelID int64) (name string, public, found bool, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT name, public FROM peer WHERE user_id = ? AND channel_id = ?`, userID, channelID).Scan(&name, &public)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, false, nil
+	}
+	return name, public, err == nil, err
+}
+
+// Peers lists the user's sources by name.
+func (s *Store) Peers(ctx context.Context, userID int64) ([]Peer, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT name, ref, channel_id, public, pending FROM peer WHERE user_id = ? ORDER BY name`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Peer
+	for rows.Next() {
+		var p Peer
+		if err := rows.Scan(&p.Name, &p.Ref, &p.ChannelID, &p.Public, &p.Pending); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 // BeginRun marks the user's update loop as running and reports whether the
 // previous run never called EndRun. After such a crash a callback gotd makes
 // after writing its checkpoint may have been lost, so nothing kept can be

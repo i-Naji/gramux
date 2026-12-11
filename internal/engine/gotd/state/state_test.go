@@ -90,6 +90,37 @@ func TestCheckpointsAndHashesAreScopedToTheAuthorizedUser(t *testing.T) {
 	}
 }
 
+func TestAPendingJoinRequestSurvivesReopenSoItIsNotSentTwice(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.db")
+	s := open(t, path)
+	// An invite that needs approval has no channel ID yet.
+	if err := s.SavePeer(ctx, 1, Peer{Name: "C", Ref: "+c", Pending: true}); err != nil {
+		t.Fatal(err)
+	}
+	p, found, err := open(t, path).Peer(ctx, 1, "C")
+	if err != nil || !found || !p.Pending || p.ChannelID != 0 || p.Ref != "+c" {
+		t.Fatalf("peer = %+v found=%v err=%v", p, found, err)
+	}
+	if _, found, _ := s.Peer(ctx, 2, "C"); found {
+		t.Fatal("user 2 sees user 1's source")
+	}
+}
+
+func TestAPeerIsFoundByChannelIDOnceItIsKnown(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "s.db"))
+	_ = s.SavePeer(ctx, 1, Peer{Name: "C", Ref: "+c", Pending: true})
+	if err := s.SavePeer(ctx, 1, Peer{Name: "C", Ref: "+c", ChannelID: 1003}); err != nil {
+		t.Fatal(err)
+	}
+	name, public, found, err := s.PeerName(ctx, 1, 1003)
+	if err != nil || !found || name != "C" || public {
+		t.Fatalf("name=%q public=%v found=%v err=%v", name, public, found, err)
+	}
+	if p, _, _ := s.Peer(ctx, 1, "C"); p.Pending {
+		t.Fatal("pending flag kept after approval")
+	}
+}
+
 func TestARunThatDidNotEndCleanlyIsReportedOnTheNextStart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "s.db")
 	s := open(t, path)
@@ -106,6 +137,17 @@ func TestARunThatDidNotEndCleanlyIsReportedOnTheNextStart(t *testing.T) {
 	}
 	if unclean, _ := s.BeginRun(ctx, 2); unclean {
 		t.Fatal("user 2 inherited user 1's run state")
+	}
+}
+
+func TestPeersListsOnlyTheUsersOwnSources(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "s.db"))
+	_ = s.SavePeer(ctx, 1, Peer{Name: "B", Ref: "+b", ChannelID: 1002})
+	_ = s.SavePeer(ctx, 1, Peer{Name: "A", Ref: "@a", ChannelID: 1001, Public: true})
+	_ = s.SavePeer(ctx, 2, Peer{Name: "Z", Ref: "@z", ChannelID: 1001})
+	ps, err := s.Peers(ctx, 1)
+	if err != nil || len(ps) != 2 || ps[0].Name != "A" || ps[1].Name != "B" {
+		t.Fatalf("peers = %+v err=%v", ps, err)
 	}
 }
 

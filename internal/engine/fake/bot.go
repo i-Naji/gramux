@@ -158,3 +158,15 @@ func (e *Engine) WatchBot(_ context.Context, a engine.Account, bot string) (<-ch
 		delete(e.watches, ch)
 	}, nil
 }
+
+// BotChanged tells every watch that a bot's chat changed.
+func (e *Engine) BotChanged() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for ch := range e.watches {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}

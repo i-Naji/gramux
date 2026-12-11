@@ -9,6 +9,32 @@ import (
 	"time"
 )
 
+// Research is the read and membership surface used by a research job.
+// Resolve, Membership, Search, History, Link and Fetch are reads. Join and
+// Send mutate Telegram.
+type Research interface {
+	// Resolve takes the owner's reference, "@handle" or "+invitehash", and
+	// returns the stable name every other call uses for the peer. Which
+	// references an owner may name is decided above the engine.
+	Resolve(ctx context.Context, a Account, ref string) (peer string, err error)
+	Membership(ctx context.Context, a Account, peer string) (Membership, error)
+	Join(ctx context.Context, a Account, peer string) (JoinOutcome, error)
+	Search(ctx context.Context, a Account, peer, term string) ([]Message, error)
+	History(ctx context.Context, a Account, peer string, c Cursor) (Page, error)
+	// Link asks the engine for the message's link. It is a separate call
+	// because both real engines need a request per message for it, so the
+	// job asks only for messages it will cite.
+	Link(ctx context.Context, a Account, ref MsgRef) (string, error)
+	// Fetch re-reads messages by ID. gone lists the ones Telegram no longer
+	// has, which is how a retained copy learns of a deletion it missed.
+	Fetch(ctx context.Context, a Account, refs []MsgRef) (found []Message, gone []MsgRef, err error)
+	// Send posts text to the account's own Saved Messages under an
+	// identifier the caller stored beforehand, and returns the message ID.
+	// FloodWait, ErrDenied and ErrRejected mean it was not applied. Any
+	// other error leaves the outcome unknown.
+	Send(ctx context.Context, a Account, id int64, text string) (msgID int, err error)
+}
+
 // Login connects an account to Telegram by QR code. The owner scans the
 // code with a Telegram app that is already signed in; no phone number or
 // login code passes through the service.
@@ -220,6 +246,9 @@ type Details interface {
 // Library reads what is neither a chat of the list nor a search in one:
 // posts of public channels by hashtag, and the parts of Saved Messages.
 type Library interface {
+	// SearchPosts finds posts of public channels that carry a hashtag. It
+	// never pays for a search.
+	SearchPosts(ctx context.Context, a Account, hashtag, cursor string, limit int) (GlobalPage, error)
 	// SavedChats lists the parts of Saved Messages, chatID being the
 	// account's chat with itself; any other chat is ErrRejected.
 	SavedChats(ctx context.Context, a Account, chatID, cursor string, limit int) (SavedPage, error)
