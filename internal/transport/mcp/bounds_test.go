@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/app"
+	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -28,8 +29,8 @@ func TestSessionBound(t *testing.T) {
 func TestCatalogMatchesTypedTools(t *testing.T) {
 	// A token with a bot and a person, whose sends wait for approval, has
 	// every tool.
-	svc := &app.Service{}
-	s := server(svc, app.Grant{Tenant: "T", Accounts: []string{"bot", "me"}, Scopes: app.Scopes}, everything)
+	svc := &app.Service{Bots: map[engine.Account]bool{{Tenant: "T", User: "bot"}: true}}
+	s := server(svc, app.Grant{Tenant: "T", Accounts: []string{"bot", "me"}, Scopes: app.Scopes, Approve: []string{"send"}}, everything)
 	for name := range s.inputs {
 		if !known(name) {
 			t.Error(name)

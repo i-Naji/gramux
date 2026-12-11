@@ -3,13 +3,16 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/i-Naji/gramux/internal/actions"
+	"github.com/i-Naji/gramux/internal/approval"
 	"github.com/i-Naji/gramux/internal/audit"
+	"github.com/i-Naji/gramux/internal/botstore"
 	"github.com/i-Naji/gramux/internal/caps"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/jobs"
@@ -54,12 +57,36 @@ type Service struct {
 
 	// doing holds the chats ShowDoing is at work in.
 	doing sync.Map
+	// Bots are the accounts that are bots. Their tools come in stages;
+	// see botTools.
+	Bots map[engine.Account]bool
+	// Approvals keeps writes waiting for the owner; ApprovalBot posts their
+	// cards, which wait ApprovalWindow.
+	Approvals      *approval.Store
+	ApprovalBot    engine.Account
+	ApprovalWindow time.Duration
 	// Caps counts writes against AccountCaps and each grant's caps. Nil
 	// caps nothing.
 	Caps        *caps.Store
 	AccountCaps map[engine.Account]caps.Limits
+	// ApprovalsByClient lets a caller's own MCP client ask the person to
+	// approve, where the client can; the card waits as well.
+	ApprovalsByClient bool
+	// ApprovalsInSaved posts approval cards of user accounts to the
+	// account's own Saved Messages, answered by a reply, instead of
+	// through the approval bot.
+	ApprovalsInSaved bool
+	// gramuxSent holds messages Gramux sent to accounts' own chats.
+	gramuxSent sync.Map
 	// Jitter is the most each account waits, at random, before a message.
 	Jitter map[engine.Account]time.Duration
+	// OwnerBot is the bot account agents with the owner scope reach the
+	// owner through.
+	OwnerBot engine.Account
+	// BotWriter writes as bot accounts.
+	BotWriter BotWriter
+	// BotStore keeps what bot accounts receive; their reads come from it.
+	BotStore *botstore.Store
 	// Audit keeps writes and refusals. It may be nil.
 	Audit *audit.Store
 	// aliases holds the chats "me" and "@username" resolved to: see ResolveChat.
@@ -155,6 +182,9 @@ func (s *Service) Start(ctx context.Context, g Grant, r Request) (job Job, creat
 		s.audit("research start", g, engine.Account{Tenant: g.Tenant, User: r.Account}, err,
 			"source", strings.Join(r.Sources, ","), "action", job.ID)
 	}()
+	if s.Bots[engine.Account{Tenant: g.Tenant, User: r.Account}] {
+		return Job{}, false, fmt.Errorf("%w: %s is a bot account; bots cannot search channels", ErrUnsupported, r.Account)
+	}
 
 	if !g.Can(ScopeResearch) {
 		return Job{}, false, ErrForbidden

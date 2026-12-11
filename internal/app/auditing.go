@@ -21,6 +21,8 @@ var audited = map[string]bool{
 	"poll close": true, "poll send": true, "poll vote": true, "scheduled change": true, "table send": true,
 	"unpin all": true, "file download": true, "profile photo download": true, "chat export": true,
 	"bot send": true, "bot start": true, "bot press": true, "research start": true, "research cancel": true,
+	"commands set": true, "approval requested": true, "approval approved": true, "approval denied": true,
+	"approval expired": true, "owner notify": true, "owner ask": true, "owner status": true, "inline answer": true, "join decide": true,
 }
 
 // Audited reports whether every call of a use case is audited.

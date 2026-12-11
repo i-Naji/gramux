@@ -319,6 +319,7 @@ func accountChecks(ctx context.Context, o Options, cfg *config.Config, base stri
 		return append(out, Check{Name: "accounts", Status: Fail, Detail: fmt.Sprintf("/admin/accounts answered %d", code)})
 	}
 	out = append(out, Check{Name: "accounts", Status: OK, Detail: "owner " + own.Name + " sees " + strings.Join(listed.Accounts, ", ")})
+	out = append(out, botChecks(ctx, o, base, token)...)
 	if !o.LoginState {
 		return append(out, Check{Name: "login state", Status: Skipped, Detail: "pass --login-state to ask (it may connect idle accounts)"})
 	}
@@ -493,6 +494,11 @@ func Summary(ctx context.Context, path string, timeout time.Duration) (lines []s
 		}
 		auth := "managed login"
 		switch {
+		case a.IsBot():
+			auth = "bot (token file " + a.BotToken + "; pair its owner with gramux login)"
+			if _, err := os.Stat(a.BotToken); err != nil {
+				auth = "bot, but its token file " + a.BotToken + " is missing"
+			}
 		case a.Session != nil && a.Session.TData != "":
 			auth = "Telegram Desktop data (in place)"
 		case a.Session != nil:
@@ -546,4 +552,50 @@ func Summary(ctx context.Context, path string, timeout time.Duration) (lines []s
 func accountKey(a config.Account) (k struct{ Tenant, User string }) {
 	k.Tenant, k.User = a.Tenant, a.ID
 	return k
+}
+
+// botChecks says how each bot account's connection is doing: connected,
+// paired with its owner, and hearing updates.
+func botChecks(ctx context.Context, o Options, base, token string) []Check {
+	var got struct {
+		Bots []struct {
+			Account    string    `json:"account"`
+			Connected  bool      `json:"connected"`
+			Username   string    `json:"username"`
+			Since      time.Time `json:"connected_since"`
+			LastUpdate time.Time `json:"last_update"`
+			Paired     bool      `json:"paired"`
+		} `json:"bots"`
+	}
+	code, err := getJSON(ctx, base+"/admin/bots", token, o.Timeout, &got)
+	if err != nil || code != http.StatusOK {
+		return nil // an older service: nothing to say
+	}
+	var out []Check
+	for _, b := range got.Bots {
+		c := Check{Name: "bot " + b.Account}
+		switch {
+		case !b.Connected:
+			c.Status, c.Detail = Fail, "not connected to Telegram"
+			c.Next = "check the token file and the service log; only one process may run a bot token"
+		case !b.Paired:
+			c.Status, c.Detail = Warn, "@"+b.Username+" is connected but has no owner"
+			c.Next = "gramux login --account " + b.Account + configArg(o.ConfigPath, o.Getenv)
+		default:
+			heard := "no update since it connected " + ago(b.Since)
+			if !b.LastUpdate.IsZero() {
+				heard = "last update " + ago(b.LastUpdate)
+			}
+			c.Status, c.Detail = OK, "@"+b.Username+" connected "+ago(b.Since)+", paired; "+heard
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+func ago(t time.Time) string {
+	if t.IsZero() {
+		return "at an unknown time"
+	}
+	return time.Since(t).Round(time.Second).String() + " ago"
 }

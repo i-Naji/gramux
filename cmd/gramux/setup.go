@@ -379,6 +379,7 @@ func (c *cli) setupNewLiveAccount(s *setup, p *prompter, required bool) error {
 		"QR code (scan with the Telegram app)",
 		"Telegram Desktop session (tdata folder)",
 		"Session string file",
+		"A bot (token from @BotFather): agents act as the bot, not as you",
 	}, 0)
 	if err != nil {
 		return err
@@ -427,6 +428,15 @@ func (c *cli) setupNewLiveAccount(s *setup, p *prompter, required bool) error {
 			return err
 		}
 		fmt.Fprintln(c.out, "Using a session in place shares it with the app it came from; if both connect at once Telegram may end it.")
+	case 3:
+		fmt.Fprintln(c.out, "Save the token from @BotFather in a file readable only by you (chmod 600). Gramux reads it when it connects.")
+		if auth.botToken, err = p.askValid("Path of the bot token file", "", func(v string) error {
+			_, err := authFlags{botToken: v}.account(tenant, "check")
+			return err
+		}); err != nil {
+			return err
+		}
+		fmt.Fprintln(c.out, "After serve starts, pair the bot with your own Telegram account: gramux login --account "+id)
 	}
 	a, err := auth.account(tenant, id)
 	if err != nil {
@@ -906,7 +916,11 @@ func (c *cli) nextSteps(ctx context.Context, s *setup, changed, running bool) {
 		accounts, _ := s.doc.Accounts()
 		for _, a := range accounts {
 			if a.Tenant == s.tenant && a.Session == nil && slices.Contains(s.accounts, a.ID) && !sessionSaved(s, a) {
-				step("connect %s by QR code: gramux login --account %s%s", a.ID, a.ID, cfgArg)
+				if a.IsBot() {
+					step("pair the bot %s with your own Telegram account: gramux login --account %s%s", a.ID, a.ID, cfgArg)
+				} else {
+					step("connect %s by QR code: gramux login --account %s%s", a.ID, a.ID, cfgArg)
+				}
 			}
 		}
 	}

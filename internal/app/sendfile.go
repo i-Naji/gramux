@@ -241,7 +241,7 @@ func (s *Service) ChatSendFile(ctx context.Context, g Grant, account, chat strin
 		if err != nil {
 			return ActionResult{}, err
 		}
-		msgID, err := s.Chats.SendFile(ctx, c.a, chat, id, up[0], in.Caption, o)
+		msgID, err := s.writer(c.a).SendFile(ctx, c.a, chat, id, up[0], in.Caption, o)
 		return ActionResult{MessageID: msgID, ScheduledFor: in.SendAt}, err
 	})
 }
@@ -263,7 +263,7 @@ func (s *Service) uploads(a engine.Account, chat string, files ...engine.OutFile
 		group.SetLimit(uploadsAtOnce)
 		for i, f := range files {
 			group.Go(func() (err error) {
-				got[i], err = s.Chats.Upload(ctx, a, chat, f)
+				got[i], err = s.writer(a).Upload(ctx, a, chat, f)
 				return err
 			})
 		}

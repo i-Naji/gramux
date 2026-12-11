@@ -142,10 +142,17 @@ func New(svc *app.Service, auth Auth, mcp http.Handler, store Pinger) http.Handl
 	get(rt, account+"/login", func(r *http.Request, g app.Grant, _ none) (any, error) {
 		return svc.LoginStatus(r.Context(), g, r.PathValue("account"))
 	})
+	post(rt, account+"/login/repair", func(r *http.Request, g app.Grant, _ none) (any, error) {
+		return svc.LoginRepair(r.Context(), g, r.PathValue("account"))
+	})
 	post(rt, account+"/login/password", func(r *http.Request, g app.Grant, b struct {
 		Password string `json:"password"`
 	}) (any, error) {
 		return svc.LoginPassword(r.Context(), g, r.PathValue("account"), b.Password)
+	})
+	get(rt, "/admin/bots", func(r *http.Request, g app.Grant, _ none) (any, error) {
+		bots, err := svc.BotHealth(r.Context(), g)
+		return map[string]any{"bots": bots}, err
 	})
 	for _, path := range []string{"/admin/accounts", "/admin/accounts/{account}", "/admin/stats"} {
 		rt.mux.HandleFunc("GET "+path, rt.with(func(w http.ResponseWriter, r *http.Request, g app.Grant) {
@@ -175,6 +182,7 @@ func New(svc *app.Service, auth Auth, mcp http.Handler, store Pinger) http.Handl
 			mcp.ServeHTTP(w, r.WithContext(app.WithGrant(r.Context(), g)))
 		})
 		rt.mux.Handle("/mcp", serve)
+		rt.mux.Handle("/mcp/session", serve)
 	}
 	return rt.mux
 }

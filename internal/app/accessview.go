@@ -63,7 +63,15 @@ func (s *Service) Access(g Grant) AccessView {
 			mode = "light"
 		}
 		kind := "user"
+		if s.Bots[engine.Account{Tenant: g.Tenant, User: id}] {
+			kind = "bot"
+		}
 		view := AccountView{ID: id, Kind: kind, Mode: mode}
+		if kind == "bot" && s.BotWriter != nil {
+			if name := s.BotWriter.BotUsername(engine.Account{Tenant: g.Tenant, User: id}); name != "" {
+				view.Link = "https://t.me/" + name
+			}
+		}
 		v.Accounts = append(v.Accounts, view)
 	}
 	if len(g.Accounts) == 1 {

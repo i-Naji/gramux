@@ -196,7 +196,7 @@ func (s *Service) PollSend(ctx context.Context, g Grant, account, chat string, i
 		SendAt time.Time `json:",omitzero"`
 	}{p, in.SendAt}
 	return s.journaled(ctx, g, a, "poll", chat, in.IdempotencyKey, request, func(id int64) (ActionResult, error) {
-		msgID, err := s.Chats.SendPoll(ctx, a, chat, id, p, o)
+		msgID, err := s.writer(a).SendPoll(ctx, a, chat, id, p, o)
 		return ActionResult{MessageID: msgID, ScheduledFor: in.SendAt}, err
 	})
 }

@@ -16,6 +16,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/i-Naji/gramux/internal/app"
@@ -40,7 +42,41 @@ type Account struct {
 	Caps *Caps `json:"caps,omitempty"`
 	// Mode defaults to light for external sessions and normal for managed logins.
 	Mode string `json:"mode,omitempty"`
+	// Kind is user (the default) or bot. A bot signs in with the token in
+	// bot_token_file, stays connected and is driven by its owner, paired
+	// with gramux login, and the users in AllowUsers.
+	Kind       string   `json:"kind,omitempty"`
+	BotToken   string   `json:"bot_token_file,omitempty"`
+	AllowUsers []string `json:"allow_users,omitempty"`
 }
+
+// Kinds of account.
+const (
+	KindUser = "user"
+	KindBot  = "bot"
+)
+
+// IsBot reports whether the account is a bot.
+func (a Account) IsBot() bool { return a.Kind == KindBot }
+
+// Approvals configures approval cards.
+type Approvals struct {
+	// Bot is the bot account that posts the cards, as its id or tenant/id.
+	Bot string `json:"bot,omitempty"`
+	// Elicit lets a client connected at /mcp/session ask the person to
+	// approve in the client itself, besides the card. Only for clients a
+	// person answers: an agent harness that accepts by itself would
+	// approve everything.
+	Elicit bool `json:"elicit,omitempty"`
+	// Via "saved_messages" posts the cards of user accounts to their own
+	// Saved Messages, answered by replying ok or no, with no bot needed.
+	Via string `json:"via,omitempty"`
+	// Minutes a card waits before it counts as denied; 0 means 10.
+	Minutes int `json:"minutes,omitempty"`
+}
+
+// ApprovalActions are the writes approval can gate.
+var ApprovalActions = []string{"send", "edit", "delete", "react", "admin"}
 
 // Caps limit an account's writes. JitterSeconds, when set, waits a random
 // time up to it before each message the account sends.
@@ -62,6 +98,7 @@ func (c *Config) AccountCaps() map[engine.Account]Caps {
 		switch {
 		case a.Caps != nil:
 			out[key] = *a.Caps
+		case a.IsBot():
 		case c.Caps != nil:
 			out[key] = *c.Caps
 		default:
@@ -76,6 +113,55 @@ func checkCaps(what string, l caps.Limits, jitter float64) error {
 		return fmt.Errorf("%s caps: counts are not negative and jitter_seconds is 0 to 60", what)
 	}
 	return nil
+}
+
+// ApprovalBot is the account that posts approval cards, if any.
+func (c *Config) ApprovalBot() (engine.Account, bool) {
+	if c.Approvals != nil && c.Approvals.Bot != "" {
+		return c.botNamed(c.Approvals.Bot)
+	}
+	return c.botNamed(c.OwnerBotName)
+}
+
+// OwnerBot is the bot account agents reach the owner through, if any.
+func (c *Config) OwnerBot() (engine.Account, bool) {
+	if c.OwnerBotName != "" {
+		return c.botNamed(c.OwnerBotName)
+	}
+	return c.ApprovalBot()
+}
+
+// botNamed finds a bot account by its id or tenant/id.
+func (c *Config) botNamed(name string) (engine.Account, bool) {
+	if name == "" {
+		return engine.Account{}, false
+	}
+	tenant, id, found := strings.Cut(name, "/")
+	for _, a := range c.AccountList {
+		if a.IsBot() && (found && a.Tenant == tenant && a.ID == id || !found && a.ID == name) {
+			return engine.Account{Tenant: a.Tenant, User: a.ID}, true
+		}
+	}
+	return engine.Account{}, false
+}
+
+// ApprovalsInSaved says approval cards go to Saved Messages.
+func (c *Config) ApprovalsInSaved() bool {
+	return c.Approvals != nil && c.Approvals.Via == "saved_messages"
+}
+
+// ApprovalWindow is how long a card waits.
+func (c *Config) ApprovalWindow() time.Duration {
+	if c.Approvals == nil || c.Approvals.Minutes <= 0 {
+		return 10 * time.Minute
+	}
+	return time.Duration(c.Approvals.Minutes) * time.Minute
+}
+
+// BotAccount is what the engine needs to run a bot account.
+type BotAccount struct {
+	TokenFile  string
+	AllowUsers []int64 // besides the paired owner
 }
 
 // SessionSource names an existing authorization: Telegram Desktop's tdata
@@ -117,14 +203,21 @@ type Token struct {
 	// SendTo lists the chats a caller with the send scope may send to, by
 	// id. There is no "*": every recipient is named.
 	SendTo []string `json:"send_to,omitempty"`
+	// Approve lists the writes that wait for the owner's approval: send,
+	// edit, delete, react. ApproveChats, when set, gates only those chats.
+	Approve      []string `json:"approve,omitempty"`
+	ApproveChats []string `json:"approve_chats,omitempty"`
 }
 
 // Config is the content of the file.
 type Config struct {
 	ActionDays int `json:"action_retention_days,omitempty"`
 	// AuditDays is how long the audit log keeps entries: 0 means 90 days.
-	AuditDays int    `json:"audit_retention_days,omitempty"`
-	Listen    string `json:"listen"`
+	AuditDays int `json:"audit_retention_days,omitempty"`
+	// BotDays is how long the messages bot accounts receive are kept: 0
+	// means 90 days.
+	BotDays int    `json:"bot_retention_days,omitempty"`
+	Listen  string `json:"listen"`
 	// AllowRemote permits a listen address that is not loopback. The
 	// service has no TLS of its own: put it behind something that does.
 	AllowRemote bool        `json:"allow_remote,omitempty"`
@@ -139,6 +232,13 @@ type Config struct {
 	// limit for the account.
 	Files  string `json:"files,omitempty"`
 	Mirror bool   `json:"mirror,omitempty"`
+	// Approvals says where approval cards go: a bot account, whose paired
+	// owner approves or denies.
+	Approvals *Approvals `json:"approvals,omitempty"`
+	// OwnerBot is the bot account through which agents reach the owner:
+	// approval cards, notify_owner, ask_owner and owner_wait. It is the
+	// approvals bot when not set.
+	OwnerBotName string `json:"owner_bot,omitempty"`
 	// Caps limit each user account's writes, unless the account sets its
 	// own. Without it DefaultCaps apply; {} caps nothing.
 	Caps      *Caps `json:"caps,omitempty"`
@@ -154,6 +254,8 @@ var botName = regexp.MustCompile(`^@[a-z0-9_]{3,32}$`)
 // Me in read_chats or send_to stands for each account's own chat: its Saved
 // Messages.
 const Me = app.Me
+
+var userID = regexp.MustCompile(`^user:[1-9][0-9]{0,18}$`)
 
 var chatID = regexp.MustCompile(`^(user|chat|channel):[1-9][0-9]{0,18}$`)
 
@@ -200,6 +302,9 @@ func Parse(raw []byte, path string) (*Config, error) {
 		c.Files = filepath.Join(filepath.Dir(c.Database), "files")
 	}
 	paths := []*string{&c.Database, &c.Sessions, &c.Files}
+	for i := range c.AccountList {
+		paths = append(paths, &c.AccountList[i].BotToken)
+	}
 	for _, a := range c.AccountList {
 		if s := a.Session; s != nil {
 			paths = append(paths, &s.TData, &s.PasscodeFile, &s.StringFile)
@@ -240,6 +345,23 @@ func (c *Config) MaxFile() int64 {
 	return int64(c.MaxFileMB) << 20
 }
 
+// Bots are the bot accounts.
+func (c *Config) Bots() map[engine.Account]BotAccount {
+	out := map[engine.Account]BotAccount{}
+	for _, a := range c.AccountList {
+		if !a.IsBot() {
+			continue
+		}
+		b := BotAccount{TokenFile: a.BotToken}
+		for _, u := range a.AllowUsers {
+			n, _ := strconv.ParseInt(strings.TrimPrefix(u, "user:"), 10, 64)
+			b.AllowUsers = append(b.AllowUsers, n)
+		}
+		out[engine.Account{Tenant: a.Tenant, User: a.ID}] = b
+	}
+	return out
+}
+
 // SessionSources are the accounts that use an existing authorization in
 // place.
 func (c *Config) SessionSources() map[engine.Account]SessionSource {
@@ -257,6 +379,9 @@ func (c *Config) Light() map[engine.Account]bool {
 	out := map[engine.Account]bool{}
 	for _, a := range c.AccountList {
 		_, imported := os.Stat(filepath.Join(c.Sessions, a.Tenant, a.ID+".session.imported"))
+		if a.IsBot() {
+			continue // a bot stays connected for its updates
+		}
 		if a.Mode == "light" || a.Mode == "" && (a.Session != nil || imported == nil) {
 			out[engine.Account{Tenant: a.Tenant, User: a.ID}] = true
 		}
@@ -286,6 +411,25 @@ func (c *Config) check() error {
 				return err
 			}
 		}
+	}
+	if c.OwnerBotName != "" {
+		if _, ok := c.botNamed(c.OwnerBotName); !ok {
+			return fmt.Errorf("owner_bot %q is not a bot account of this instance", c.OwnerBotName)
+		}
+	}
+	if c.Approvals != nil && c.Approvals.Via != "" && c.Approvals.Via != "saved_messages" && c.Approvals.Via != "bot" {
+		return fmt.Errorf("approvals.via is bot or saved_messages, not %q", c.Approvals.Via)
+	}
+	if c.Approvals != nil && c.Approvals.Bot != "" {
+		if _, ok := c.ApprovalBot(); !ok {
+			return fmt.Errorf("approvals.bot %q is not a bot account of this instance", c.Approvals.Bot)
+		}
+		if c.Approvals.Minutes < 0 || c.Approvals.Minutes > 1440 {
+			return fmt.Errorf("approvals.minutes must be 0 (default, 10) or 1..1440")
+		}
+	}
+	if c.BotDays < 0 || c.BotDays > 3650 {
+		return fmt.Errorf("bot_retention_days must be 0 (default, 90 days) or 1..3650")
 	}
 	if c.AuditDays < 0 || c.AuditDays > 3650 {
 		return fmt.Errorf("audit_retention_days must be 0 (default, 90 days) or 1..3650")
@@ -337,6 +481,30 @@ func (c *Config) check() error {
 		accounts[key] = true
 		if a.Mode != "" && a.Mode != "normal" && a.Mode != "light" {
 			return fmt.Errorf("account %s: invalid mode", key)
+		}
+		switch a.Kind {
+		case "", KindUser:
+			if a.BotToken != "" || len(a.AllowUsers) > 0 {
+				return fmt.Errorf("account %s: bot_token_file and allow_users go with kind bot", key)
+			}
+		case KindBot:
+			switch {
+			case c.Engine != EngineGotd:
+				return fmt.Errorf("account %s: bot accounts need the gotd engine", key)
+			case a.BotToken == "":
+				return fmt.Errorf("account %s: a bot needs bot_token_file, the file holding the token from @BotFather", key)
+			case a.Session != nil:
+				return fmt.Errorf("account %s: a bot signs in with its token; leave out session", key)
+			case a.Mode == "light":
+				return fmt.Errorf("account %s: a bot stays connected to receive messages; leave out mode or set normal", key)
+			}
+			for _, u := range a.AllowUsers {
+				if !userID.MatchString(u) {
+					return fmt.Errorf("account %s: allow_users %q is not a person's id such as user:123", key, u)
+				}
+			}
+		default:
+			return fmt.Errorf("account %s: kind is user or bot", key)
 		}
 	}
 	c.grants = map[string]app.Grant{}
@@ -401,6 +569,25 @@ func (c *Config) check() error {
 			}
 		}
 		g.SendTo = t.SendTo
+		for _, act := range t.Approve {
+			if !slices.Contains(ApprovalActions, act) {
+				return fmt.Errorf("token %s: approve %q: approval gates send, edit, delete or react", t.Name, act)
+			}
+		}
+		for _, ch := range t.ApproveChats {
+			if !app.IsAlias(ch) && !app.IsFolder(ch) && !chatID.MatchString(ch) {
+				return fmt.Errorf("token %s: approve_chats %q is not a chat id such as user:123, me or @username", t.Name, ch)
+			}
+		}
+		if len(t.ApproveChats) > 0 && len(t.Approve) == 0 {
+			return fmt.Errorf("token %s: approve_chats goes with approve", t.Name)
+		}
+		if len(t.Approve) > 0 {
+			if _, ok := c.ApprovalBot(); !ok && !c.ApprovalsInSaved() {
+				return fmt.Errorf("token %s: approve needs approvals.bot, a bot account whose paired owner approves, or approvals.via \"saved_messages\"", t.Name)
+			}
+		}
+		g.Approve, g.ApproveChats = t.Approve, t.ApproveChats
 		if t.Caps != nil {
 			g.Caps = *t.Caps
 		}
@@ -410,6 +597,15 @@ func (c *Config) check() error {
 				return fmt.Errorf("token %s: expires_at %q is not an RFC 3339 time", t.Name, t.ExpiresAt)
 			}
 			g.Expires = at
+		}
+		if g.Can(app.ScopeOwner) {
+			bot, ok := c.OwnerBot()
+			if !ok {
+				return fmt.Errorf("token %s: the owner scope needs owner_bot, a bot account paired with the owner", t.Name)
+			}
+			if bot.Tenant != t.Tenant {
+				return fmt.Errorf("token %s: the owner bot %s is in another tenant", t.Name, bot)
+			}
 		}
 		if g.Can(app.ScopeDelete) && len(t.SendTo) == 0 {
 			return fmt.Errorf("token %s: the %s scope deletes in the chats on send_to; list them", t.Name, app.ScopeDelete)

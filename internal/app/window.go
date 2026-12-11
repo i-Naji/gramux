@@ -77,7 +77,7 @@ func (s *Service) windowRead(ctx context.Context, a engine.Account, chat string,
 		if before == 0 {
 			ask.BeforeDate = q.Until
 		}
-		page, err := s.Chats.ChatHistory(ctx, a, chat, ask)
+		page, err := s.source(a).ChatHistory(ctx, a, chat, ask)
 		if err != nil {
 			return ChatView{}, err
 		}

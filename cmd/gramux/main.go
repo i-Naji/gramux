@@ -420,6 +420,7 @@ func (c *cli) loginCmd(ctx context.Context, args []string) error {
 	url := fs.String("url", "", "address of the running service (default from the configuration, else http://127.0.0.1:8787)")
 	account := fs.String("account", "", "account id, as in the configuration")
 	tokenFile := fs.String("token-file", "", "file holding a token with the accounts scope")
+	repair := fs.Bool("repair", false, "bot accounts: forget the paired owner and pair again")
 	if done, err := parse(fs, args); done {
 		return err
 	}
@@ -453,7 +454,7 @@ func (c *cli) loginCmd(ctx context.Context, args []string) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	return login(ctx, loginOptions{
-		URL: base, Account: *account, Token: token, Poll: 2 * time.Second, Out: c.out, Password: askPassword(c.out),
+		URL: base, Account: *account, Token: token, Poll: 2 * time.Second, Out: c.out, Password: askPassword(c.out), Repair: *repair,
 	})
 }
 

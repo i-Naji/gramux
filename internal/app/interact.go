@@ -105,6 +105,10 @@ type ActionResult struct {
 	MessageID int  `json:"message_id,omitempty"` // the message sent
 	// MessageIDs are the messages a forward made, in the order asked.
 	MessageIDs []int `json:"message_ids,omitempty"`
+	// ApprovalID, with State pending_approval, is the owner's approval the
+	// write waits for until Expires: see approval_status.
+	ApprovalID string    `json:"approval_id,omitempty"`
+	Expires    time.Time `json:"expires_at,omitzero"`
 	// ScheduledFor is when Telegram sends a message left for later; its
 	// MessageID is then its number among the scheduled ones.
 	ScheduledFor time.Time              `json:"scheduled_for,omitzero"`

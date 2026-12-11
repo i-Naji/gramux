@@ -51,6 +51,24 @@ func (s *Service) ResolveChat(ctx context.Context, g Grant, account, alias strin
 		return "", bad("chat", "is an id such as user:123, me, or a username such as @name")
 	}
 	key := aliasKey{a, aliasKeyOf(alias)}
+	if alias == Me && s.Bots[a] {
+		// A bot's "me" is its owner's chat with it. The owner can change
+		// with a new pairing, so it is looked up every time and the
+		// remembered value follows it.
+		if s.BotStore == nil {
+			return "", ErrUnsupported
+		}
+		owner, ok, err := s.BotStore.Owner(ctx, a)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			s.aliases.Delete(key)
+			return "", &InputError{Field: "chat", Problem: "is me, but the bot " + account + " has no paired owner yet: the owner runs gramux login --account " + account}
+		}
+		s.aliases.Store(key, owner)
+		return owner, nil
+	}
 	if v, ok := s.aliases.Load(key); ok {
 		return v.(string), nil
 	}
@@ -101,7 +119,7 @@ func (g Grant) lists(name string) bool {
 // Aliases are the aliases on the grant's chat lists.
 func (g Grant) Aliases() []string {
 	var out []string
-	for _, c := range append(slices.Clone(g.ReadChats), g.SendTo...) {
+	for _, c := range append(append(slices.Clone(g.ReadChats), g.SendTo...), g.ApproveChats...) {
 		if IsAlias(c) && !slices.Contains(out, aliasKeyOf(c)) {
 			out = append(out, aliasKeyOf(c))
 		}
@@ -143,6 +161,6 @@ func (s *Service) withAliases(g Grant, a engine.Account) Grant {
 		}
 		return out
 	}
-	g.ReadChats, g.SendTo = swap(g.ReadChats), swap(g.SendTo)
+	g.ReadChats, g.SendTo, g.ApproveChats = swap(g.ReadChats), swap(g.SendTo), swap(g.ApproveChats)
 	return g
 }

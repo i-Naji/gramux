@@ -47,7 +47,7 @@ func (s *Service) ChatWait(ctx context.Context, g Grant, account, chat string, q
 		return WaitView{}, bad("wait_seconds", "must not be negative")
 	}
 	seconds := size(q.WaitSeconds, DefaultChatWait, MaxChatWait)
-	ms, newest, err := s.Chats.WaitMessages(ctx, a, chat, q.AfterID, time.Duration(seconds)*time.Second)
+	ms, newest, err := s.source(a).WaitMessages(ctx, a, chat, q.AfterID, time.Duration(seconds)*time.Second)
 	if err != nil {
 		return WaitView{}, err
 	}

@@ -44,7 +44,7 @@ type Spend struct {
 	// Count is how many writes it is, 1 when zero.
 	Count int
 	// Known says the target is never a new recipient: the account's own
-	// chat.
+	// chat, or a bot's owner.
 	Known bool
 }
 

@@ -27,6 +27,8 @@ type loginOptions struct {
 	Out     io.Writer
 	// Password asks the owner for the two-step verification password.
 	Password func() (string, error)
+	// Repair forgets a bot's paired owner first, to pair someone else.
+	Repair bool
 }
 
 // drawQR writes text as a QR code in half-height blocks, light on dark with a
@@ -112,14 +114,21 @@ func login(ctx context.Context, o loginOptions) error {
 	}
 	shown, waiting := "", false
 	path := "/login"
+	if o.Repair {
+		path = "/login/repair"
+	}
 	for {
 		st, err := o.call(ctx, http.MethodPost, path, nil)
-		path = "/login"
+		path = "/login" // repair once, then follow the pairing
 		if err != nil {
 			return err
 		}
 		switch st.State {
 		case engine.LoginDone:
+			if strings.HasPrefix(st.Reason, "paired with ") {
+				p("%s is %s. To pair someone else: gramux login --account %s --repair", o.Account, st.Reason, o.Account)
+				return nil
+			}
 			p("%s is connected.", o.Account)
 			return nil
 		case engine.LoginPassword:

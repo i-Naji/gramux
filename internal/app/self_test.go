@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/i-Naji/gramux/internal/app"
+	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/fake"
 )
 
@@ -96,5 +97,22 @@ func TestUsernamesOnAGrantResolveToTheirChats(t *testing.T) {
 	}
 	if got := friend.Aliases(); len(got) != 1 || got[0] != "@alice" {
 		t.Errorf("aliases %v", got)
+	}
+}
+
+func TestABotAccountRefusesToolsItCannotServeYet(t *testing.T) {
+	w := sendWorld(t)
+	w.svc.Bots = map[engine.Account]bool{{Tenant: "T1", User: "U1"}: true}
+	// Without a store of what the bot received, even reads are refused.
+	if _, err := w.svc.ChatRead(ctx, reader, "U1", "user:501", app.HistoryQuery{}); !errors.Is(err, app.ErrUnsupported) {
+		t.Errorf("read on a bot without its store: %v", err)
+	}
+	lister := reader
+	lister.Scopes = []string{app.ScopeChats, app.ScopeRead}
+	if _, err := w.svc.Inbox(ctx, lister, "U1", app.InboxQuery{}); !errors.Is(err, app.ErrUnsupported) {
+		t.Errorf("inbox on a bot: %v", err)
+	}
+	if v := w.svc.Access(reader); v.Accounts[0].Kind != "bot" {
+		t.Errorf("access kind: %+v", v.Accounts)
 	}
 }

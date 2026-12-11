@@ -232,6 +232,8 @@ func (c *cli) accessAdd(args []string) error {
 	tenant := fs.String("tenant", "", "tenant of the accounts, when an id is in several")
 	rotate := fs.Bool("rotate", false, "make a new token; the old one stops working after serve restarts")
 	replace := fs.Bool("replace-access", false, "change the permissions of an existing access")
+	approvalBot := fs.String("approval-bot", "", "the bot account that posts approval cards to its paired owner (sets approvals.bot)")
+	ownerBot := fs.String("owner-bot", "", "the bot account agents reach you through (sets owner_bot)")
 	dry := fs.Bool("dry-run", false, "show the change and write nothing")
 	var af accessFlags
 	af.register(fs)
@@ -259,6 +261,23 @@ func (c *cli) accessAdd(args []string) error {
 		return err
 	}
 	ch := &configfile.Change{Doc: doc, Now: c.now}
+	if *ownerBot != "" {
+		if err := doc.Root().Set("owner_bot", *ownerBot); err != nil {
+			return err
+		}
+	}
+	if *approvalBot != "" {
+		cards, err := doc.Root().Child("approvals")
+		if err != nil {
+			return err
+		}
+		if err := cards.Set("bot", *approvalBot); err != nil {
+			return err
+		}
+		if err := doc.Root().SetChild("approvals", cards); err != nil {
+			return err
+		}
+	}
 	got, err := ensureAccess(ch, req, *rotate, *replace)
 	if err != nil {
 		return err

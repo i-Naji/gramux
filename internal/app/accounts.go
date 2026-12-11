@@ -47,6 +47,23 @@ func (s *Service) LoginStart(ctx context.Context, g Grant, account string) (engi
 	return s.Login.StartLogin(ctx, a)
 }
 
+// LoginRepair forgets a bot account's paired owner and offers a new pairing
+// link. It is an owner's call, like every login call.
+func (s *Service) LoginRepair(ctx context.Context, g Grant, account string) (engine.LoginState, error) {
+	a, err := s.loginAccount(g, account)
+	if err != nil {
+		return engine.LoginState{}, err
+	}
+	u, ok := s.Login.(engine.Unpairer)
+	if !ok {
+		return engine.LoginState{}, ErrUnsupported
+	}
+	if err := u.Unpair(ctx, a); err != nil {
+		return engine.LoginState{}, err
+	}
+	return s.Login.StartLogin(ctx, a)
+}
+
 // LoginStatus reports where an account's login stands.
 func (s *Service) LoginStatus(ctx context.Context, g Grant, account string) (engine.LoginState, error) {
 	a, err := s.loginAccount(g, account)

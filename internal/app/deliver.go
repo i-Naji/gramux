@@ -90,6 +90,7 @@ func (s *Service) journaled(ctx context.Context, g Grant, a engine.Account, kind
 		return ActionResult{}, err
 	}
 	res.ActionID, res.Bot, res.Chat, res.State = act.ID, target, target, ActionDone
+	s.noteSent(a, target, append([]int{res.MessageID}, res.MessageIDs...)...)
 	if res.Messages == nil {
 		res.Messages = []ChatMessage{}
 	}

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -27,6 +28,10 @@ func (s *Service) later(ctx context.Context, g Grant, a engine.Account, chat str
 	o := engine.SendOptions{ReplyTo: replyTo, At: at}
 	if replyTo < 0 {
 		return o, bad("reply_to", "must not be negative")
+	}
+	if s.replyToCard(ctx, a, chat, replyTo) {
+		// Only the owner answers an approval card.
+		return o, fmt.Errorf("%w: that message is an approval card; only the owner answers it", ErrForbidden)
 	}
 	if at.IsZero() {
 		return o, nil

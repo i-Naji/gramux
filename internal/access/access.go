@@ -39,8 +39,12 @@ type Request struct {
 	Sources   []string // research: @handle, t.me or invite links
 	Bots      []string // interact: @name
 	Scopes    []string // custom
-	// Separate opt-ins.
-	Join, Deliver, Files, Admin bool
+	// Separate opt-ins. Owner lets the agent reach the owner through the
+	// owner bot.
+	Join, Deliver, Files, Owner, Admin bool
+	// Approve lists the writes that wait for the owner's approval, in
+	// ApproveChats only when that is set.
+	Approve, ApproveChats []string
 	// Caps limit the access's writes; zero is no cap of its own.
 	Caps caps.Limits
 	// Expires, when set, is when the access stops working.
@@ -118,6 +122,9 @@ func Token(r Request, hash string) (config.Token, error) {
 		}
 		add(app.ScopeDeliver)
 	}
+	if r.Owner {
+		add(app.ScopeOwner)
+	}
 	if r.Admin {
 		add(app.ScopeAdmin)
 	}
@@ -128,6 +135,18 @@ func Token(r Request, hash string) (config.Token, error) {
 		add(app.ScopeFiles)
 	}
 	t.Scopes = scopes
+	for _, act := range r.Approve {
+		if !slices.Contains(config.ApprovalActions, act) {
+			return t, fmt.Errorf("approve %q: approval gates send, edit, delete or react", act)
+		}
+	}
+	if len(r.ApproveChats) > 0 && len(r.Approve) == 0 {
+		return t, errors.New("approve chats go with approve")
+	}
+	if err := checkChats("approve chats", r.ApproveChats, false); err != nil {
+		return t, err
+	}
+	t.Approve, t.ApproveChats = slices.Clone(r.Approve), slices.Clone(r.ApproveChats)
 	if r.Caps.PerHour < 0 || r.Caps.PerDay < 0 || r.Caps.NewPerDay < 0 || r.Caps.Deletes < 0 {
 		return t, errors.New("a cap is not negative")
 	}
@@ -252,8 +271,18 @@ func Describe(t config.Token) string {
 	if len(t.Bots) > 0 {
 		parts = append(parts, "bots "+list(t.Bots))
 	}
+	if slices.Contains(t.Scopes, app.ScopeOwner) {
+		parts = append(parts, "can message and ask you through your bot")
+	}
 	if slices.Contains(t.Scopes, app.ScopeAdmin) {
 		parts = append(parts, "can manage contacts, folders, groups, topics and the profile")
+	}
+	if len(t.Approve) > 0 {
+		where := ""
+		if len(t.ApproveChats) > 0 {
+			where = " in " + list(t.ApproveChats)
+		}
+		parts = append(parts, "your approval needed to "+strings.Join(t.Approve, ", ")+where)
 	}
 	if c := t.Caps; c != nil {
 		var limits []string
@@ -281,7 +310,7 @@ func list(items []string) string {
 	for i, c := range items {
 		named[i] = c
 		if c == app.Me {
-			named[i] = "me (your Saved Messages)"
+			named[i] = "me (your Saved Messages, or your chat with a bot account)"
 		}
 	}
 	items = named
@@ -343,7 +372,9 @@ func Same(a, b config.Token) bool {
 	return a.Name == b.Name && a.Tenant == b.Tenant &&
 		slices.Equal(norm(a.Accounts), norm(b.Accounts)) && slices.Equal(norm(a.Scopes), norm(b.Scopes)) &&
 		slices.Equal(src(a.Sources), src(b.Sources)) && slices.Equal(norm(a.Bots), norm(b.Bots)) &&
-		slices.Equal(norm(a.ReadChats), norm(b.ReadChats)) && slices.Equal(norm(a.SendTo), norm(b.SendTo)) && a.ExpiresAt == b.ExpiresAt && capsOf(a) == capsOf(b)
+		slices.Equal(norm(a.ReadChats), norm(b.ReadChats)) && slices.Equal(norm(a.SendTo), norm(b.SendTo)) &&
+		slices.Equal(norm(a.Approve), norm(b.Approve)) && slices.Equal(norm(a.ApproveChats), norm(b.ApproveChats)) &&
+		a.ExpiresAt == b.ExpiresAt && capsOf(a) == capsOf(b)
 }
 
 func capsOf(t config.Token) caps.Limits {

@@ -22,6 +22,9 @@ const (
 	ScopeEvidence = "evidence"
 	// ScopeAccounts allows connecting an account to Telegram.
 	ScopeAccounts = "accounts"
+	// ScopeOwner allows talking to the owner through the owner bot:
+	// notify, ask and wait for their messages.
+	ScopeOwner = "owner"
 )
 
 var (
@@ -57,6 +60,10 @@ type Grant struct {
 	// SendTo lists the chats this caller may send to, by their id in the
 	// chat list. There is no "any".
 	SendTo []string
+	// Approve lists the writes that wait for the owner's approval, and
+	// ApproveChats, when set, the only chats where they wait.
+	Approve      []string `json:",omitempty"`
+	ApproveChats []string `json:",omitempty"`
 }
 
 // Can reports whether the grant carries a scope.
@@ -91,4 +98,4 @@ func (g Grant) source(ref string) bool {
 }
 
 // Scopes are all there are.
-var Scopes = []string{ScopeResearch, ScopeJoin, ScopeDeliver, ScopeEvidence, ScopeAccounts, ScopeInteract, ScopeChats, ScopeRead, ScopeFiles, ScopeSend, ScopeMark, ScopeDelete, ScopeContacts, ScopeOrganize, ScopeAdmin}
+var Scopes = []string{ScopeResearch, ScopeJoin, ScopeDeliver, ScopeEvidence, ScopeAccounts, ScopeInteract, ScopeChats, ScopeRead, ScopeFiles, ScopeSend, ScopeMark, ScopeDelete, ScopeContacts, ScopeOrganize, ScopeOwner, ScopeAdmin}

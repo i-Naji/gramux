@@ -9,11 +9,12 @@ import (
 )
 
 type editArgs struct {
-	Account   string `json:"account" jsonschema:"the Telegram account"`
-	Chat      string `json:"chat" jsonschema:"id, such as user:123"`
-	MessageID int    `json:"message_id"`
-	Text      string `json:"text"`
-	Format    string `json:"format,omitempty" jsonschema:"markdown or html"`
+	Account   string        `json:"account" jsonschema:"the Telegram account"`
+	Chat      string        `json:"chat" jsonschema:"id, such as user:123"`
+	MessageID int           `json:"message_id"`
+	Text      string        `json:"text"`
+	Buttons   [][]buttonArg `json:"buttons,omitempty" jsonschema:"bots: give again to keep them"`
+	Format    string        `json:"format,omitempty" jsonschema:"markdown or html"`
 }
 
 type deleteArgs struct {
@@ -47,7 +48,7 @@ func messageTools(s *toolbox, svc *app.Service, g app.Grant) {
 		Description: "Replaces the text of the person's own message. Only what they asked to change.",
 		Annotations: &mcp.ToolAnnotations{IdempotentHint: true, DestructiveHint: no(), OpenWorldHint: yes()},
 	}, func(ctx context.Context, in editArgs) (any, error) {
-		return svc.ChatEdit(ctx, g, in.Account, in.Chat, in.MessageID, app.EditRequest{Text: in.Text, Format: in.Format})
+		return svc.ChatEdit(ctx, g, in.Account, in.Chat, in.MessageID, app.EditRequest{Text: in.Text, Buttons: buttonsOf(in.Buttons), Format: in.Format})
 	})
 	tool(s, &mcp.Tool{
 		Name:        "message_react",

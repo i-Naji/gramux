@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/i-Naji/gramux/internal/app"
+	"github.com/i-Naji/gramux/internal/approval"
 	"github.com/i-Naji/gramux/internal/engine"
 )
 
@@ -42,6 +43,28 @@ func TestAdminNeedsItsScopeAndTheSendList(t *testing.T) {
 	}
 	if res, err := w.svc.Admin(ctx, admin, "U1", engine.AdminOp{Op: "invite_create", Chat: "chat:601", Request: true}); err != nil || res.Link == "" {
 		t.Errorf("invite: %+v %v", res, err)
+	}
+}
+
+func TestAnAdminWriteCanWaitForTheOwner(t *testing.T) {
+	w, f, _ := approvalWorld(t)
+	g := admin
+	g.Approve = []string{"admin"}
+	res, err := w.svc.Admin(ctx, g, "U1", engine.AdminOp{Op: "profile_set", About: "Building Gramux"})
+	if err != nil || res.State != "pending_approval" || w.eng.LastAdmin.Op != "" {
+		t.Fatalf("parked: %+v %v", res, err)
+	}
+	// Reading is never gated.
+	if res, err := w.svc.Admin(ctx, g, "U1", engine.AdminOp{Op: "sessions"}); err != nil || res.State != "done" {
+		t.Errorf("sessions: %+v %v", res, err)
+	}
+	w.svc.HandlePress(ctx, cardBot, cardPress(t, f, true))
+	if w.eng.LastAdmin.Op != "profile_set" || w.eng.LastAdmin.About != "Building Gramux" {
+		t.Errorf("after approval: %+v", w.eng.LastAdmin)
+	}
+	st, _ := w.svc.ApprovalStatus(ctx, g, res.ApprovalID, 0)
+	if st.State != approval.Approved {
+		t.Errorf("state: %+v", st)
 	}
 }
 

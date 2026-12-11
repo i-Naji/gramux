@@ -18,7 +18,9 @@ import (
 	"github.com/i-Naji/gramux"
 	"github.com/i-Naji/gramux/internal/actions"
 	"github.com/i-Naji/gramux/internal/app"
+	"github.com/i-Naji/gramux/internal/approval"
 	"github.com/i-Naji/gramux/internal/audit"
+	"github.com/i-Naji/gramux/internal/botstore"
 	"github.com/i-Naji/gramux/internal/caps"
 	"github.com/i-Naji/gramux/internal/chats"
 	"github.com/i-Naji/gramux/internal/config"
@@ -45,6 +47,7 @@ type instance struct {
 	fixture  *fake.Engine // set for the fixture engine
 	accounts []engine.Account
 	log      *slog.Logger
+	svc      *app.Service
 }
 
 func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*instance, error) {
@@ -83,6 +86,7 @@ func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*i
 
 	var eng engine.Research
 	var login engine.Login
+	var bots map[engine.Account]bool
 	var chat engine.Chats
 	switch cfg.Engine {
 	case config.EngineFixture:
@@ -106,6 +110,15 @@ func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*i
 		inst.live.Engine.TrackUsage = func(a engine.Account) bool { return inst.live.Idle > 0 || inst.live.Light[a] }
 		if inst.live.Idle > 0 || len(inst.live.Light) > 0 {
 			inst.live.Engine.Demand = inst.live.Demand
+		}
+		inst.live.BotStore = botstore.New(db, time.Now, time.Duration(cfg.BotDays)*24*time.Hour)
+		inst.live.Bots = map[engine.Account]gotd.BotAccount{}
+		for a, b := range cfg.Bots() {
+			inst.live.Bots[a] = gotd.BotAccount{TokenFile: b.TokenFile, AllowUsers: b.AllowUsers}
+		}
+		bots = map[engine.Account]bool{}
+		for a := range cfg.Bots() {
+			bots[a] = true
 		}
 		inst.live.Sources = map[engine.Account]gotd.AuthSource{}
 		for a, src := range cfg.SessionSources() {
@@ -139,6 +152,22 @@ func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*i
 	}
 	if inst.live != nil {
 		svc.Light = inst.live.Light
+		svc.Bots = bots
+		if len(bots) > 0 {
+			svc.BotStore = inst.live.BotStore
+			svc.BotWriter = inst.live
+		}
+		svc.Approvals = approval.New(db, time.Now)
+		svc.ApprovalsInSaved = cfg.ApprovalsInSaved()
+		svc.ApprovalsByClient = cfg.Approvals != nil && cfg.Approvals.Elicit
+		svc.ApprovalWindow = cfg.ApprovalWindow()
+		if bot, ok := cfg.OwnerBot(); ok {
+			svc.OwnerBot = bot
+		}
+		if bot, ok := cfg.ApprovalBot(); ok {
+			svc.ApprovalBot, svc.ApprovalWindow = bot, cfg.ApprovalWindow()
+			inst.live.OnApprovalPress = svc.HandlePress
+		}
 	}
 	if !features.Research {
 		inst.runner = nil
@@ -151,6 +180,7 @@ func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*i
 			svc.Jitter[a] = time.Duration(c.JitterSeconds * float64(time.Second))
 		}
 	}
+	inst.svc = svc
 	var auth httpapi.Auth = cfg
 	inst.handler = httpapi.New(svc, auth, mcpapi.New(svc), db)
 	return inst, nil
@@ -161,6 +191,21 @@ func (i *instance) close() { i.db.Close() }
 // work runs the job worker and the account connections until ctx ends.
 func (i *instance) work(ctx context.Context) {
 	var wg sync.WaitGroup
+	if i.svc != nil && i.svc.Approvals != nil {
+		// Cards nobody decided in time count as denied.
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(10 * time.Second):
+					i.svc.SweepApprovals(ctx)
+				}
+			}
+		}()
+	}
 	if i.runner != nil {
 		wg.Add(1)
 		go func() {

@@ -1,0 +1,123 @@
+package app_test
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/i-Naji/gramux/internal/app"
+	"github.com/i-Naji/gramux/internal/botstore"
+	"github.com/i-Naji/gramux/internal/engine"
+)
+
+var ownerBot = engine.Account{Tenant: "T1", User: "mybot"}
+
+var agentWithOwner = app.Grant{Name: "helper", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats, app.ScopeOwner}}
+
+func ownerWorld(t *testing.T) (*world, *fakeBotWriter) {
+	t.Helper()
+	w := sendWorld(t)
+	f := &fakeBotWriter{}
+	w.svc.BotWriter, w.svc.BotStore, w.svc.OwnerBot = f, botstore.New(w.db, w.clk.Now, 0), ownerBot
+	if _, err := w.db.Exec(`INSERT INTO bot_owner (tenant, account, owner_id, paired_at) VALUES ('T1', 'mybot', 42, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	return w, f
+}
+
+// owner writes to the bot or presses one of its buttons.
+func ownerSays(t *testing.T, w *world, id int, text string) {
+	t.Helper()
+	if err := w.svc.BotStore.Keep(ctx, ownerBot, []botstore.Incoming{{Chat: "user:42", Kind: "user",
+		Msg: engine.ChatMessage{ID: id, Date: w.clk.Now(), Text: text, FromID: "user:42"}}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNotifyTheOwnerOnce(t *testing.T) {
+	w, f := ownerWorld(t)
+	res, err := w.svc.NotifyOwner(ctx, agentWithOwner, app.OwnerMessage{Text: "**Digest ready**", Format: "markdown", IdempotencyKey: "n1"})
+	if err != nil || res.MessageID == 0 || f.lastChat != "user:42" || f.lastText != "Digest ready" {
+		t.Fatalf("notify: %+v %v %q", res, err, f.lastText)
+	}
+	if again, _ := w.svc.NotifyOwner(ctx, agentWithOwner, app.OwnerMessage{Text: "**Digest ready**", Format: "markdown", IdempotencyKey: "n1"}); !again.Repeated || f.sends != 1 {
+		t.Errorf("the same key notified twice: %+v", again)
+	}
+	noScope := agentWithOwner
+	noScope.Scopes = []string{app.ScopeChats}
+	if _, err := w.svc.NotifyOwner(ctx, noScope, app.OwnerMessage{Text: "x", IdempotencyKey: "n2"}); !errors.Is(err, app.ErrForbidden) {
+		t.Errorf("without the owner scope: %v", err)
+	}
+	elsewhere := agentWithOwner
+	elsewhere.Tenant = "T2"
+	if _, err := w.svc.NotifyOwner(ctx, elsewhere, app.OwnerMessage{Text: "x", IdempotencyKey: "n3"}); !errors.Is(err, app.ErrForbidden) {
+		t.Errorf("another tenant: %v", err)
+	}
+}
+
+func TestAskTheOwnerAndGetTheirAnswer(t *testing.T) {
+	w, f := ownerWorld(t)
+	ask := app.Ask{Question: "Send the digest to the team?", Options: []string{"Yes", "No"}, IdempotencyKey: "q1"}
+	v, err := w.svc.AskOwner(ctx, agentWithOwner, ask)
+	if err != nil || v.State != "waiting" || v.AskID == 0 || len(f.buttons) != 2 || f.buttons[1][0].Text != "No" {
+		t.Fatalf("asked: %+v %v %+v", v, err, f.buttons)
+	}
+	// The owner presses "No"; asking again with the key collects it without
+	// asking twice.
+	w.svc.BotStore.KeepPress(ctx, ownerBot, botstore.Press{Chat: "user:42", Message: v.AskID, FromID: "user:42", Data: f.buttons[1][0].Data})
+	again, err := w.svc.AskOwner(ctx, agentWithOwner, ask)
+	if err != nil || again.State != "answered" || again.Choice != "No" || *again.Index != 1 || f.sends != 1 {
+		t.Errorf("answered by a press: %+v %v, %d sends", again, err, f.sends)
+	}
+	// A question without options takes the owner's next message.
+	free, _ := w.svc.AskOwner(ctx, agentWithOwner, app.Ask{Question: "What should I call it?", IdempotencyKey: "q2"})
+	ownerSays(t, w, free.AskID+1, "Weekly brief")
+	answered, err := w.svc.AskOwner(ctx, agentWithOwner, app.Ask{Question: "What should I call it?", IdempotencyKey: "q2", WaitSeconds: 1})
+	if err != nil || answered.Text != "Weekly brief" {
+		t.Errorf("a typed answer: %+v %v", answered, err)
+	}
+	if _, err := w.svc.AskOwner(ctx, agentWithOwner, app.Ask{Question: "x", IdempotencyKey: "q3", Options: make([]string, 9)}); err == nil {
+		t.Error("nine options accepted")
+	}
+}
+
+func TestWaitForTheOwnersMessagesOnly(t *testing.T) {
+	w, _ := ownerWorld(t)
+	ownerSays(t, w, 5, "/digest")
+	w.svc.BotStore.KeepPress(ctx, ownerBot, botstore.Press{Chat: "user:42", Message: 3, FromID: "user:42", Data: "pick:a"})
+	w.svc.BotStore.KeepPress(ctx, ownerBot, botstore.Press{Chat: "user:42", Message: 3, FromID: "user:666", Data: "pick:b"})
+	v, err := w.svc.OwnerWait(ctx, agentWithOwner, 0, 0, 0)
+	if err != nil || len(v.Messages) != 1 || v.Messages[0].Text != "/digest" || len(v.Presses) != 1 || v.Presses[0].Data != "pick:a" {
+		t.Fatalf("owner wait: %+v %v", v, err)
+	}
+	if next, _ := w.svc.OwnerWait(ctx, agentWithOwner, v.NewestID, v.NextPress, 0); len(next.Messages)+len(next.Presses) != 0 {
+		t.Errorf("after the cursors: %+v", next)
+	}
+	// Without a paired owner the channel says so.
+	w.db.Exec(`DELETE FROM bot_owner`)
+	start := time.Now()
+	if _, err := w.svc.OwnerWait(ctx, agentWithOwner, 0, 0, 5); !errors.Is(err, app.ErrUnsupported) || time.Since(start) > time.Second {
+		t.Errorf("without an owner: %v", err)
+	}
+}
+
+func TestTheOwnersCommandsAndAStatusThatIsEdited(t *testing.T) {
+	w, f := ownerWorld(t)
+	ownerSays(t, w, 7, "/digest@helper_demo_bot last week")
+	ownerSays(t, w, 8, "just a note")
+	v, err := w.svc.OwnerWait(ctx, agentWithOwner, 0, 0, 0)
+	if err != nil || len(v.Commands) != 1 || v.Commands[0].Command != "digest" || v.Commands[0].Args != "last week" || v.Commands[0].MessageID != 7 {
+		t.Fatalf("commands: %+v %v", v.Commands, err)
+	}
+	first, err := w.svc.OwnerStatus(ctx, agentWithOwner, app.StatusRequest{Key: "digest", Text: "⏳ reading NAB"})
+	if err != nil || first.State != "sent" || f.sends != 1 {
+		t.Fatalf("first status: %+v %v", first, err)
+	}
+	second, err := w.svc.OwnerStatus(ctx, agentWithOwner, app.StatusRequest{Key: "digest", Text: "✅ done: 12 topics"})
+	if err != nil || second.State != "edited" || second.MessageID != first.MessageID || f.sends != 1 || f.editText != "✅ done: 12 topics" {
+		t.Errorf("second status: %+v %v %q", second, err, f.editText)
+	}
+	if _, err := w.svc.OwnerStatus(ctx, agentWithOwner, app.StatusRequest{Key: "no spaces", Text: "x"}); app.Code(err) != "invalid_request" {
+		t.Errorf("a bad key: %v", err)
+	}
+}

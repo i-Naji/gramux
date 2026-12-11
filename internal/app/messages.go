@@ -2,8 +2,10 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"github.com/i-Naji/gramux/internal/caps"
 	"strings"
+	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/format"
@@ -21,6 +23,10 @@ type EditRequest struct {
 	Text string `json:"text"`
 	// Format is how Text is written: plain, markdown or html.
 	Format string `json:"format,omitempty"`
+	// Buttons, for a bot account, replace the buttons under the message.
+	// Telegram drops buttons an edit leaves out: give them again to keep
+	// them.
+	Buttons [][]engine.OutButton `json:"buttons,omitempty"`
 }
 
 // DeleteRequest names messages to delete.
@@ -51,6 +57,10 @@ type Changed struct {
 	// SentIDs are the numbers scheduled messages have once sent.
 	SentIDs []int  `json:"sent_ids,omitempty"`
 	Emoji   string `json:"emoji,omitempty"`
+	// ApprovalID, with Done pending_approval, is the owner's approval the
+	// change waits for until Expires.
+	ApprovalID string    `json:"approval_id,omitempty"`
+	Expires    time.Time `json:"expires_at,omitzero"`
 }
 
 // messageIDs checks a list of message IDs.
@@ -90,7 +100,21 @@ func (s *Service) ChatEdit(ctx context.Context, g Grant, account, chat string, m
 	case units(plain) > maxBotText:
 		return Changed{}, bad("text", "is longer than Telegram's limit of %d once formatted; an edit cannot be split", maxBotText)
 	}
+	if err := s.checkButtons(a, in.Buttons); err != nil {
+		return Changed{}, err
+	}
+	payload := struct {
+		Message int
+		Edit    EditRequest
+	}{msgID, in}
+	if parked, err := s.park(ctx, c.g, a, "edit", chat, payload, fmt.Sprintf("message %d becomes:\n%s", msgID, plain)); err != nil || parked != nil {
+		return parkedChange(chat, []int{msgID}, parked), err
+	}
 	switch fe, canFormat := s.Chats.(formattedEditor); {
+	case s.Bots[a] && s.BotWriter != nil:
+		if err := s.BotWriter.BotEdit(ctx, a, chat, msgID, plain, ents, in.Buttons); err != nil {
+			return Changed{}, err
+		}
 	case len(ents) > 0 && canFormat:
 		if err := fe.EditFormatted(ctx, a, chat, msgID, plain, ents); err != nil {
 			return Changed{}, err
@@ -117,11 +141,14 @@ func (s *Service) ChatDelete(ctx context.Context, g Grant, account, chat string,
 	if err := messageIDs(in.IDs); err != nil {
 		return Changed{}, err
 	}
+	if parked, err := s.park(ctx, c.g, a, "delete", chat, in, fmt.Sprintf("delete messages %v for everyone", in.IDs)); err != nil || parked != nil {
+		return parkedChange(chat, in.IDs, parked), err
+	}
 	release, err := s.spend(ctx, c.g, a, caps.Delete, chat, len(in.IDs))
 	if err != nil {
 		return Changed{}, err
 	}
-	if err := s.Chats.DeleteMessages(ctx, a, chat, in.IDs); err != nil {
+	if err := s.writer(a).DeleteMessages(ctx, a, chat, in.IDs); err != nil {
 		if notApplied(err) {
 			release()
 		}
@@ -145,7 +172,14 @@ func (s *Service) ChatReact(ctx context.Context, g Grant, account, chat string, 
 	case len(in.Emoji) > 32 || strings.TrimSpace(in.Emoji) != in.Emoji:
 		return Changed{}, bad("emoji", "is one emoji, or empty to take the reaction away")
 	}
-	if err := s.Chats.React(ctx, a, chat, msgID, in.Emoji); err != nil {
+	payload := struct {
+		Message int
+		React   ReactRequest
+	}{msgID, in}
+	if parked, err := s.park(ctx, c.g, a, "react", chat, payload, fmt.Sprintf("react %q to message %d", in.Emoji, msgID)); err != nil || parked != nil {
+		return parkedChange(chat, []int{msgID}, parked), err
+	}
+	if err := s.writer(a).React(ctx, a, chat, msgID, in.Emoji); err != nil {
 		return Changed{}, err
 	}
 	done := "reacted"
@@ -204,4 +238,12 @@ func (s *Service) ChatForward(ctx context.Context, g Grant, account, to string, 
 // formattedEditor is an engine that edits with formatting.
 type formattedEditor interface {
 	EditFormatted(ctx context.Context, a engine.Account, chatID string, msgID int, text string, ents []format.Entity) error
+}
+
+// parkedChange is what a change waiting for approval answers.
+func parkedChange(chat string, ids []int, p *Parked) Changed {
+	if p == nil {
+		return Changed{}
+	}
+	return Changed{Chat: chat, Done: PendingApproval, MessageIDs: ids, ApprovalID: p.ID, Expires: p.Expires}
 }

@@ -1,0 +1,150 @@
+package config
+
+import (
+	"github.com/i-Naji/gramux/internal/engine"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestBotAccountsAreChecked(t *testing.T) {
+	h := Hash("gmx_x")
+	conf := func(engine, account string) string {
+		return `{"listen":"127.0.0.1:8787","database":"db","sessions":"s","engine":"` + engine + `","accounts":[` + account + `],
+			"tokens":[{"name":"o","sha256":"` + h + `","tenant":"T","accounts":["B"],"scopes":["accounts"]}]}`
+	}
+	good := `{"tenant":"T","id":"B","kind":"bot","bot_token_file":"bot.token","allow_users":["user:42"]}`
+	c, err := Parse([]byte(conf("gotd", good)), "/cfg/config.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := c.Bots()
+	for a, bot := range b {
+		if a.User != "B" || bot.TokenFile != "/cfg/bot.token" || len(bot.AllowUsers) != 1 || bot.AllowUsers[0] != 42 {
+			t.Errorf("bot: %v %+v", a, bot)
+		}
+	}
+	if len(b) != 1 || len(c.Light()) != 0 {
+		t.Errorf("bots %v light %v", b, c.Light())
+	}
+	for name, account := range map[string]string{
+		"no token":      `{"tenant":"T","id":"B","kind":"bot"}`,
+		"light":         `{"tenant":"T","id":"B","kind":"bot","bot_token_file":"t","mode":"light"}`,
+		"session":       `{"tenant":"T","id":"B","kind":"bot","bot_token_file":"t","session":{"string_file":"s"}}`,
+		"bad user":      `{"tenant":"T","id":"B","kind":"bot","bot_token_file":"t","allow_users":["@bob"]}`,
+		"token on user": `{"tenant":"T","id":"B","bot_token_file":"t"}`,
+		"unknown kind":  `{"tenant":"T","id":"B","kind":"channel"}`,
+	} {
+		if _, err := Parse([]byte(conf("gotd", account)), "/cfg/config.json"); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	if _, err := Parse([]byte(conf("fixture", good)), "/cfg/config.json"); err == nil || !strings.Contains(err.Error(), "gotd") {
+		t.Errorf("a bot on the fixture: %v", err)
+	}
+}
+
+func TestApprovalsNeedAPairedBotAccount(t *testing.T) {
+	h := Hash("gmx_x")
+	conf := func(approvals, approve string) string {
+		return `{"listen":"127.0.0.1:8787","database":"db","sessions":"s","engine":"gotd",` + approvals + `
+			"accounts":[{"tenant":"T","id":"main"},{"tenant":"T","id":"cards","kind":"bot","bot_token_file":"t"}],
+			"tokens":[{"name":"a","sha256":"` + h + `","tenant":"T","accounts":["main"],"scopes":["chats","read","send"],
+			"read_chats":["me"],"send_to":["me"]` + approve + `}]}`
+	}
+	c, err := Parse([]byte(conf(`"approvals":{"bot":"cards","minutes":5},`, `,"approve":["send","delete"],"approve_chats":["me"]`)), "/c/config.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bot, ok := c.ApprovalBot(); !ok || bot.User != "cards" || c.ApprovalWindow().Minutes() != 5 {
+		t.Errorf("approval bot %v %v window %v", bot, ok, c.ApprovalWindow())
+	}
+	for name, bad := range map[string]string{
+		"no approval bot":    conf("", `,"approve":["send"]`),
+		"not a bot":          conf(`"approvals":{"bot":"main"},`, `,"approve":["send"]`),
+		"unknown action":     conf(`"approvals":{"bot":"cards"},`, `,"approve":["join"]`),
+		"chats without what": conf(`"approvals":{"bot":"cards"},`, `,"approve_chats":["me"]`),
+	} {
+		if _, err := Parse([]byte(bad), "/c/config.json"); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+}
+
+func TestTheOwnerScopeNeedsAnOwnerBot(t *testing.T) {
+	h := Hash("gmx_x")
+	conf := func(top string) string {
+		return `{"listen":"127.0.0.1:8787","database":"db","sessions":"s","engine":"gotd",` + top + `
+			"accounts":[{"tenant":"T","id":"main"},{"tenant":"T","id":"mybot","kind":"bot","bot_token_file":"t"}],
+			"tokens":[{"name":"a","sha256":"` + h + `","tenant":"T","accounts":["main"],"scopes":["chats","owner"]}]}`
+	}
+	c, err := Parse([]byte(conf(`"owner_bot":"mybot",`)), "/c/config.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bot, ok := c.OwnerBot(); !ok || bot.User != "mybot" {
+		t.Errorf("owner bot %v %v", bot, ok)
+	}
+	if bot, ok := c.ApprovalBot(); !ok || bot.User != "mybot" {
+		t.Errorf("approval cards default to the owner bot: %v %v", bot, ok)
+	}
+	for name, top := range map[string]string{"none": "", "not a bot": `"owner_bot":"main",`} {
+		if _, err := Parse([]byte(conf(top)), "/c/config.json"); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+}
+
+func TestCapsDefaultForPeopleNotBots(t *testing.T) {
+	conf := func(top, acct string) string {
+		return `{"listen":"127.0.0.1:8787","database":"db","sessions":"s","engine":"gotd",` + top + `
+			"accounts":[{"tenant":"T","id":"qr"},{"tenant":"T","id":"quiet"` + acct + `},{"tenant":"T","id":"mybot","kind":"bot","bot_token_file":"t"}],
+			"tokens":[{"name":"a","sha256":"` + Hash("gmx_x") + `","tenant":"T","accounts":["qr"],"scopes":["chats"],"caps":{"messages_per_day":5}}]}`
+	}
+	c, err := Parse([]byte(conf("", `,"caps":{}`)), "/c/config.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := c.AccountCaps()
+	qr, quiet, bot := got[engine.Account{Tenant: "T", User: "qr"}], got[engine.Account{Tenant: "T", User: "quiet"}], got[engine.Account{Tenant: "T", User: "mybot"}]
+	if qr != DefaultCaps || !quiet.None() || !bot.None() {
+		t.Errorf("caps: qr %+v quiet %+v bot %+v", qr, quiet, bot)
+	}
+	if g, _ := c.Grant("gmx_x"); g.Caps.PerDay != 5 {
+		t.Errorf("token caps %+v", g.Caps)
+	}
+	c, _ = Parse([]byte(conf(`"caps":{"messages_per_hour":10,"jitter_seconds":2},`, "")), "/c/config.json")
+	if qr := c.AccountCaps()[engine.Account{Tenant: "T", User: "qr"}]; qr.PerHour != 10 || qr.PerDay != 0 || qr.JitterSeconds != 2 {
+		t.Errorf("instance caps: %+v", qr)
+	}
+	if _, err := Parse([]byte(conf(`"caps":{"messages_per_hour":-1},`, "")), "/c/config.json"); err == nil {
+		t.Error("a negative cap accepted")
+	}
+}
+
+func TestAnAccessExpiresAndFoldersAreListed(t *testing.T) {
+	conf := func(expires string) string {
+		return `{"listen":"127.0.0.1:8787","database":"db","sessions":"s","engine":"gotd",
+			"accounts":[{"tenant":"T","id":"qr"}],
+			"tokens":[{"name":"a","sha256":"` + Hash("gmx_x") + `","tenant":"T","accounts":["qr"],"scopes":["chats","read"],
+			"read_chats":["folder:Work 🧰","me"]` + expires + `}]}`
+	}
+	past, future := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339), time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	c, err := Parse([]byte(conf(`,"expires_at":"`+future+`"`)), "/c/config.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g, ok := c.Grant("gmx_x"); !ok || g.Expires.IsZero() || g.ReadChats[0] != "folder:Work 🧰" {
+		t.Errorf("before expiry: %+v %v", g, ok)
+	}
+	c, _ = Parse([]byte(conf(`,"expires_at":"`+past+`"`)), "/c/config.json")
+	if _, ok := c.Grant("gmx_x"); ok {
+		t.Error("an expired access still works")
+	}
+	if at, gone := c.Expired("gmx_x"); !gone || at.Format(time.RFC3339) != past {
+		t.Errorf("expired: %v %v", at, gone)
+	}
+	if _, err := Parse([]byte(conf(`,"expires_at":"tomorrow"`)), "/c/config.json"); err == nil {
+		t.Error("a made-up time accepted")
+	}
+}

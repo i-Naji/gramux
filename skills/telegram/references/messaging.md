@@ -5,7 +5,7 @@
 - Run `find` with a name, or `username_resolve` for a public `@username`. `chats` lists the user's own chats with `kind` and `unread` filters.
 - Ids look like `user:N`, `chat:N` and `channel:N`, and they belong to the account. Don't reuse an id across accounts.
 - A public `@username` works wherever an id does, for people, bots, groups and channels.
-- `me` is the user's own Saved Messages on the account in use. Use it when they say "send it to me" or "save this". The token must list `me` (or that account's own id) to read or send there.
+- `me` is the user's own Saved Messages on the account in use. On a bot account (`access` shows `kind: bot`), `me` is the owner's chat with the bot, and reads show only what the bot received since `kept.since`. Use it when they say "send it to me" or "save this". The token must list `me` (or that account's own id) to read or send there.
 - `in_list` in `find` results says whether the other chat tools can reach that chat.
 
 ## Read without side effects

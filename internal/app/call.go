@@ -1,10 +1,17 @@
 package app
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
 )
+
+// botTools are the use cases a bot account supports so far. Reading from
+// the bot's own store and writing as the bot come next.
+var botTools = map[string]bool{"chat read": true, "chat list": true, "chat wait": true,
+	"chat send": true, "chat edit": true, "chat delete": true, "chat react": true, "bot presses": true, "commands set": true,
+	"chat send file": true, "poll send": true, "bot events": true, "inline answer": true, "join decide": true}
 
 // list names which of a grant's chat lists a call's chat must be on.
 type list int
@@ -51,6 +58,9 @@ func (s *Service) enter(what string, g Grant, account string, n need) (*call, er
 	c := &call{s: s, what: what, g: g, a: engine.Account{Tenant: g.Tenant, User: account}, began: time.Now()}
 	if !g.Can(n.scope) || !g.account(account) || !s.Accounts[c.a] {
 		return c, ErrForbidden
+	}
+	if s.Bots[c.a] && (!botTools[what] || s.BotStore == nil) {
+		return c, fmt.Errorf("%w: %s is a bot account, and bots cannot use %s yet", ErrUnsupported, account, what)
 	}
 	// Aliases on the grant's lists, "me" and "@username", stand for the chats they resolved to.
 	c.g = s.withAliases(g, c.a)

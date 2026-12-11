@@ -14,3 +14,13 @@ Typical flow:
 2. `bot_start` or `bot_send` with an `idempotency_key`.
 3. `bot_read` again to see the reply and its buttons.
 4. Explain the options to the user, then `bot_press` only with their approval.
+
+## When the account itself is a bot
+
+`access` shows `kind: bot` for such an account. Then you act as the bot, not as the user:
+
+- `me` is the owner's private chat with the bot, and you only see what the bot received (`kept.since` on each read).
+- Offer choices with `send` and `buttons` (rows of `{text, data}` or `{text, url}`), then call `presses` with `wait_seconds` to see what was chosen. Reply by sending or editing; the press itself is already answered.
+- Commands from the owner arrive as messages such as `/digest`. `commands_set` sets the menu they pick from.
+- You can only write to people who messaged the bot first.
+

@@ -24,11 +24,11 @@ import (
 const defaultSet = "core"
 
 var sets = map[string][]string{
-	defaultSet: {"find", "chats", "read", "search", "send", "wait", "download", "inbox", "audit", "usage"},
+	defaultSet: {"find", "chats", "read", "search", "send", "wait", "download", "inbox", "audit", "presses", "commands_set", "approval_status", "usage", "notify_owner", "ask_owner", "owner_wait", "owner_status"},
 	"media":    {"view", "download", "file_send", "album_send", "voice_transcribe", "profile_photos", "profile_photo_save"},
 	"manage":   {"chat_mark", "chat_organize", "message_edit", "message_delete", "message_pin", "message_react", "unpin_all", "channel_join", "poll_close"},
 	"compose":  {"format_preview", "table_send", "poll_send", "location_send", "contact_send", "dice_send", "draft_save", "draft_clear", "scheduled_change", "message_forward", "file_send"},
-	"bots":     {"bot_start", "bot_read", "bot_send", "bot_press", "inline_query", "inline_send"},
+	"bots":     {"bot_events", "inline_answer", "join_decide", "bot_start", "bot_read", "bot_send", "bot_press", "inline_query", "inline_send"},
 	"admin":    {"contacts_manage", "folders_manage", "chat_manage", "topic_manage", "profile_manage", "extras_manage"},
 	"watch":    {"wait", "wait_all", "inbox", "pending_replies"},
 	"research": {"research_start", "research_status", "research_result", "research_cancel", "channel_join", "posts_search"},
@@ -70,6 +70,9 @@ func chosen(text string) (string, error) {
 // toolbox is a server and the names of its tools.
 type toolbox struct {
 	*mcp.Server
+	// elicit, when set, may turn a result waiting for approval into the
+	// person's decision, asked in their client.
+	elicit   func(ctx context.Context, req *mcp.CallToolRequest, v any) any
 	selected map[string]bool
 	inputs   map[string]inputInfo
 	accounts []string // those a call may name

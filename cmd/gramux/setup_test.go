@@ -337,3 +337,37 @@ func TestFirstRunWithNoKnownChatIDs(t *testing.T) {
 		t.Fatal("expected the existing registration to gain read access to one chat")
 	}
 }
+
+func TestABotAccountIsAddedWithAPrivateTokenFile(t *testing.T) {
+	w := newWorld(t)
+	w.must("setup", "--listen", "127.0.0.1:0", "--non-interactive", "--live", "--config", w.cfg, "--account", "main", "--qr", "--chats", "user:1")
+	token := filepath.Join(w.home, "bot token")
+	os.WriteFile(token, []byte("123:abc"), 0o644)
+	if _, err := w.run("account", "add", "mybot", "--config", w.cfg, "--bot-token-file", token); err == nil || !strings.Contains(err.Error(), "chmod 600") {
+		t.Fatalf("a token others can read: %v", err)
+	}
+	os.Chmod(token, 0o600)
+	out := w.must("account", "add", "mybot", "--config", w.cfg, "--bot-token-file", token, "--allow-users", "user:42")
+	contains(t, out, "bot, token file", "gramux login --account mybot")
+	if strings.Contains(out, "123:abc") || strings.Contains(fileText(t, w.cfg), "123:abc") {
+		t.Error("the token leaked")
+	}
+	cfg := w.load()
+	bot := cfg.AccountList[1]
+	if !bot.IsBot() || bot.BotToken != token || len(bot.AllowUsers) != 1 || cfg.Light()[accountOf("home", "mybot")] {
+		t.Errorf("bot account %+v", bot)
+	}
+	if owner := w.token("owner"); !slices.Contains(owner.Accounts, "mybot") {
+		t.Errorf("the owner cannot pair it: %v", owner.Accounts)
+	}
+	contains(t, w.must("status", "--config", w.cfg), "home/mybot: bot (token file")
+	for _, args := range [][]string{
+		{"account", "add", "b2", "--config", w.cfg, "--bot-token-file", token, "--qr"},
+		{"account", "add", "b3", "--config", w.cfg, "--allow-users", "user:1", "--qr"},
+		{"account", "add", "b4", "--config", w.cfg, "--bot-token-file", token, "--allow-users", "@bob"},
+	} {
+		if _, err := w.run(args...); err == nil {
+			t.Errorf("%v accepted", args)
+		}
+	}
+}

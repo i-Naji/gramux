@@ -143,3 +143,13 @@ func TestAdminScope(t *testing.T) {
 		t.Fatal(got.status)
 	}
 }
+
+func TestBotHealthIsTheOwners(t *testing.T) {
+	w := New(t)
+	if got := do(t, w, AgentToken, "GET", "/admin/bots", nil); got.status != 403 {
+		t.Errorf("an agent: %d", got.status)
+	}
+	if got := do(t, w, OwnerToken, "GET", "/admin/bots", nil); got.status != 200 {
+		t.Errorf("the owner: %d", got.status)
+	}
+}

@@ -58,8 +58,9 @@ type chatSendArgs struct {
 	ReplyTo        int    `json:"reply_to,omitempty" jsonschema:"message id"`
 	IdempotencyKey string `json:"idempotency_key" jsonschema:"the same key again does not act twice"`
 	whenArgs
-	Format string `json:"format,omitempty" jsonschema:"markdown or html; long text is split"`
-	SendAs string `json:"send_as,omitempty" jsonschema:"a channel of yours to post as, where the chat allows"`
+	Buttons [][]buttonArg `json:"buttons,omitempty" jsonschema:"bots: rows of {text, data or url}"`
+	Format  string        `json:"format,omitempty" jsonschema:"markdown or html; long text is split"`
+	SendAs  string        `json:"send_as,omitempty" jsonschema:"a channel of yours to post as, where the chat allows"`
 }
 
 type fileArgs struct {
@@ -123,6 +124,9 @@ func tool[In any](s *toolbox, t *mcp.Tool, call func(ctx context.Context, in In)
 		if err != nil {
 			return s.failed(err)
 		}
+		if s.elicit != nil {
+			v = s.elicit(ctx, req, v)
+		}
 		if shaped {
 			if v, err = sh.output().shape(v); err != nil {
 				return s.failed(err)
@@ -171,9 +175,13 @@ func server(svc *app.Service, g app.Grant, choice string) *toolbox {
 		}
 		return v, nil
 	})
+	botAccountTools(s, svc, g)
+	botAnswerTools(s, svc, g)
 	previewTool(s, svc, g)
+	approvalTool(s, svc, g)
 	usageTool(s, svc, g)
 	adminTools(s, svc, g)
+	ownerTools(s, svc, g)
 	tool(s, &mcp.Tool{
 		Name:        "audit",
 		Title:       "What this token did",
@@ -245,7 +253,7 @@ func server(svc *app.Service, g app.Grant, choice string) *toolbox {
 				return nil, err
 			}
 			return svc.ChatSend(ctx, g, in.Account, in.Chat, app.ChatSendRequest{Text: in.Text, ReplyTo: in.ReplyTo, SendAt: at,
-				IdempotencyKey: in.IdempotencyKey, Format: in.Format, SendAs: in.SendAs})
+				IdempotencyKey: in.IdempotencyKey, Buttons: buttonsOf(in.Buttons), Format: in.Format, SendAs: in.SendAs})
 		})
 		messageTools(s, svc, g)
 		fileSendTool(s, svc, g)
@@ -363,34 +371,50 @@ var schemas = mcp.NewSchemaCache()
 // do not change while the service runs.
 func New(svc *app.Service) http.Handler {
 	var cache serverCache
-	factory := func(r *http.Request) *mcp.Server {
-		g, _ := app.GrantFrom(r.Context())
-		choice, err := chosen(r.URL.Query().Get("tools"))
-		if err != nil {
-			return nil
-		}
-		if g, err = narrowed(g, r.URL.Query().Get("account")); err != nil {
-			return nil
-		}
-		key := grantKey(g) + choice
-		return cache.get(key, func() *mcp.Server {
-			s := server(svc, g, choice)
-			allLight := len(g.Accounts) > 0
-			for _, id := range g.Accounts {
-				if !svc.Light[engine.Account{Tenant: g.Tenant, User: id}] {
-					allLight = false
-					break
+	factory := func(sessions bool) func(r *http.Request) *mcp.Server {
+		return func(r *http.Request) *mcp.Server {
+			g, _ := app.GrantFrom(r.Context())
+			choice, err := chosen(r.URL.Query().Get("tools"))
+			if err != nil {
+				return nil
+			}
+			if g, err = narrowed(g, r.URL.Query().Get("account")); err != nil {
+				return nil
+			}
+			key := grantKey(g) + choice + fmt.Sprint(sessions)
+			return cache.get(key, func() *mcp.Server {
+				s := server(svc, g, choice)
+				if sessions && svc.ApprovalsByClient {
+					s.elicit = elicitApproval(svc, g)
 				}
-			}
-			if allLight {
-				s.RemoveTools("wait_all")
-			}
-			s.AddReceivingMiddleware(brief(g, s.inputs))
-			s.AddReceivingMiddleware(aliases(svc, g))
-			return s.Server
-		})
+				allLight := len(g.Accounts) > 0
+				for _, id := range g.Accounts {
+					if !svc.Light[engine.Account{Tenant: g.Tenant, User: id}] {
+						allLight = false
+						break
+					}
+				}
+				if allLight {
+					s.RemoveTools("wait_all")
+				}
+				if allBots(svc, g) {
+					// A bot reads what it received and writes as itself; the
+					// rest is not for it.
+					var drop []string
+					for name := range s.inputs {
+						if !botOnly[name] {
+							drop = append(drop, name)
+						}
+					}
+					s.RemoveTools(drop...)
+				}
+				s.AddReceivingMiddleware(brief(g, s.inputs))
+				s.AddReceivingMiddleware(aliases(svc, g))
+				return s.Server
+			})
+		}
 	}
-	handler := withSessions(mcp.NewStreamableHTTPHandler(factory, &mcp.StreamableHTTPOptions{
+	handler := withSessions(mcp.NewStreamableHTTPHandler(factory(false), &mcp.StreamableHTTPOptions{
 		Stateless: true, JSONResponse: true,
 		// The SDK refuses a request that reaches a loopback listener under
 		// another host name, to stop DNS rebinding from a browser. Here
@@ -398,6 +422,11 @@ func New(svc *app.Service) http.Handler {
 		// and the service is meant to sit behind a proxy with its own name.
 		DisableLocalhostProtection: true,
 	}))
+	// /mcp/session keeps a session per client, so the server can ask the
+	// client something in the middle of a call: an approval, there.
+	stateful := mcp.NewStreamableHTTPHandler(factory(true), &mcp.StreamableHTTPOptions{
+		SessionTimeout: 30 * time.Minute, DisableLocalhostProtection: true,
+	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, err := chosen(r.URL.Query().Get("tools"))
 		if err == nil {
@@ -408,8 +437,54 @@ func New(svc *app.Service) http.Handler {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		if r.URL.Path == "/mcp/session" {
+			stateful.ServeHTTP(w, r)
+			return
+		}
 		handler.ServeHTTP(w, r)
 	})
+}
+
+// elicitApproval asks the person, in their own client, about a write that
+// waits for approval, when the client can ask. Their answer decides it, as
+// a press on the card would; cancelling leaves it to the card.
+func elicitApproval(svc *app.Service, g app.Grant) func(ctx context.Context, req *mcp.CallToolRequest, v any) any {
+	schema := map[string]any{"type": "object", "properties": map[string]any{
+		"approve": map[string]any{"type": "boolean", "title": "Approve", "description": "Carry out this write"}},
+		"required": []string{"approve"}}
+	return func(ctx context.Context, req *mcp.CallToolRequest, v any) any {
+		raw, err := json.Marshal(v)
+		if err != nil || req == nil || req.Session == nil {
+			return v
+		}
+		var st struct {
+			State string `json:"state"`
+			ID    string `json:"approval_id"`
+		}
+		if json.Unmarshal(raw, &st) != nil || st.State != "pending_approval" || st.ID == "" {
+			return v
+		}
+		ip := req.Session.InitializeParams()
+		if ip == nil || ip.Capabilities == nil || ip.Capabilities.Elicitation == nil {
+			return v
+		}
+		prompt, err := svc.ApprovalPrompt(ctx, g, st.ID)
+		if err != nil {
+			return v
+		}
+		ask, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		defer cancel()
+		res, err := req.Session.Elicit(ask, &mcp.ElicitParams{Message: prompt, RequestedSchema: schema})
+		if err != nil || res == nil || res.Action == "cancel" {
+			return v
+		}
+		yes := res.Action == "accept" && res.Content["approve"] == true
+		view, err := svc.DecideAsClient(ctx, g, st.ID, yes)
+		if err != nil {
+			return v
+		}
+		return view
+	}
 }
 
 // grantKey names a grant whole, so two grants that differ in anything get

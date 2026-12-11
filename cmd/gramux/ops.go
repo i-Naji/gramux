@@ -23,7 +23,8 @@ import (
 // accessFlags are the choices of what an agent may do.
 type accessFlags struct {
 	profile, chats, sendTo, sources, bots, scopes string
-	allChats, join, deliver, files, admin         bool
+	allChats, join, deliver, files, owner, admin  bool
+	approve, approveChats                         string
 	caps                                          caps.Limits
 	expires                                       string
 }
@@ -39,7 +40,10 @@ func (f *accessFlags) register(fs *flag.FlagSet) {
 	fs.BoolVar(&f.join, "allow-join", false, "research: may join channels it searches (visible to their admins)")
 	fs.BoolVar(&f.deliver, "allow-deliver", false, "research: may send results to Saved Messages")
 	fs.BoolVar(&f.files, "allow-files", false, "may download attachments of readable chats to the service host")
-	fs.BoolVar(&f.admin, "allow-admin", false, "may manage contacts, folders, groups and channels on the send list, topics and the profile")
+	fs.BoolVar(&f.admin, "allow-admin", false, "may manage contacts, folders, groups and channels on the send list, topics and the profile; pair with --approve admin")
+	fs.BoolVar(&f.owner, "allow-owner", false, "may message you, ask you and wait for your messages through your owner bot")
+	fs.StringVar(&f.approve, "approve", "", "writes that wait for your approval on Telegram: send, edit, delete, react")
+	fs.StringVar(&f.approveChats, "approve-chats", "", "with --approve: only these chats wait; default every chat")
 	fs.IntVar(&f.caps.PerHour, "max-per-hour", 0, "caps this access's messages per hour (0: no cap of its own)")
 	fs.IntVar(&f.caps.PerDay, "max-per-day", 0, "caps this access's messages per day")
 	fs.IntVar(&f.caps.NewPerDay, "max-new-per-day", 0, "caps the people this access messages for the first time per day")
@@ -51,8 +55,8 @@ func (f accessFlags) request(name, tenant string, accounts []string) (access.Req
 	r := access.Request{
 		Name: name, Tenant: tenant, Accounts: accounts, Profile: f.profile,
 		ReadChats: access.SplitList(f.chats), SendTo: access.SplitList(f.sendTo), Sources: access.SplitList(f.sources),
-		Bots: access.SplitList(f.bots), Scopes: access.SplitList(f.scopes), Join: f.join, Deliver: f.deliver, Files: f.files, Admin: f.admin,
-		Caps: f.caps,
+		Bots: access.SplitList(f.bots), Scopes: access.SplitList(f.scopes), Join: f.join, Deliver: f.deliver, Files: f.files, Owner: f.owner, Admin: f.admin,
+		Approve: access.SplitList(f.approve), ApproveChats: access.SplitList(f.approveChats), Caps: f.caps,
 	}
 	if f.expires != "" {
 		at, err := expiresAt(f.expires, time.Now())
@@ -295,6 +299,8 @@ type authFlags struct {
 	passcode          string
 	tdataAccount      int
 	mode              string
+	botToken          string
+	allowUsers        string
 }
 
 func (f *authFlags) register(fs *flag.FlagSet) {
@@ -304,10 +310,12 @@ func (f *authFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.passcode, "passcode-file", "", "file holding Telegram Desktop's local passcode, if it has one")
 	fs.StringVar(&f.sessionStr, "session-file", "", "file holding a Telethon, Pyrogram, GramJS or gogram session string, used in place")
 	fs.StringVar(&f.mode, "mode", "", "light or normal; default light for --tdata and --session-file, normal for --qr")
+	fs.StringVar(&f.botToken, "bot-token-file", "", "a bot account: file holding its token from @BotFather (chmod 600)")
+	fs.StringVar(&f.allowUsers, "allow-users", "", "bot accounts: people besides the paired owner who may drive it, as user:123")
 }
 
 func (f authFlags) given() bool {
-	return f.qr || f.tdata != "" || f.sessionStr != ""
+	return f.qr || f.tdata != "" || f.sessionStr != "" || f.botToken != ""
 }
 
 // account builds the entry. Files are checked to exist; their content is
@@ -321,13 +329,40 @@ func (f authFlags) account(tenant, id string) (config.Account, error) {
 		return a, err
 	}
 	n := 0
-	for _, b := range []bool{f.qr, f.tdata != "", f.sessionStr != ""} {
+	for _, b := range []bool{f.qr, f.tdata != "", f.sessionStr != "", f.botToken != ""} {
 		if b {
 			n++
 		}
 	}
 	if n != 1 {
 		return a, errors.New("choose one way to authorize the account: --qr, --tdata DIR, --session-file FILE or --bot-token-file FILE")
+	}
+	if f.allowUsers != "" && f.botToken == "" {
+		return a, errors.New("--allow-users goes with --bot-token-file")
+	}
+	if f.botToken != "" {
+		if f.mode == "light" {
+			return a, errors.New("a bot stays connected to receive messages: leave out --mode light")
+		}
+		file, err := absPath(f.botToken)
+		if err != nil {
+			return a, err
+		}
+		fi, err := os.Lstat(file)
+		switch {
+		case err != nil || !fi.Mode().IsRegular():
+			return a, fmt.Errorf("--bot-token-file %s is not a file", file)
+		case fi.Mode().Perm()&0o077 != 0:
+			return a, fmt.Errorf("--bot-token-file %s can be read by others; run chmod 600 on it first", file)
+		}
+		a.Kind, a.BotToken, a.Mode = config.KindBot, file, ""
+		for _, u := range access.SplitList(f.allowUsers) {
+			if !strings.HasPrefix(u, "user:") {
+				return a, fmt.Errorf("--allow-users %q: name each person by id, such as user:123", u)
+			}
+			a.AllowUsers = append(a.AllowUsers, u)
+		}
+		return a, nil
 	}
 	if f.mode != "" && f.mode != "light" && f.mode != "normal" {
 		return a, fmt.Errorf("--mode %q: light or normal", f.mode)
@@ -375,6 +410,12 @@ func describeAccount(a config.Account, engine string) string {
 	switch {
 	case engine == config.EngineFixture:
 		return "fixture"
+	case a.IsBot():
+		who := "its paired owner"
+		if len(a.AllowUsers) > 0 {
+			who += " and " + strings.Join(a.AllowUsers, ", ")
+		}
+		return "bot, token file " + a.BotToken + "; driven by " + who + " (pair with gramux login)"
 	case a.Session != nil && a.Session.TData != "":
 		return fmt.Sprintf("Telegram Desktop data at %s (account %d), in place", a.Session.TData, a.Session.TDataAccount)
 	case a.Session != nil:

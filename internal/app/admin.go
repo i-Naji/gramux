@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -11,7 +12,8 @@ import (
 
 // ScopeAdmin allows managing the account: contacts, folders, groups and
 // channels, topics, the profile and sessions. It is never given by
-// default; each write is audited.
+// default; each write is audited and can wait for the owner's approval
+// (approve "admin").
 const ScopeAdmin = "admin"
 
 // adminOp says what an admin operation touches.
@@ -82,6 +84,15 @@ func (s *Service) Admin(ctx context.Context, g Grant, account string, op engine.
 	admin, ok := s.Chats.(engine.Admin)
 	if !ok {
 		return AdminResult{}, ErrUnsupported
+	}
+	if info.write {
+		preview := describeAdmin(op)
+		if parked, err := s.park(ctx, g, a, "admin", op.Chat, op, preview); err != nil || parked != nil {
+			if parked == nil {
+				return AdminResult{}, err
+			}
+			return AdminResult{State: "pending_approval", ApprovalID: parked.ID, Expires: parked.Expires.UTC().Format("2006-01-02T15:04:05Z")}, err
+		}
 	}
 	if op.Op == "story_post" {
 		f, _, err := s.outFile(ctx, g, a, FileSendRequest{Path: op.Path, Data: op.Data, Name: op.Name})
@@ -167,4 +178,33 @@ func checkAdmin(g Grant, op engine.AdminOp, info adminOp) error {
 		}
 	}
 	return nil
+}
+
+// describeAdmin is the line an approval card shows.
+func describeAdmin(op engine.AdminOp) string {
+	parts := []string{op.Op}
+	for _, kv := range [][2]string{{"key", op.Key}, {"value", op.Value}, {"session", op.Session}, {"chat", op.Chat}, {"user", op.User}, {"phone", op.Phone}, {"title", op.Title}, {"about", op.About},
+		{"name", strings.TrimSpace(op.FirstName + " " + op.LastName)}, {"link", op.Link}, {"kind", op.Kind}} {
+		if kv[1] != "" {
+			parts = append(parts, kv[0]+": "+kv[1])
+		}
+	}
+	if len(op.Users) > 0 {
+		parts = append(parts, "users: "+strings.Join(op.Users, ", "))
+	}
+	if len(op.Chats) > 0 {
+		parts = append(parts, "chats: "+strings.Join(op.Chats, ", "))
+	}
+	for _, kv := range []struct {
+		name string
+		ids  []string
+	}{{"allow", op.Allow}, {"disallow", op.Disallow}, {"clear", op.Clear}} {
+		if len(kv.ids) > 0 {
+			parts = append(parts, kv.name+": "+strings.Join(kv.ids, ", "))
+		}
+	}
+	if op.Seconds > 0 {
+		parts = append(parts, fmt.Sprintf("seconds: %d", op.Seconds))
+	}
+	return strings.Join(parts, " · ")
 }

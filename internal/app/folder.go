@@ -37,7 +37,7 @@ type folderMembers struct {
 // Folders are the folders on the grant's chat lists, in lower case.
 func (g Grant) Folders() []string {
 	var out []string
-	for _, c := range append(slices.Clone(g.ReadChats), g.SendTo...) {
+	for _, c := range append(append(slices.Clone(g.ReadChats), g.SendTo...), g.ApproveChats...) {
 		if IsFolder(c) && !slices.Contains(out, aliasKeyOf(c)) {
 			out = append(out, aliasKeyOf(c))
 		}
@@ -72,7 +72,7 @@ func (s *Service) ResolveFolders(ctx context.Context, g Grant, account string) {
 		s.folders.Store(aliasKey{a, name}, m)
 	}
 	reader, ok := s.Chats.(engine.Folders)
-	if !ok {
+	if !ok || s.Bots[a] {
 		for _, name := range stale {
 			store(name, folderMembers{problem: "this account has no folders"})
 		}

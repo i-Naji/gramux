@@ -22,10 +22,18 @@ func (s *Service) spend(ctx context.Context, g Grant, a engine.Account, class, t
 	return s.Caps.Reserve(ctx, sp, limits, g.Caps)
 }
 
-// ownChat is the account's own chat, when it is known.
+// ownChat is the account's own chat, or a bot's owner, when it is known.
 func (s *Service) ownChat(ctx context.Context, a engine.Account) string {
-	if v, ok := s.aliases.Load(aliasKey{a, Me}); ok {
+	if v, ok := s.aliases.Load(aliasKey{a, Me}); ok && !s.Bots[a] {
 		return v.(string)
+	}
+	if s.Bots[a] {
+		if s.BotStore != nil {
+			if owner, ok, err := s.BotStore.Owner(ctx, a); err == nil && ok {
+				return owner
+			}
+		}
+		return ""
 	}
 	if self, ok := s.Chats.(engine.Self); ok {
 		if id, err := self.SelfChat(ctx, a); err == nil {

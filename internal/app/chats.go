@@ -49,7 +49,7 @@ func (s *Service) ChatList(ctx context.Context, g Grant, account string, q ChatQ
 	if limit == 0 {
 		limit = ChatPage
 	}
-	page, err = s.Chats.Chats(ctx, a, engine.ChatQuery{
+	page, err = s.source(a).Chats(ctx, a, engine.ChatQuery{
 		Kind: q.Kind, Unread: q.Unread, Archived: q.Archived, Refresh: q.Refresh, Limit: min(limit, MaxChatPage),
 	})
 	for i := range page.Chats {

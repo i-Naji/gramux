@@ -21,6 +21,8 @@ type ChatSendRequest struct {
 	// SendAt, when set, leaves the message for Telegram to send then.
 	SendAt         time.Time `json:"send_at,omitzero"`
 	IdempotencyKey string    `json:"idempotency_key,omitempty"`
+	// Buttons, for a bot account, go under the message.
+	Buttons [][]engine.OutButton `json:"buttons,omitempty"`
 	// Format is how Text is written: plain (the default), markdown or html.
 	// A text longer than one message goes out in parts.
 	Format string `json:"format,omitempty"`
@@ -59,22 +61,45 @@ func (s *Service) ChatSend(ctx context.Context, g Grant, account, chat string, i
 	if err := checkKey(in.IdempotencyKey); err != nil {
 		return ActionResult{}, err
 	}
+	if err := s.checkButtons(c.a, in.Buttons); err != nil {
+		return ActionResult{}, err
+	}
+	if s.Bots[c.a] && !in.SendAt.IsZero() {
+		return ActionResult{}, bad("send_at", "a bot cannot schedule messages")
+	}
 	o, err := s.later(ctx, g, c.a, chat, in.SendAt, in.ReplyTo, in.IdempotencyKey)
 	if err != nil {
 		return ActionResult{}, err
 	}
 	if in.SendAs != "" {
-		if !strings.HasPrefix(in.SendAs, "channel:") || !chatID.MatchString(in.SendAs) {
+		if s.Bots[c.a] || !strings.HasPrefix(in.SendAs, "channel:") || !chatID.MatchString(in.SendAs) {
 			return ActionResult{}, bad("send_as", "is one of the account's channels, such as channel:123")
 		}
 		o.SendAs = in.SendAs
 	}
+	preview := strings.Join(func() []string {
+		var out []string
+		for _, p := range parts {
+			out = append(out, p.Text)
+		}
+		return out
+	}(), "\n\n")
+	if len(in.Buttons) > 0 {
+		preview += "\n[with buttons]"
+	}
+	if parked, err := s.park(ctx, c.g, c.a, "send", chat, in, preview); err != nil || parked != nil {
+		if parked != nil {
+			res = ActionResult{State: PendingApproval, Chat: chat, ApprovalID: parked.ID, Expires: parked.Expires}
+		}
+		return res, err
+	}
 	request := struct {
 		Text    string
-		ReplyTo int       `json:",omitempty"`
-		SendAt  time.Time `json:",omitzero"`
-		Format  string    `json:",omitempty"`
-	}{in.Text, in.ReplyTo, in.SendAt, in.Format}
+		ReplyTo int                  `json:",omitempty"`
+		SendAt  time.Time            `json:",omitzero"`
+		Buttons [][]engine.OutButton `json:",omitempty"`
+		Format  string               `json:",omitempty"`
+	}{in.Text, in.ReplyTo, in.SendAt, in.Buttons, in.Format}
 	return s.journaled(ctx, g, c.a, "message", chat, in.IdempotencyKey, request, func(id int64) (ActionResult, error) {
 		// The parts go out one after another under identifiers derived from
 		// the journal's, so a retry finds the parts already sent.
@@ -84,7 +109,10 @@ func (s *Service) ChatSend(ctx context.Context, g Grant, account, chat string, i
 			if i == 0 {
 				po.ReplyTo = o.ReplyTo
 			}
-			msgID, err := s.Chats.SendTo(ctx, c.a, chat, id+int64(i), part.Text, po)
+			if i == len(parts)-1 {
+				po.Buttons = in.Buttons
+			}
+			msgID, err := s.writer(c.a).SendTo(ctx, c.a, chat, id+int64(i), part.Text, po)
 			switch {
 			case errors.Is(err, engine.ErrDuplicateSend) && i > 0:
 				msgID = 0 // sent by an earlier attempt

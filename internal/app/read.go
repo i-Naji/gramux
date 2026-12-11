@@ -43,6 +43,8 @@ type ChatView struct {
 	NewestID int           `json:"newest_id,omitempty"`
 	// Window is the coverage of a read over a time window.
 	Window *Window `json:"window,omitempty"`
+	// Kept, for a bot, says from when its messages of the chat are kept.
+	Kept *Kept `json:"kept,omitempty"`
 }
 
 func (g Grant) readable(chat string) bool {
@@ -69,6 +71,9 @@ func (s *Service) ChatRead(ctx context.Context, g Grant, account, chat string, q
 	}
 	if !q.Since.IsZero() || !q.Until.IsZero() {
 		view, err = s.windowRead(ctx, a, chat, q)
+		if err == nil {
+			view.Kept = s.kept(ctx, a, chat)
+		}
 		return view, err
 	}
 	asked, err := q.ask()
@@ -77,7 +82,7 @@ func (s *Service) ChatRead(ctx context.Context, g Grant, account, chat string, q
 	}
 	limit := asked.Limit
 	asked.Limit = min(limit+1, 100)
-	ms, err := s.Chats.ChatHistory(ctx, a, chat, asked)
+	ms, err := s.source(a).ChatHistory(ctx, a, chat, asked)
 	if err != nil {
 		return ChatView{}, err
 	}
@@ -102,13 +107,14 @@ func (s *Service) ChatRead(ctx context.Context, g Grant, account, chat string, q
 		} else {
 			extra.BeforeID = view.OldestID
 		}
-		tail, err := s.Chats.ChatHistory(ctx, a, chat, extra)
+		tail, err := s.source(a).ChatHistory(ctx, a, chat, extra)
 		if err != nil {
 			return ChatView{}, err
 		}
 		more = len(tail) > 0
 	}
 	view.More = more
+	view.Kept = s.kept(ctx, a, chat)
 	return view, nil
 }
 
