@@ -2,15 +2,61 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/i-Naji/gramux/internal/configfile"
 )
+
+func TestSetupFixtureNonInteractiveWritesAPrivateReadOnlyInstance(t *testing.T) {
+	w := newWorld(t)
+	out := w.must("setup", "--listen", "127.0.0.1:0", "--fixture", "--non-interactive", "--config", w.cfg)
+	contains(t, out, "access         agent (new): read-only; reads user:501", "gramux serve --config", "gramux doctor --config")
+
+	cfg := w.load()
+	if cfg.Engine != "fixture" || len(cfg.AccountList) != 1 || cfg.AccountList[0].ID != "U1" {
+		t.Fatalf("config %+v", cfg)
+	}
+	agent := w.token("agent")
+	if !slices.Equal(agent.Scopes, []string{"chats", "read"}) || !slices.Equal(agent.ReadChats, []string{"user:501"}) || len(agent.SendTo) != 0 {
+		t.Errorf("agent %+v", agent)
+	}
+	owner := w.token("owner")
+	if !slices.Equal(owner.Scopes, []string{"accounts"}) {
+		t.Errorf("owner %+v", owner)
+	}
+	// Relative paths stay relative in the file and resolve beside it.
+	raw := fileText(t, w.cfg)
+	if !strings.Contains(raw, `"database": "data/gramux.db"`) || strings.Contains(raw, w.home) {
+		t.Errorf("file:\n%s", raw)
+	}
+	if want := filepath.Join(filepath.Dir(w.cfg), "data", "gramux.db"); cfg.Database != want {
+		t.Errorf("database %s, want %s", cfg.Database, want)
+	}
+	// Private files; no token in the configuration or the output.
+	if m := mode(t, w.cfg); m != 0o600 {
+		t.Errorf("config mode %o", m)
+	}
+	if m := mode(t, configfile.TokenDir(w.cfg)); m != 0o700 {
+		t.Errorf("tokens dir mode %o", m)
+	}
+	for _, name := range []string{"agent", "owner"} {
+		p := w.tokenFile(name)
+		if m := mode(t, p); m != 0o600 {
+			t.Errorf("%s mode %o", p, m)
+		}
+		tok := strings.TrimSpace(fileText(t, p))
+		if strings.Contains(raw, tok) || strings.Contains(out, tok) {
+			t.Errorf("token %s leaked", name)
+		}
+	}
+}
 
 func TestSetupRerunReusesWithoutRewriting(t *testing.T) {
 	w := newWorld(t)
@@ -106,6 +152,62 @@ func TestSetupRejectsIncompleteFlagsWithoutWriting(t *testing.T) {
 	}
 }
 
+func TestSetupLiveAccountsAndAccessAreExplicit(t *testing.T) {
+	w := newWorld(t)
+	session := filepath.Join(w.home, "secret dir", "session string.txt")
+	os.MkdirAll(filepath.Dir(session), 0o700)
+	os.WriteFile(session, []byte("not read by setup"), 0o600)
+	tdata := filepath.Join(w.home, "Telegram Desktop", "tdata")
+	os.MkdirAll(tdata, 0o700)
+
+	out := w.must("setup", "--non-interactive", "--live", "--config", w.cfg, "--listen", freePort(t), "--account", "main", "--qr", "--chats", "user:777")
+	contains(t, out, "TELEGRAM_API_ID", "gramux login --account main", "managed login")
+	cfg := w.load()
+	if cfg.Engine != "gotd" || cfg.AccountList[0].Tenant != "home" || cfg.AccountList[0].Session != nil {
+		t.Fatalf("%+v", cfg.AccountList)
+	}
+	// Another account, in place from a session string; setup reads nothing.
+	w.must("account", "add", "work", "--config", w.cfg, "--session-file", session)
+	w.must("account", "add", "desk", "--config", w.cfg, "--tdata", tdata, "--tdata-account", "1")
+	cfg = w.load()
+	if len(cfg.AccountList) != 3 || cfg.AccountList[1].Session.StringFile != session || cfg.AccountList[2].Session.TDataAccount != 1 {
+		t.Fatalf("%+v", cfg.AccountList)
+	}
+	if light := cfg.Light(); !light[accountOf("home", "work")] || light[accountOf("home", "main")] {
+		t.Errorf("modes: %v", light)
+	}
+	if owner := w.token("owner"); !slices.Equal(owner.Accounts, []string{"main", "work", "desk"}) {
+		t.Errorf("owner accounts %v", owner.Accounts)
+	}
+	list := w.must("account", "list", "--config", w.cfg)
+	contains(t, list, "home/main", "home/work", "session string file", "light mode")
+	if strings.Contains(list, "not read by setup") {
+		t.Error("account list showed session material")
+	}
+
+	// With several live accounts the agent's are named, never assumed.
+	if _, err := w.run("setup", "--non-interactive", "--config", w.cfg, "--chats", "user:1", "--access-name", "second"); err == nil {
+		t.Fatal("setup chose a live account by itself")
+	}
+	w.must("access", "add", "both", "--config", w.cfg, "--account", "main,work", "--chats", "user:1")
+	if got := w.token("both").Accounts; !slices.Equal(got, []string{"main", "work"}) {
+		t.Errorf("accounts %v", got)
+	}
+	// A registration of a multi-account access is not bound to one.
+	c, buf := w.cli("", false)
+	if err := c.run(context.Background(), []string{"mcp", "add", "manual", "--access", "both", "--config", w.cfg}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buf.String(), "--account") {
+		t.Errorf("multi-account registration bound to an account:\n%s", buf.String())
+	}
+	buf.Reset()
+	if err := c.run(context.Background(), []string{"mcp", "add", "manual", "--access", "agent", "--config", w.cfg}); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, buf.String(), `"--account"`, `"main"`, "Authorization: Bearer <the contents of")
+}
+
 func TestSetupInteractiveFixture(t *testing.T) {
 	w := newWorld(t)
 	input := strings.Join([]string{
@@ -145,5 +247,93 @@ func TestSetupInteractiveCancelAndInvalidAnswersWriteNothing(t *testing.T) {
 				t.Error("wrote a configuration")
 			}
 		})
+	}
+}
+
+func TestSetupRegistersClientsAndSkill(t *testing.T) {
+	w := newWorld(t)
+	codex := w.fakeClient("codex")
+	claude := w.fakeClient("claude")
+	cursor := filepath.Join(w.home, ".cursor", "mcp.json")
+	os.MkdirAll(filepath.Dir(cursor), 0o700)
+	os.WriteFile(cursor, []byte(`{"mcpServers":{"github":{"command":"gh-mcp","args":["serve"]}},"theme":"dark"}`), 0o644)
+
+	out := w.must("setup", "--listen", "127.0.0.1:0", "--fixture", "--non-interactive", "--config", w.cfg, "--client", "codex,claude,cursor", "--skill")
+	contains(t, out, "codex: registered telegram", "claude: registered telegram", "cursor: registered telegram")
+
+	for _, c := range []struct{ state, access string }{{codex, "codex"}, {claude, "claude"}} {
+		cmd, args, ok := registered(t, c.state, "telegram")
+		if !ok || cmd != w.exe {
+			t.Fatalf("%s: %q %v", c.access, cmd, args)
+		}
+		want := []string{"mcp", "--url", "http://" + w.load().Listen + "/mcp", "--token-file", w.tokenFile(c.access), "--tools", "core", "--account", "U1"}
+		if !slices.Equal(args, want) {
+			t.Errorf("%s args %q", c.access, args)
+		}
+	}
+	if got := calls(t, claude); !slices.Contains(got, "mcp add --scope user telegram -- "+w.exe+" mcp --url http://"+w.load().Listen+"/mcp --token-file "+w.tokenFile("claude")+" --tools core --account U1") {
+		t.Errorf("claude calls %q", got)
+	}
+	// Cursor keeps everything else.
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(fileText(t, cursor)), &doc); err != nil {
+		t.Fatal(err)
+	}
+	servers := doc["mcpServers"].(map[string]any)
+	if doc["theme"] != "dark" || servers["github"] == nil || servers["telegram"].(map[string]any)["command"] != w.exe {
+		t.Errorf("cursor file %v", doc)
+	}
+	if mode(t, cursor) != 0o644 {
+		t.Errorf("cursor mode changed to %o", mode(t, cursor))
+	}
+	// Separate credentials, never the owner's.
+	if w.token("codex").SHA256 == w.token("claude").SHA256 {
+		t.Error("clients share a token")
+	}
+	for _, f := range []string{fileText(t, cursor)} {
+		if strings.Contains(f, strings.TrimSpace(fileText(t, w.tokenFile("cursor")))) || strings.Contains(f, "owner.token") {
+			t.Error("cursor file holds a token or the owner's file")
+		}
+	}
+	for _, d := range []string{".agents/skills/telegram/SKILL.md", ".claude/skills/telegram/SKILL.md", ".claude/skills/telegram/references/messaging.md"} {
+		if _, err := os.Stat(filepath.Join(w.home, d)); err != nil {
+			t.Error(err)
+		}
+	}
+
+	// A rerun changes nothing and calls no add or remove.
+	before := len(calls(t, codex))
+	out = w.must("setup", "--listen", "127.0.0.1:0", "--fixture", "--non-interactive", "--config", w.cfg, "--client", "codex,claude,cursor", "--skill")
+	contains(t, out, "codex already has telegram registered as it should be", "cursor already has telegram")
+	for _, call := range calls(t, codex)[before:] {
+		if !strings.HasPrefix(call, "mcp get") {
+			t.Errorf("rerun ran %q", call)
+		}
+	}
+}
+
+func TestFirstRunWithNoKnownChatIDs(t *testing.T) {
+	w := newWorld(t)
+	state := w.fakeClient("codex")
+	// Telegram, main, QR, read only, chat list, no skill, save, no start.
+	c, out := w.cli("\n\n\n\n\nn\ny\nn\n", true)
+	if err := c.run(t.Context(), []string{"setup", "--client", "codex", "--config", w.cfg, "--listen", freePort(t)}); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	contains(t, out.String(), "QR code", "chat list and public lookup (no messages)", "gramux login --account main", "include their IDs")
+	if strings.Contains(out.String(), "Tenant (") || strings.Contains(out.String(), "Accounts the agent may use") {
+		t.Fatal("redundant account prompt")
+	}
+	if _, _, ok := registered(t, state, "telegram"); !ok {
+		t.Fatal("missing client registration")
+	}
+	tok := w.token("codex")
+	if !slices.Equal(tok.Scopes, []string{"chats"}) || len(tok.ReadChats) != 0 || len(tok.SendTo) != 0 {
+		t.Fatal("unexpected message access")
+	}
+	w.must("access", "add", "codex", "--account", "main", "--chats", "user:123", "--replace-access", "--config", w.cfg)
+	edited := w.token("codex")
+	if !slices.Equal(edited.ReadChats, []string{"user:123"}) || edited.SHA256 != tok.SHA256 {
+		t.Fatal("expected the existing registration to gain read access to one chat")
 	}
 }

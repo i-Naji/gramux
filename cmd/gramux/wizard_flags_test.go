@@ -7,6 +7,19 @@ import (
 	"testing"
 )
 
+func TestWizardUsesSuppliedChoices(t *testing.T) {
+	w := newWorld(t)
+	w.fakeClient("codex")
+	c, out := w.cli("y\nn\n", true)
+	err := c.run(t.Context(), []string{"setup", "--listen", "127.0.0.1:0", "--config", w.cfg, "--fixture", "--account", "U1", "--profile", "reply", "--chats", "user:501", "--send-to", "user:501", "--client", "codex", "--skill"})
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if tok := w.token("codex"); !slices.Equal(tok.SendTo, []string{"user:501"}) {
+		t.Fatal("wrong recipient")
+	}
+}
+
 func TestAddingAccountPreservesMixedOwnerGrant(t *testing.T) {
 	w := newWorld(t)
 	w.must("setup", "--listen", "127.0.0.1:0", "--config", w.cfg, "--fixture")

@@ -1,0 +1,10 @@
+interface:
+  display_name: "Telegram"
+  short_description: "Read and search your Telegram chats through Gramux"
+policy:
+  allow_implicit_invocation: true
+dependencies:
+  tools:
+    - type: "mcp"
+      value: "telegram"
+      description: "Gramux stdio launcher registered as telegram"

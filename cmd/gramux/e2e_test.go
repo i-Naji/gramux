@@ -86,6 +86,115 @@ var mcpHello = []string{
 	`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
 }
 
+func toolNames(t *testing.T, answer map[string]any) []string {
+	t.Helper()
+	res, ok := answer["result"].(map[string]any)
+	if !ok {
+		t.Fatalf("no result: %v", answer)
+	}
+	var names []string
+	for _, tool := range res["tools"].([]any) {
+		names = append(names, tool.(map[string]any)["name"].(string))
+	}
+	slices.Sort(names)
+	return names
+}
+
+func TestOnboardingEndToEndOnAnIsolatedPort(t *testing.T) {
+	w := newWorld(t)
+	w.must("setup", "--fixture", "--non-interactive", "--config", w.cfg, "--listen", freePort(t))
+
+	// Configured but not running: doctor fails and says how to start it.
+	out, err := w.run("doctor", "--config", w.cfg)
+	if err == nil {
+		t.Fatalf("doctor passed with no service:\n%s", out)
+	}
+	contains(t, out, "[unavailable]", "gramux serve --config", "[skipped]")
+	out = w.must("status", "--config", w.cfg)
+	contains(t, out, "account    T1/U1: fixture", "access     agent", "next       gramux serve")
+
+	w.daemon(t)
+	out = w.must("status", "--config", w.cfg)
+	contains(t, out, "running, storage ready")
+	out = w.must("doctor", "--config", w.cfg)
+	contains(t, out, "[ok]", "owner owner sees U1", "7 tools for agent", "all read-only", "All required checks passed")
+	for _, bad := range []string{"send", "download", "chat_mark"} {
+		if strings.Contains(out, " "+bad+",") || strings.HasSuffix(strings.Split(out, "all read-only")[0], bad) {
+			t.Errorf("doctor lists %s for read-only access:\n%s", bad, out)
+		}
+	}
+
+	// The launcher as a client registration starts it.
+	reg := []string{"--url", diag.BaseURL(w.load().Listen) + "/mcp", "--token-file", w.tokenFile("agent"), "--tools", "core", "--account", "U1"}
+	answers, err := w.stdio(t, nil, append(mcpHello,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read","arguments":{"chat":"user:501","limit":5}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"read","arguments":{"chat":"user:502","limit":5}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"send","arguments":{"chat":"user:501","text":"hi","idempotency_key":"k1"}}}`,
+	), reg...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := toolNames(t, answers[2])
+	if !slices.Equal(names, []string{"access", "chats", "find", "inbox", "read", "search", "wait"}) {
+		t.Errorf("tools %v", names)
+	}
+	read, _ := json.Marshal(answers[3])
+	if !strings.Contains(string(read), `\"messages\":[`) || strings.Contains(string(read), `"isError":true`) {
+		t.Errorf("read user:501: %s", read)
+	}
+	denied, _ := json.Marshal(answers[4])
+	if !strings.Contains(string(denied), "forbidden") {
+		t.Errorf("read outside the grant: %s", denied)
+	}
+	send, _ := json.Marshal(answers[5])
+	if !strings.Contains(string(send), `"error"`) && !strings.Contains(string(send), `"isError":true`) {
+		t.Errorf("send without send access was not refused: %s", send)
+	}
+
+	// The research profile offers this read-only token nothing.
+	answers, _ = w.stdio(t, nil, mcpHello, "--url", reg[1], "--token-file", w.tokenFile("agent"), "--tools", "research")
+	if names := toolNames(t, answers[2]); !slices.Equal(names, []string{"access"}) {
+		t.Errorf("research tools for a read-only token: %v", names)
+	}
+
+	// An unknown credential is refused, by the launcher and by doctor.
+	bogus := filepath.Join(w.home, "bogus token")
+	os.WriteFile(bogus, []byte("gmx_not-a-real-token\n"), 0o600)
+	answers, _ = w.stdio(t, nil, mcpHello[:1], "--url", reg[1], "--token-file", bogus)
+	if e, _ := json.Marshal(answers[1]); !strings.Contains(string(e), "answered 401") {
+		t.Errorf("bogus token: %s", e)
+	}
+	out, err = w.run("doctor", "--config", w.cfg, "--token-file", bogus)
+	if err == nil {
+		t.Fatalf("doctor passed with a bogus token:\n%s", out)
+	}
+	contains(t, out, "does not hold the token of access agent")
+
+	// The older environment variable still works, after GRAMUX_TOKEN.
+	tok := strings.TrimSpace(fileText(t, w.tokenFile("agent")))
+	answers, err = w.stdio(t, map[string]string{"TELEGRAM_SERVICE_TOKEN": tok}, mcpHello, "--url", reg[1])
+	if err != nil || len(toolNames(t, answers[2])) == 0 {
+		t.Errorf("TELEGRAM_SERVICE_TOKEN: %v %v", err, answers)
+	}
+	answers, _ = w.stdio(t, map[string]string{"GRAMUX_TOKEN": tok, "TELEGRAM_SERVICE_TOKEN": "gmx_wrong"}, mcpHello, "--url", reg[1])
+	if len(toolNames(t, answers[2])) == 0 {
+		t.Error("GRAMUX_TOKEN does not come before TELEGRAM_SERVICE_TOKEN")
+	}
+
+	// New access needs a restart; doctor says so.
+	w.must("access", "add", "reader2", "--config", w.cfg, "--chats", "user:501")
+	out, err = w.run("doctor", "--config", w.cfg, "--access", "reader2")
+	if err == nil {
+		t.Fatalf("doctor passed before restart:\n%s", out)
+	}
+	contains(t, out, "[unauthorized]", "restart gramux serve")
+
+	// A second daemon on the same address is refused.
+	if _, err := w.run("serve", "--config", w.cfg); err == nil || !strings.Contains(err.Error(), "already answers") {
+		t.Errorf("second serve: %v", err)
+	}
+}
+
 func TestMcpAddAndRemoveHandleConflictsAndMissingClients(t *testing.T) {
 	w := newWorld(t)
 	codex := w.fakeClient("codex")
@@ -187,6 +296,83 @@ func TestMcpCursorMergeAndUnsupportedFile(t *testing.T) {
 	}
 	if b, _ := filepath.Glob(file + ".bak-*"); len(b) != 2 {
 		t.Errorf("backups %v", b)
+	}
+}
+
+func TestSkillInstallKeepsEditsAndForeignSkills(t *testing.T) {
+	w := newWorld(t)
+	dir := filepath.Join(w.home, "skills dir")
+	out := w.must("skill", "install", "--dir", dir)
+	contains(t, out, "written: SKILL.md")
+	skillFile := filepath.Join(dir, "telegram", "SKILL.md")
+	out = w.must("skill", "install", "--dir", dir)
+	contains(t, out, "unchanged:")
+	if strings.Contains(out, "written:") {
+		t.Errorf("second install wrote files:\n%s", out)
+	}
+	os.WriteFile(skillFile, []byte("my own notes\n"), 0o644)
+	out = w.must("skill", "install", "--dir", dir)
+	contains(t, out, "kept (edited since installation): SKILL.md")
+	if fileText(t, skillFile) != "my own notes\n" {
+		t.Fatal("install replaced an edited file")
+	}
+	out = w.must("skill", "uninstall", "--dir", dir)
+	contains(t, out, "kept (edited since installation): SKILL.md", "removed:")
+	if fileText(t, skillFile) != "my own notes\n" {
+		t.Fatal("uninstall removed an edited file")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "telegram", "references")); !os.IsNotExist(err) {
+		t.Error("uninstall left the references")
+	}
+	// A telegram skill that gramux did not install is never touched.
+	other := filepath.Join(w.home, "other skills")
+	os.MkdirAll(filepath.Join(other, "telegram"), 0o755)
+	os.WriteFile(filepath.Join(other, "telegram", "SKILL.md"), []byte("someone else's"), 0o644)
+	if _, err := w.run("skill", "install", "--dir", other); err == nil {
+		t.Fatal("installed over a foreign skill")
+	}
+	if _, err := w.run("skill", "uninstall", "--dir", other); err == nil {
+		t.Fatal("uninstalled a foreign skill")
+	}
+	if fileText(t, filepath.Join(other, "telegram", "SKILL.md")) != "someone else's" {
+		t.Fatal("foreign skill changed")
+	}
+	// Client targets resolve under HOME.
+	w.must("skill", "install", "--client", "claude,codex")
+	for _, p := range []string{".claude/skills/telegram/SKILL.md", ".agents/skills/telegram/agents/openai.yaml"} {
+		if _, err := os.Stat(filepath.Join(w.home, p)); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func TestHelpAndInvalidInput(t *testing.T) {
+	w := newWorld(t)
+	for _, args := range [][]string{{"--help"}, {"help"}, {"help", "setup"}, {"setup", "--help"}, {"doctor", "-h"}, {"mcp", "add", "--help"}, {"version"}} {
+		if _, err := w.run(args...); err != nil {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+	out := w.must("help", "mcp")
+	contains(t, out, "stdout carries only the protocol")
+	for _, args := range [][]string{{"frobnicate"}, {"help", "frobnicate"}, {"setup", "--bogus"}, {"mcp", "list"}, {"account"}, {"access", "add"}, {"skill", "install"}, {"mcp", "add", "vim", "--config", w.cfg}} {
+		if _, err := w.run(args...); err == nil {
+			t.Errorf("%v succeeded", args)
+		}
+	}
+	// The launcher's own errors stay off stdout.
+	c, outBuf := w.cli("", false)
+	var errBuf strings.Builder
+	c.errOut = &errBuf
+	if err := c.run(context.Background(), []string{"mcp", "--bogus"}); err == nil {
+		t.Error("bad launcher flag accepted")
+	}
+	if outBuf.Len() != 0 {
+		t.Errorf("launcher wrote to stdout: %q", outBuf.String())
+	}
+	// No configuration: commands say how to make one.
+	if _, err := w.run("serve", "--config", w.cfg); err == nil || !strings.Contains(err.Error(), "gramux setup") {
+		t.Errorf("serve without config: %v", err)
 	}
 }
 

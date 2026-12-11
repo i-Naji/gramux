@@ -16,6 +16,7 @@ import (
 	"github.com/i-Naji/gramux/internal/clients"
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/configfile"
+	"github.com/i-Naji/gramux/internal/engine"
 )
 
 // world is a private home with a fake PATH of client commands. Its paths
@@ -197,6 +198,17 @@ func registered(t *testing.T, state, name string) (string, []string, bool) {
 	return string(cmd), strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n"), true
 }
 
+func calls(t *testing.T, state string) []string {
+	raw, err := os.ReadFile(filepath.Join(state, "calls"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+}
+
 // freePort returns a loopback address nobody listens on now.
 func freePort(t *testing.T) string {
 	t.Helper()
@@ -235,6 +247,8 @@ func fileText(t *testing.T, p string) string {
 	}
 	return string(raw)
 }
+
+func accountOf(tenant, id string) engine.Account { return engine.Account{Tenant: tenant, User: id} }
 
 func TestExpiresReadsSpansAndTimes(t *testing.T) {
 	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)

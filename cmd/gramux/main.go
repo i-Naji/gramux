@@ -32,6 +32,8 @@ Get started
   gramux setup                       connect Telegram and choose agent permissions
   gramux setup --client codex        connect Codex (also claude or cursor)
   gramux serve                       run the service (MCP at /mcp and administration)
+  gramux doctor                      check configuration, service and an agent's MCP access
+  gramux status                      compact configuration and reachability
 
 Accounts and access
   gramux account list | add ID ...   accounts and how they are authorized
@@ -46,6 +48,7 @@ Agents
   gramux mcp remove codex|claude|cursor
   gramux mcp [--url URL] [--token-file FILE] [--account ID] [--tools LIST]
                                      stdio MCP launcher that forwards to the running service
+  gramux skill install|uninstall [--client codex,claude | --dir DIR]
 
 More
   gramux migrate                     upgrade the database offline
@@ -121,6 +124,21 @@ Each access is a token for one agent. Its hash goes in the configuration and the
 token in tokens/NAME.token beside it, readable only by you. read-only lists
 chats and reads, searches and waits in the named chats. reply also sends to the
 named recipients. research searches the named public channels.`,
+	"skill": `gramux skill install [--client codex,claude] [--dir DIR] [--force]
+gramux skill uninstall [--client codex,claude] [--dir DIR] [--force]
+
+Installs the telegram skill into ~/.claude/skills/telegram (claude) or
+~/.agents/skills/telegram (codex), or DIR/telegram. Files you have edited are
+kept; a telegram skill that gramux did not install is left alone.`,
+	"status": "gramux status [--config FILE]\n\nShows the configuration, accounts, access and whether the service answers.",
+	"doctor": `gramux doctor [--config FILE] [--access NAME] [--token-file FILE] [--tools LIST]
+              [--account ID] [--login-state] [--timeout DURATION]
+
+Checks the configuration, the agent's token file and grant, the service's
+health and storage, the owner's view of the accounts and an authenticated MCP
+session with the agent's token. It reads no messages and changes nothing.
+--login-state also asks each account's login state; on the live engine that
+may connect an idle account. Exits nonzero when a required check fails.`,
 	"demo":    "gramux demo\n\nRuns scripted jobs on the built-in fixture. No account or network is needed.",
 	"token":   "gramux token\n\nPrints a new caller token and the hash to put in a configuration by hand.\nsetup and access add do this for you.",
 	"version": "gramux version",
@@ -217,6 +235,12 @@ func (c *cli) dispatch(ctx context.Context, args []string) error {
 		return c.accountCmd(ctx, args[1:])
 	case "access":
 		return c.accessCmd(ctx, args[1:])
+	case "skill":
+		return c.skillCmd(args[1:])
+	case "status":
+		return c.statusCmd(ctx, args[1:])
+	case "doctor":
+		return c.doctorCmd(ctx, args[1:])
 	case "demo":
 		if err := noArgs(c, "demo", args[1:]); err != nil {
 			return err
@@ -356,7 +380,7 @@ func (c *cli) serveCmd(ctx context.Context, name string, args []string) error {
 	if done, err := parse(fs, args); done {
 		return err
 	}
-	cfg, _, err := c.loadConfig(*path)
+	cfg, file, err := c.loadConfig(*path)
 	if err != nil {
 		return err
 	}
@@ -372,7 +396,7 @@ func (c *cli) serveCmd(ctx context.Context, name string, args []string) error {
 	}
 	base := diag.BaseURL(cfg.Listen)
 	if r := diag.Probe(ctx, base, "/healthz", time.Second); r.Status == diag.OK {
-		return fmt.Errorf("a service already answers at %s; stop it first", base)
+		return fmt.Errorf("a service already answers at %s; stop it first, or check it with gramux status%s", base, c.configArg(file))
 	}
 	log := slog.New(slog.NewTextHandler(c.errOut, nil))
 	return serve(ctx, cfg, c.getenv, log, nil)

@@ -8,11 +8,16 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/i-Naji/gramux"
 	"github.com/i-Naji/gramux/internal/access"
 	"github.com/i-Naji/gramux/internal/clients"
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/configfile"
+	"github.com/i-Naji/gramux/internal/diag"
+	"github.com/i-Naji/gramux/internal/skill"
+	"github.com/i-Naji/gramux/internal/version"
 )
 
 func (c *cli) accountCmd(ctx context.Context, args []string) error {
@@ -26,9 +31,15 @@ func (c *cli) accountCmd(ctx context.Context, args []string) error {
 		if done, err := parse(fs, args[1:]); done {
 			return err
 		}
-		cfg, _, err := c.loadConfig(*path)
+		cfg, file, err := c.loadConfig(*path)
 		if err != nil {
 			return err
+		}
+		lines, _ := diag.Summary(ctx, file, time.Second)
+		for _, l := range lines {
+			if strings.HasPrefix(l, "account") {
+				fmt.Fprintln(c.out, strings.TrimSpace(strings.TrimPrefix(l, "account")))
+			}
 		}
 		for _, a := range cfg.AccountList {
 			var who []string
@@ -476,5 +487,127 @@ func (c *cli) mcpRemove(ctx context.Context, args []string) error {
 		return c.revoke(file, name, false)
 	}
 	fmt.Fprintf(c.out, "Access %s and its token are kept; revoke them with gramux access revoke %s%s.\n", name, name, c.configArg(file))
+	return nil
+}
+
+func (c *cli) skillCmd(args []string) error {
+	if len(args) == 0 {
+		return errors.New("skill needs install or uninstall; run gramux help skill")
+	}
+	if args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
+		fmt.Fprintln(c.out, help["skill"])
+		return nil
+	}
+	if args[0] != "install" && args[0] != "uninstall" {
+		return fmt.Errorf("skill %s: unknown; use install or uninstall", args[0])
+	}
+	fs := c.flags("skill "+args[0], c.out)
+	ids := fs.String("client", "", "codex, claude, or both: their user skills directories")
+	dir := fs.String("dir", "", "a skills directory; the skill goes in DIR/telegram")
+	force := fs.Bool("force", false, "also replace or remove files edited since installation")
+	if done, err := parse(fs, args[1:]); done {
+		return err
+	}
+	targets, err := c.skillTargets(*ids, *dir)
+	if err != nil {
+		return err
+	}
+	failed := false
+	for _, t := range targets {
+		var rep skill.Report
+		if args[0] == "install" {
+			rep, err = skill.Install(gramux.Skill(), t, version.Version, *force)
+		} else {
+			rep, err = skill.Uninstall(t, *force)
+		}
+		if err != nil {
+			fmt.Fprintf(c.out, "%s: %v\n", t, err)
+			failed = true
+			continue
+		}
+		fmt.Fprintf(c.out, "%s %s:\n%s", args[0], rep.Dir, rep)
+		if len(rep.Kept) > 0 {
+			fmt.Fprintln(c.out, "  Edited files were kept; pass --force to replace or remove them.")
+		}
+	}
+	if failed {
+		return errQuiet
+	}
+	return nil
+}
+
+func (c *cli) skillTargets(ids, dir string) ([]string, error) {
+	var out []string
+	if dir != "" {
+		d, err := absPath(dir)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	known := skill.Targets(c.home())
+	for _, id := range access.SplitList(ids) {
+		d, ok := known[id]
+		if !ok {
+			return nil, fmt.Errorf("--client %s: skills install for codex or claude; use --dir for others", id)
+		}
+		out = append(out, d)
+	}
+	if len(out) == 0 {
+		return nil, errors.New("choose where: --client codex,claude or --dir DIR")
+	}
+	return out, nil
+}
+
+func (c *cli) statusCmd(ctx context.Context, args []string) error {
+	fs := c.flags("status", c.out)
+	path := fs.String("config", "", "configuration file")
+	if done, err := parse(fs, args); done {
+		return err
+	}
+	file, err := c.configPath(*path)
+	if err != nil {
+		return err
+	}
+	lines, failed := diag.Summary(ctx, file, 2*time.Second)
+	for _, l := range lines {
+		fmt.Fprintln(c.out, l)
+	}
+	if failed {
+		return errQuiet
+	}
+	return nil
+}
+
+func (c *cli) doctorCmd(ctx context.Context, args []string) error {
+	fs := c.flags("doctor", c.out)
+	path := fs.String("config", "", "configuration file")
+	o := diag.Options{}
+	fs.StringVar(&o.Access, "access", "", "the agent access to check (default: the only one)")
+	fs.StringVar(&o.TokenFile, "token-file", "", "the agent's token file, when it is not in the tokens directory")
+	fs.StringVar(&o.Tools, "tools", "", "tool selection to check (default: what the access can use)")
+	fs.StringVar(&o.Account, "account", "", "account binding to check")
+	fs.BoolVar(&o.LoginState, "login-state", false, "also ask each account's login state (may connect idle accounts)")
+	fs.DurationVar(&o.Timeout, "timeout", 5*time.Second, "limit for each call")
+	if done, err := parse(fs, args); done {
+		return err
+	}
+	file, err := c.configPath(*path)
+	if err != nil {
+		return err
+	}
+	o.ConfigPath, o.Getenv = file, c.getenv
+	if o.TokenFile != "" {
+		if o.TokenFile, err = absPath(o.TokenFile); err != nil {
+			return err
+		}
+	}
+	checks := diag.Doctor(ctx, o)
+	diag.Write(c.out, checks)
+	if diag.Failed(checks) {
+		fmt.Fprintln(c.out, "\nSome required checks did not pass.")
+		return errQuiet
+	}
+	fmt.Fprintln(c.out, "\nAll required checks passed.")
 	return nil
 }

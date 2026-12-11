@@ -1,7 +1,11 @@
 package diag
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestBaseURLReachesWildcardsOnLoopback(t *testing.T) {
@@ -15,5 +19,44 @@ func TestBaseURLReachesWildcardsOnLoopback(t *testing.T) {
 		if got := BaseURL(listen); got != want {
 			t.Errorf("%s: %s, want %s", listen, got, want)
 		}
+	}
+}
+
+func TestProbeNeverFollowsRedirects(t *testing.T) {
+	followed := false
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		followed = true
+	}))
+	defer elsewhere.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, elsewhere.URL, http.StatusFound)
+	}))
+	defer srv.Close()
+	r := Probe(context.Background(), srv.URL, "/healthz", time.Second)
+	if r.Status == OK || followed {
+		t.Errorf("redirect: %+v, followed %v", r, followed)
+	}
+	var v struct{}
+	if code, _ := getJSON(context.Background(), srv.URL+"/admin/accounts", "secret", time.Second, &v); code != http.StatusFound || followed {
+		t.Errorf("token request followed a redirect: %d %v", code, followed)
+	}
+}
+
+func TestFailedCountsOnlyRequiredChecks(t *testing.T) {
+	if Failed([]Check{{Status: Skipped}, {Status: Warn, Required: true}, {Status: Fail}}) {
+		t.Error("optional failure failed the report")
+	}
+	if !Failed([]Check{{Status: Unauthorized, Required: true}}) {
+		t.Error("required failure passed")
+	}
+}
+
+func TestHintsLeaveOutTheDefaultConfiguration(t *testing.T) {
+	env := func(k string) string { return map[string]string{"HOME": "/h"}[k] }
+	if got := configArg("/h/.config/gramux/config.json", env); got != "" {
+		t.Errorf("default path: %q", got)
+	}
+	if got := configArg("/other dir/live.json", env); got != " --config '/other dir/live.json'" {
+		t.Errorf("other path: %q", got)
 	}
 }

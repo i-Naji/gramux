@@ -14,11 +14,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/i-Naji/gramux"
 	"github.com/i-Naji/gramux/internal/access"
 	"github.com/i-Naji/gramux/internal/clients"
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/configfile"
 	"github.com/i-Naji/gramux/internal/diag"
+	"github.com/i-Naji/gramux/internal/skill"
+	"github.com/i-Naji/gramux/internal/version"
 )
 
 // errCancelled ends setup before anything is written.
@@ -115,10 +118,10 @@ func (p *prompter) askValid(q, def string, check func(string) error) (string, er
 }
 
 type setupFlags struct {
-	path, listen, tenant, account, accessName, clientIDs, regName, cursorFile string
-	nonInteractive, fixture, live, rotate, replace, dry, start, yes           bool
-	auth                                                                      authFlags
-	af                                                                        accessFlags
+	path, listen, tenant, account, accessName, clientIDs, regName, cursorFile, skillDir string
+	nonInteractive, fixture, live, skill, rotate, replace, dry, start, yes              bool
+	auth                                                                                authFlags
+	af                                                                                  accessFlags
 }
 
 // setup is the plan being made.
@@ -136,6 +139,7 @@ type setup struct {
 	owner      string
 	ownerState string
 	regs       []clientReg
+	skillDirs  []string
 }
 
 type clientReg struct {
@@ -157,6 +161,8 @@ func (c *cli) setupCmd(ctx context.Context, args []string) error {
 	fs.StringVar(&f.clientIDs, "client", "", "register with these clients: codex, claude, cursor (default none)")
 	fs.StringVar(&f.regName, "name", clients.DefaultName, "name of the registration in the clients")
 	fs.StringVar(&f.cursorFile, "cursor-file", "", "Cursor's mcp.json (default ~/.cursor/mcp.json)")
+	fs.BoolVar(&f.skill, "skill", false, "install the telegram skill for the codex and claude clients chosen")
+	fs.StringVar(&f.skillDir, "skill-dir", "", "install the telegram skill into DIR/telegram")
 	fs.BoolVar(&f.rotate, "rotate", false, "make new tokens for existing access")
 	fs.BoolVar(&f.replace, "replace-access", false, "change the permissions of existing access")
 	fs.BoolVar(&f.dry, "dry-run", false, "show the plan and write nothing")
@@ -661,7 +667,7 @@ func (c *cli) askAccess(af *accessFlags, p *prompter, fixture bool) error {
 	return nil
 }
 
-// setupClients chooses clients and makes one access per
+// setupClients chooses clients and the skill, and makes one access per
 // client.
 func (c *cli) setupClients(s *setup, p *prompter) error {
 	f := s.f
@@ -733,6 +739,37 @@ func (c *cli) setupClients(s *setup, p *prompter) error {
 		}
 		s.outcomes = append(s.outcomes, out)
 	}
+	// The skill.
+	wantSkill := f.skill
+	var skillClients []string
+	for _, id := range ids {
+		if id == "codex" || id == "claude" {
+			skillClients = append(skillClients, id)
+		}
+	}
+	if p != nil && !f.skill && f.skillDir == "" && len(skillClients) > 0 {
+		ok, err := p.yes("Install the optional Telegram skill for "+strings.Join(skillClients, " and "), false)
+		if err != nil {
+			return err
+		}
+		wantSkill = ok
+	}
+	if wantSkill {
+		targets := skill.Targets(c.home())
+		for _, id := range skillClients {
+			s.skillDirs = append(s.skillDirs, targets[id])
+		}
+		if len(skillClients) == 0 && f.skillDir == "" {
+			return errors.New("--skill installs for codex or claude: name them with --client, or give --skill-dir DIR")
+		}
+	}
+	if f.skillDir != "" {
+		d, err := absPath(f.skillDir)
+		if err != nil {
+			return err
+		}
+		s.skillDirs = append(s.skillDirs, d)
+	}
 	return nil
 }
 
@@ -757,6 +794,9 @@ func (c *cli) preview(s *setup, concise bool) {
 		for _, r := range s.regs {
 			fmt.Fprintf(w, "  MCP        %s in %s\n", r.reg.Name, r.id)
 		}
+		for _, d := range s.skillDirs {
+			fmt.Fprintf(w, "  Skill      %s\n", filepath.Join(d, skill.Name))
+		}
 		return
 	}
 	fmt.Fprintf(w, "\nPlan\n  configuration  %s (%s)\n", s.file, state)
@@ -780,6 +820,9 @@ func (c *cli) preview(s *setup, concise bool) {
 	}
 	for _, r := range s.regs {
 		fmt.Fprintf(w, "  register       %s as %q: %s\n", r.id, r.reg.Name, strings.Join(quoteAll(r.reg.Argv()), " "))
+	}
+	for _, d := range s.skillDirs {
+		fmt.Fprintf(w, "  skill          %s\n", filepath.Join(d, skill.Name))
 	}
 }
 
@@ -815,6 +858,19 @@ func (c *cli) applySetup(ctx context.Context, s *setup, p *prompter) error {
 		if err := c.registerClient(ctx, r.id, r.reg, s.f.cursorFile, clients.Options{}); err != nil {
 			failed = true
 			fmt.Fprintf(c.out, "The configuration is saved; retry with: gramux mcp add %s --access %s%s\n", r.id, s.names[r.id], c.configArg(s.file))
+		}
+	}
+	for _, d := range s.skillDirs {
+		rep, err := skill.Install(gramux.Skill(), d, version.Version, false)
+		if err != nil {
+			failed = true
+			fmt.Fprintf(c.out, "\nSkill: %v\n", err)
+			continue
+		}
+		if p != nil && len(rep.Kept) == 0 {
+			fmt.Fprintf(c.out, "Telegram skill installed in %s\n", rep.Dir)
+		} else {
+			fmt.Fprintf(c.out, "\nSkill installed in %s:\n%s", rep.Dir, rep)
 		}
 	}
 	if failed {
@@ -854,6 +910,7 @@ func (c *cli) nextSteps(ctx context.Context, s *setup, changed, running bool) {
 			}
 		}
 	}
+	step("check everything: gramux doctor%s --access %s", cfgArg, agent)
 	if len(s.regs) == 0 {
 		step("connect Codex (or substitute claude, cursor or manual)\n     gramux mcp add codex --access %s%s", agent, cfgArg)
 	} else {
@@ -861,6 +918,8 @@ func (c *cli) nextSteps(ctx context.Context, s *setup, changed, running bool) {
 	}
 	if running && !changed {
 		fmt.Fprintln(c.out, "\nThe service is running; checking it now:")
+		checks := diag.Doctor(ctx, diag.Options{ConfigPath: s.file, Access: agent})
+		diag.Write(c.out, checks)
 	}
 }
 
