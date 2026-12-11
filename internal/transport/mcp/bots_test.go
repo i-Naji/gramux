@@ -25,7 +25,7 @@ func toolNames(t testing.TB, w *World, token string) []string {
 
 func TestBotToolsAreListedOnlyForACallerWhoMayTalkToBots(t *testing.T) {
 	w := New(t)
-	if got := strings.Join(toolNames(t, w, TalkerToken), " "); got != "access bot_press bot_read bot_send bot_start" {
+	if got := strings.Join(toolNames(t, w, TalkerToken), " "); got != "access audit bot_press bot_read bot_send bot_start" {
 		t.Errorf("tools of a caller with only the interact scope: %s", got)
 	}
 	for _, name := range toolNames(t, w, OwnerToken) {

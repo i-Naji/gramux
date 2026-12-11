@@ -18,6 +18,8 @@ import (
 	"github.com/i-Naji/gramux"
 	"github.com/i-Naji/gramux/internal/actions"
 	"github.com/i-Naji/gramux/internal/app"
+	"github.com/i-Naji/gramux/internal/audit"
+	"github.com/i-Naji/gramux/internal/caps"
 	"github.com/i-Naji/gramux/internal/chats"
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/engine"
@@ -133,6 +135,7 @@ func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*i
 		Wake: inst.runner.Wake, Login: login, Research: eng, Chats: chat,
 		FilesDir: cfg.FilesDir(), MaxFile: cfg.MaxFile(),
 		Actions: actions.NewStoreWithRetention(db, time.Now, time.Duration(cfg.ActionDays)*24*time.Hour), Log: log,
+		Audit: audit.New(db, time.Now, time.Duration(cfg.AuditDays)*24*time.Hour),
 	}
 	if inst.live != nil {
 		svc.Light = inst.live.Light
@@ -140,6 +143,13 @@ func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*i
 	if !features.Research {
 		inst.runner = nil
 		svc.Wake = nil
+	}
+	svc.Caps, svc.AccountCaps, svc.Jitter = caps.New(db, time.Now), map[engine.Account]caps.Limits{}, map[engine.Account]time.Duration{}
+	for a, c := range cfg.AccountCaps() {
+		svc.AccountCaps[a] = c.Limits
+		if c.JitterSeconds > 0 {
+			svc.Jitter[a] = time.Duration(c.JitterSeconds * float64(time.Second))
+		}
 	}
 	var auth httpapi.Auth = cfg
 	inst.handler = httpapi.New(svc, auth, mcpapi.New(svc), db)

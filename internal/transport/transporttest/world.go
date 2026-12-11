@@ -5,6 +5,7 @@ package transporttest
 import (
 	"context"
 	"github.com/i-Naji/gramux/internal/actions"
+	"github.com/i-Naji/gramux/internal/audit"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -83,6 +84,7 @@ func NewTimed(t testing.TB, writeTimeout time.Duration) *World {
 		Jobs: store, Limits: limits, Now: now, Login: w.Engine, Research: w.Engine, Chats: w.Engine,
 		FilesDir: filepath.Join(t.TempDir(), "files"),
 		Actions:  actions.NewStore(db, now),
+		Audit:    audit.New(db, now, 0),
 		Pause:    func(context.Context, time.Duration) error { return nil },
 		Accounts: map[engine.Account]bool{{Tenant: "T1", User: "U1"}: true, {Tenant: "T2", User: "U2"}: true},
 	}

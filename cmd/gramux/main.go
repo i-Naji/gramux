@@ -34,6 +34,7 @@ Get started
   gramux serve                       run the service (MCP at /mcp and administration)
   gramux doctor                      check configuration, service and an agent's MCP access
   gramux status                      compact configuration and reachability
+  gramux audit                       what each agent wrote and was refused (owner, on this host)
 
 Accounts and access
   gramux account list | add ID ...   accounts and how they are authorized
@@ -130,6 +131,15 @@ gramux skill uninstall [--client codex,claude] [--dir DIR] [--force]
 Installs the telegram skill into ~/.claude/skills/telegram (claude) or
 ~/.agents/skills/telegram (codex), or DIR/telegram. Files you have edited are
 kept; a telegram skill that gramux did not install is left alone.`,
+	"audit": `gramux audit [--config FILE] [--access NAME] [--account ID] [--since 7d] [--denied]
+             [--limit 100] [--json]
+
+Shows the audit log, newest first: every write an agent made through Gramux
+(sends, edits, deletes, reactions, joins, downloads, bot presses, research
+jobs) and every refused call, with the access, account, chat, outcome, the
+ids of messages sent and the hash of the request. Message text is never
+kept. Entries are kept for audit_retention_days (default 90). Agents see their
+own entries through the audit tool.`,
 	"status": "gramux status [--config FILE]\n\nShows the configuration, accounts, access and whether the service answers.",
 	"doctor": `gramux doctor [--config FILE] [--access NAME] [--token-file FILE] [--tools LIST]
               [--account ID] [--login-state] [--timeout DURATION]
@@ -239,6 +249,8 @@ func (c *cli) dispatch(ctx context.Context, args []string) error {
 		return c.skillCmd(args[1:])
 	case "status":
 		return c.statusCmd(ctx, args[1:])
+	case "audit":
+		return c.auditCmd(ctx, args[1:])
 	case "doctor":
 		return c.doctorCmd(ctx, args[1:])
 	case "demo":

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/app"
+	"github.com/i-Naji/gramux/internal/caps"
 	"github.com/i-Naji/gramux/internal/config"
 )
 
@@ -40,6 +41,8 @@ type Request struct {
 	Scopes    []string // custom
 	// Separate opt-ins.
 	Join, Deliver, Files, Admin bool
+	// Caps limit the access's writes; zero is no cap of its own.
+	Caps caps.Limits
 	// Expires, when set, is when the access stops working.
 	Expires time.Time
 }
@@ -125,6 +128,13 @@ func Token(r Request, hash string) (config.Token, error) {
 		add(app.ScopeFiles)
 	}
 	t.Scopes = scopes
+	if r.Caps.PerHour < 0 || r.Caps.PerDay < 0 || r.Caps.NewPerDay < 0 || r.Caps.Deletes < 0 {
+		return t, errors.New("a cap is not negative")
+	}
+	if !r.Caps.None() {
+		c := r.Caps
+		t.Caps = &c
+	}
 	if !r.Expires.IsZero() {
 		t.ExpiresAt = r.Expires.UTC().Format(time.RFC3339)
 	}
@@ -245,6 +255,18 @@ func Describe(t config.Token) string {
 	if slices.Contains(t.Scopes, app.ScopeAdmin) {
 		parts = append(parts, "can manage contacts, folders, groups, topics and the profile")
 	}
+	if c := t.Caps; c != nil {
+		var limits []string
+		for _, l := range []struct {
+			n    int
+			what string
+		}{{c.PerHour, "messages an hour"}, {c.PerDay, "messages a day"}, {c.NewPerDay, "new people a day"}, {c.Deletes, "deletions a day"}} {
+			if l.n > 0 {
+				limits = append(limits, fmt.Sprintf("%d %s", l.n, l.what))
+			}
+		}
+		parts = append(parts, "at most "+strings.Join(limits, ", "))
+	}
 	if t.ExpiresAt != "" {
 		parts = append(parts, "expires "+t.ExpiresAt)
 	}
@@ -321,7 +343,14 @@ func Same(a, b config.Token) bool {
 	return a.Name == b.Name && a.Tenant == b.Tenant &&
 		slices.Equal(norm(a.Accounts), norm(b.Accounts)) && slices.Equal(norm(a.Scopes), norm(b.Scopes)) &&
 		slices.Equal(src(a.Sources), src(b.Sources)) && slices.Equal(norm(a.Bots), norm(b.Bots)) &&
-		slices.Equal(norm(a.ReadChats), norm(b.ReadChats)) && slices.Equal(norm(a.SendTo), norm(b.SendTo)) && a.ExpiresAt == b.ExpiresAt
+		slices.Equal(norm(a.ReadChats), norm(b.ReadChats)) && slices.Equal(norm(a.SendTo), norm(b.SendTo)) && a.ExpiresAt == b.ExpiresAt && capsOf(a) == capsOf(b)
+}
+
+func capsOf(t config.Token) caps.Limits {
+	if t.Caps == nil {
+		return caps.Limits{}
+	}
+	return *t.Caps
 }
 
 // Owner is the owner's entry for a tenant: it connects the accounts and

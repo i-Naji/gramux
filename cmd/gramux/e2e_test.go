@@ -117,7 +117,7 @@ func TestOnboardingEndToEndOnAnIsolatedPort(t *testing.T) {
 	out = w.must("status", "--config", w.cfg)
 	contains(t, out, "running, storage ready")
 	out = w.must("doctor", "--config", w.cfg)
-	contains(t, out, "[ok]", "owner owner sees U1", "7 tools for agent", "all read-only", "All required checks passed")
+	contains(t, out, "[ok]", "owner owner sees U1", "8 tools for agent", "all read-only", "All required checks passed")
 	for _, bad := range []string{"send", "download", "chat_mark"} {
 		if strings.Contains(out, " "+bad+",") || strings.HasSuffix(strings.Split(out, "all read-only")[0], bad) {
 			t.Errorf("doctor lists %s for read-only access:\n%s", bad, out)
@@ -135,7 +135,7 @@ func TestOnboardingEndToEndOnAnIsolatedPort(t *testing.T) {
 		t.Fatal(err)
 	}
 	names := toolNames(t, answers[2])
-	if !slices.Equal(names, []string{"access", "chats", "find", "inbox", "read", "search", "wait"}) {
+	if !slices.Equal(names, []string{"access", "audit", "chats", "find", "inbox", "read", "search", "wait"}) {
 		t.Errorf("tools %v", names)
 	}
 	read, _ := json.Marshal(answers[3])
@@ -492,5 +492,44 @@ func TestTheAccessToolDescribesTheTokenWithoutSecrets(t *testing.T) {
 	}
 	if strings.Contains(string(raw), w.token("agent").SHA256) || strings.Contains(string(raw), strings.TrimSpace(fileText(t, w.tokenFile("agent")))) {
 		t.Error("access shows the token or its hash")
+	}
+}
+
+func TestTheAuditLogFromAgentAndOwner(t *testing.T) {
+	w := newWorld(t)
+	w.must("setup", "--fixture", "--non-interactive", "--config", w.cfg, "--listen", freePort(t),
+		"--profile", "reply", "--chats", "user:501", "--send-to", "user:501")
+	w.daemon(t)
+	url := diag.BaseURL(w.load().Listen) + "/mcp"
+	answers, err := w.stdio(t, nil, append(mcpHello,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"send","arguments":{"chat":"user:501","text":"the vault code is 4711","idempotency_key":"a-1"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"send","arguments":{"chat":"user:502","text":"nope","idempotency_key":"a-2"}}}`,
+	), "--url", url, "--token-file", w.tokenFile("agent"), "--tools", "core", "--account", "U1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The launcher runs calls side by side: ask the audit once they are done.
+	answers, err = w.stdio(t, nil, append(mcpHello,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"audit","arguments":{}}}`,
+	), "--url", url, "--token-file", w.tokenFile("agent"), "--tools", "core", "--account", "U1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, _ := json.Marshal(answers[5]["result"].(map[string]any)["structuredContent"])
+	if !strings.Contains(string(own), `"action":"chat send"`) || !strings.Contains(string(own), `"outcome":"forbidden"`) ||
+		strings.Contains(string(own), "4711") {
+		t.Errorf("the agent's audit: %s", own)
+	}
+	out := w.must("audit", "--config", w.cfg)
+	contains(t, out, "TIME (UTC)", "agent", "T1/U1", "chat send", "user:501", "done", "forbidden", "user:502")
+	if strings.Contains(out, "4711") {
+		t.Error("the owner's audit shows message text")
+	}
+	out = w.must("audit", "--config", w.cfg, "--denied", "--json")
+	if lines := strings.Split(strings.TrimSpace(out), "\n"); len(lines) != 1 || !strings.Contains(lines[0], `"outcome":"forbidden"`) {
+		t.Errorf("denied as JSON: %s", out)
+	}
+	if out := w.must("audit", "--config", w.cfg, "--access", "nobody"); !strings.Contains(out, "No entries.") {
+		t.Errorf("another access: %s", out)
 	}
 }

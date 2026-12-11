@@ -25,6 +25,9 @@ type Lane struct {
 	Store   *state.Store
 	Mirror  *mirror.Mirror
 	DB      *sqlite.DB
+	// Calls is each account's guard on its calls, as the live client has.
+	// Its pacing is off unless a test turns it on.
+	Calls   map[engine.Account]*gotd.Calls
 	stop    context.CancelFunc
 	clients map[engine.Account]*gotd.Client
 }
@@ -59,8 +62,9 @@ func (l *Lane) Start(ctx context.Context, a engine.Account, opt gotd.RunOptions)
 	return &Running{Updates: u, srv: srv}, nil
 }
 
-// Close releases the database.
+// Close stops the guards and releases the database.
 func (l *Lane) Close() {
+	l.stop()
 	l.DB.Close()
 }
 
@@ -75,8 +79,10 @@ func Open(f *fixture.Fixture, path string) (*Lane, error) {
 	l := &Lane{
 		Servers: map[engine.Account]*Server{}, UserIDs: map[engine.Account]int64{},
 		Store: state.New(db), Mirror: mirror.New(db), DB: db,
-		clients: map[engine.Account]*gotd.Client{},
+		clients: map[engine.Account]*gotd.Client{}, Calls: map[engine.Account]*gotd.Calls{},
 	}
+	var running context.Context
+	running, l.stop = context.WithCancel(context.Background())
 	seen := map[engine.Account]bool{}
 	var accounts []engine.Account
 	for _, m := range f.Messages {
@@ -90,8 +96,13 @@ func Open(f *fixture.Fixture, path string) (*Lane, error) {
 	for i, a := range accounts {
 		srv := New(f, a)
 		l.Servers[a], l.UserIDs[a] = srv, int64(i+1)
+		limits := gotd.DefaultLimits()
+		limits.Pacing, limits.PerSecond, limits.ServerRetries = false, 0, 1
+		calls := gotd.NewCalls(limits)
+		l.Calls[a] = calls
+		calls.Start(running)
 		c := &gotd.Client{
-			Account: a, UserID: int64(i + 1), API: tg.NewClient(srv), Store: l.Store,
+			Account: a, UserID: int64(i + 1), API: tg.NewClient(calls.Wrap(srv)), Store: l.Store,
 			Sources: srv.Sources(), PageSize: f.Limits.PageSize, Chats: chats.New(db, time.Now),
 		}
 		l.clients[a] = c

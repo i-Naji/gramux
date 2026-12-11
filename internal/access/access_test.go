@@ -1,6 +1,9 @@
 package access
 
 import (
+	"time"
+
+	"github.com/i-Naji/gramux/internal/caps"
 	"slices"
 	"strings"
 	"testing"
@@ -89,5 +92,22 @@ func TestSameIgnoresHashAndOrder(t *testing.T) {
 	}
 	if !strings.Contains(Describe(a), "read-only") || !strings.Contains(Describe(Owner("o", "T", nil, "h")), "owner") {
 		t.Error("describe")
+	}
+}
+
+func TestExpiryAndCapsArePartOfTheSameAccess(t *testing.T) {
+	base := Request{Name: "a", Tenant: "T", Accounts: []string{"qr"}, ReadChats: []string{"me"}}
+	plain, _ := Token(base, "h")
+	later := base
+	later.Expires = time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	expiring, _ := Token(later, "h")
+	capped := base
+	capped.Caps = caps.Limits{PerHour: 5}
+	limited, _ := Token(capped, "h")
+	if Same(plain, expiring) || Same(plain, limited) || !Same(limited, limited) {
+		t.Error("an expiry or a cap was not told apart")
+	}
+	if !strings.Contains(Describe(expiring), "expires 2027-01-01T00:00:00Z") || !strings.Contains(Describe(limited), "at most 5 messages an hour") {
+		t.Errorf("described: %s / %s", Describe(expiring), Describe(limited))
 	}
 }

@@ -33,7 +33,7 @@ func TestTheDemoShowsACompleteAPartialAndAFailedDelivery(t *testing.T) {
 		{"3. Failed delivery", "delivery: failed", "result by pull: 200, 5 findings"},
 		{"Boundaries", "calls that name D: 0", "all to T1/U1", "another tenant's token: read 404, start 403",
 			"research-only token: start with join 403", "same result over MCP: 5 findings"},
-		{"A conversation with a bot", "tools of this token: access, bot_press, bot_read, bot_send, bot_start",
+		{"A conversation with a bot", "tools of this token: access, audit, bot_press, bot_read, bot_send, bot_start",
 			"Welcome to Shop", "[Plans] [Help]", "(url) Website", "press Plans", "Plans:", "press 1 month",
 			`alert "Order created"`, "Order #1", "orders the bot took: 1",
 			"a bot that is not on the list: forbidden", "pressing the link button: rejected",

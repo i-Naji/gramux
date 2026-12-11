@@ -325,7 +325,7 @@ func (e *Engine) offers(ctx context.Context, a engine.Account, in tg.InputPeerCl
 	if err != nil {
 		return nil, nil, err
 	}
-	res, err := c.API.MessagesGetInlineBotResults(ctx, &tg.MessagesGetInlineBotResultsRequest{
+	res, err := c.API.MessagesGetInlineBotResults(once(ctx), &tg.MessagesGetInlineBotResultsRequest{
 		Bot: &tg.InputUser{UserID: b.ID, AccessHash: b.AccessHash}, Peer: in, Query: query, Offset: cursor,
 	})
 	return c, res, classify(err)

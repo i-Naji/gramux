@@ -5,36 +5,46 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/i-Naji/gramux/internal/caps"
 	"github.com/i-Naji/gramux/internal/engine"
 )
 
 // ScopeAdmin allows managing the account: contacts, folders, groups and
 // channels, topics, the profile and sessions. It is never given by
-// default.
+// default; each write is audited.
 const ScopeAdmin = "admin"
 
 // adminOp says what an admin operation touches.
 type adminOp struct {
-	chat bool // acts on Chat, which must be on the send list
-	user bool // names a person in User
+	chat  bool // acts on Chat, which must be on the send list
+	user  bool // names a person in User
+	write bool // changes something
 }
 
 var adminOps = map[string]adminOp{
-	"contact_add": {}, "contact_delete": {user: true}, "block": {user: true},
-	"unblock": {user: true}, "blocked": {},
-	"folders": {}, "folder_create": {}, "folder_edit": {}, "folder_delete": {},
-	"group_create": {}, "profile_set": {}, "sessions": {}, "session_end": {},
-	"privacy": {}, "privacy_set": {},
-	"stickers": {}, "stars": {}, "gifts": {}, "story_post": {},
-	"stories": {chat: true}, "boosts": {chat: true}, "sticker_send": {chat: true},
-	"edit": {chat: true}, "members": {chat: true}, "invite_create": {chat: true},
-	"invites": {chat: true}, "invite_revoke": {chat: true}, "join_requests": {chat: true},
-	"join_approve": {chat: true, user: true}, "join_decline": {chat: true, user: true},
-	"ban": {chat: true, user: true}, "unban": {chat: true, user: true},
-	"kick": {chat: true, user: true}, "promote": {chat: true, user: true},
-	"demote": {chat: true, user: true}, "slow_mode": {chat: true}, "admin_log": {chat: true},
-	"topic_create": {chat: true}, "topic_edit": {chat: true},
-	"topic_close": {chat: true}, "topic_reopen": {chat: true},
+	"contact_add": {write: true}, "contact_delete": {user: true, write: true}, "block": {user: true, write: true},
+	"unblock": {user: true, write: true}, "blocked": {},
+	"folders": {}, "folder_create": {write: true}, "folder_edit": {write: true}, "folder_delete": {write: true},
+	"group_create": {write: true}, "profile_set": {write: true}, "sessions": {}, "session_end": {write: true},
+	"privacy": {}, "privacy_set": {write: true},
+	"stickers": {}, "stars": {}, "gifts": {}, "story_post": {write: true},
+	"stories": {chat: true}, "boosts": {chat: true}, "sticker_send": {chat: true, write: true},
+	"edit": {chat: true, write: true}, "members": {chat: true}, "invite_create": {chat: true, write: true},
+	"invites": {chat: true}, "invite_revoke": {chat: true, write: true}, "join_requests": {chat: true},
+	"join_approve": {chat: true, user: true, write: true}, "join_decline": {chat: true, user: true, write: true},
+	"ban": {chat: true, user: true, write: true}, "unban": {chat: true, user: true, write: true},
+	"kick": {chat: true, user: true, write: true}, "promote": {chat: true, user: true, write: true},
+	"demote": {chat: true, user: true, write: true}, "slow_mode": {chat: true, write: true}, "admin_log": {chat: true},
+	"topic_create": {chat: true, write: true}, "topic_edit": {chat: true, write: true},
+	"topic_close": {chat: true, write: true}, "topic_reopen": {chat: true, write: true},
+}
+
+func init() {
+	for name, op := range adminOps {
+		if op.write {
+			audited["admin "+name] = true
+		}
+	}
 }
 
 var sessionID = regexp.MustCompile(`^-?[0-9]{1,20}$`)
@@ -80,8 +90,19 @@ func (s *Service) Admin(ctx context.Context, g Grant, account string, op engine.
 		}
 		op.File = &f
 	}
+	release := func() {}
+	if op.Op == "sticker_send" || op.Op == "story_post" {
+		// These send like messages, and count like them.
+		var spent error
+		if release, spent = s.spend(ctx, g, a, caps.Message, op.Chat, 1); spent != nil {
+			return AdminResult{}, spent
+		}
+	}
 	out, err := admin.Admin(ctx, a, op)
 	if err != nil {
+		if notApplied(err) {
+			release()
+		}
 		return AdminResult{}, err
 	}
 	return AdminResult{AdminResult: out, State: "done"}, nil

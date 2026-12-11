@@ -277,6 +277,7 @@ func (w *watch) poll(ctx context.Context, left time.Duration, read func() ([]eng
 // record writes the log line of one call: who, on which account, what, and
 // how it ended. It carries no text of any message.
 func (s *Service) record(what string, g Grant, a engine.Account, began time.Time, err error, attrs ...any) {
+	s.audit(what, g, a, err, attrs...)
 	if s.Log == nil {
 		return
 	}

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/app"
+	"github.com/i-Naji/gramux/internal/caps"
 	"github.com/i-Naji/gramux/internal/engine"
 )
 
@@ -35,8 +36,46 @@ type Account struct {
 	// Session, when set, is an existing authorization the account uses in
 	// place of a session file of its own.
 	Session *SessionSource `json:"session,omitempty"`
+	// Caps, when set, replace the instance's caps for this account.
+	Caps *Caps `json:"caps,omitempty"`
 	// Mode defaults to light for external sessions and normal for managed logins.
 	Mode string `json:"mode,omitempty"`
+}
+
+// Caps limit an account's writes. JitterSeconds, when set, waits a random
+// time up to it before each message the account sends.
+type Caps struct {
+	caps.Limits
+	JitterSeconds float64 `json:"jitter_seconds,omitempty"`
+}
+
+// DefaultCaps apply to a user account when the config sets none: generous
+// for an assistant, well short of what gets an account limited.
+var DefaultCaps = Caps{Limits: caps.Limits{PerHour: 60, PerDay: 300, NewPerDay: 20, Deletes: 100}}
+
+// AccountCaps are the caps of each account. A bot has none unless it sets
+// its own.
+func (c *Config) AccountCaps() map[engine.Account]Caps {
+	out := map[engine.Account]Caps{}
+	for _, a := range c.AccountList {
+		key := engine.Account{Tenant: a.Tenant, User: a.ID}
+		switch {
+		case a.Caps != nil:
+			out[key] = *a.Caps
+		case c.Caps != nil:
+			out[key] = *c.Caps
+		default:
+			out[key] = DefaultCaps
+		}
+	}
+	return out
+}
+
+func checkCaps(what string, l caps.Limits, jitter float64) error {
+	if l.PerHour < 0 || l.PerDay < 0 || l.NewPerDay < 0 || l.Deletes < 0 || jitter < 0 || jitter > 60 {
+		return fmt.Errorf("%s caps: counts are not negative and jitter_seconds is 0 to 60", what)
+	}
+	return nil
 }
 
 // SessionSource names an existing authorization: Telegram Desktop's tdata
@@ -60,13 +99,15 @@ type Connection struct {
 // Token is one caller.
 type Token struct {
 	// ExpiresAt, when set, is when the access stops working (RFC 3339).
-	ExpiresAt string    `json:"expires_at,omitempty"`
-	Name      string    `json:"name"`
-	SHA256    string    `json:"sha256"`
-	Tenant    string    `json:"tenant"`
-	Accounts  []string  `json:"accounts"`
-	Scopes    []string  `json:"scopes"`
-	Sources   *[]string `json:"sources,omitempty"`
+	ExpiresAt string `json:"expires_at,omitempty"`
+	// Caps limit this access's writes, over all its accounts.
+	Caps     *caps.Limits `json:"caps,omitempty"`
+	Name     string       `json:"name"`
+	SHA256   string       `json:"sha256"`
+	Tenant   string       `json:"tenant"`
+	Accounts []string     `json:"accounts"`
+	Scopes   []string     `json:"scopes"`
+	Sources  *[]string    `json:"sources,omitempty"`
 	// Bots lists the bots a caller with the interact scope may talk to,
 	// as "@name"; "*" allows any bot.
 	Bots []string `json:"bots,omitempty"`
@@ -80,8 +121,10 @@ type Token struct {
 
 // Config is the content of the file.
 type Config struct {
-	ActionDays int    `json:"action_retention_days,omitempty"`
-	Listen     string `json:"listen"`
+	ActionDays int `json:"action_retention_days,omitempty"`
+	// AuditDays is how long the audit log keeps entries: 0 means 90 days.
+	AuditDays int    `json:"audit_retention_days,omitempty"`
+	Listen    string `json:"listen"`
 	// AllowRemote permits a listen address that is not loopback. The
 	// service has no TLS of its own: put it behind something that does.
 	AllowRemote bool        `json:"allow_remote,omitempty"`
@@ -94,9 +137,12 @@ type Config struct {
 	// Files is where downloaded files go; absent means "files" next to the
 	// database. MaxFileMB caps one file; absent leaves it to Telegram's
 	// limit for the account.
-	Files     string `json:"files,omitempty"`
-	Mirror    bool   `json:"mirror,omitempty"`
-	MaxFileMB int    `json:"max_file_mb,omitempty"`
+	Files  string `json:"files,omitempty"`
+	Mirror bool   `json:"mirror,omitempty"`
+	// Caps limit each user account's writes, unless the account sets its
+	// own. Without it DefaultCaps apply; {} caps nothing.
+	Caps      *Caps `json:"caps,omitempty"`
+	MaxFileMB int   `json:"max_file_mb,omitempty"`
 
 	grants map[string]app.Grant // by token hash
 }
@@ -222,6 +268,28 @@ func (c *Config) check() error {
 	if c.ActionDays < 0 || c.ActionDays > 3650 {
 		return fmt.Errorf("action_retention_days must be 0 (default) or 1..3650")
 	}
+	if c.Caps != nil {
+		if err := checkCaps("instance", c.Caps.Limits, c.Caps.JitterSeconds); err != nil {
+			return err
+		}
+	}
+	for _, a := range c.AccountList {
+		if a.Caps != nil {
+			if err := checkCaps("account "+a.ID, a.Caps.Limits, a.Caps.JitterSeconds); err != nil {
+				return err
+			}
+		}
+	}
+	for _, t := range c.Tokens {
+		if t.Caps != nil {
+			if err := checkCaps("token "+t.Name, *t.Caps, 0); err != nil {
+				return err
+			}
+		}
+	}
+	if c.AuditDays < 0 || c.AuditDays > 3650 {
+		return fmt.Errorf("audit_retention_days must be 0 (default, 90 days) or 1..3650")
+	}
 	host, _, err := net.SplitHostPort(c.Listen)
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
@@ -333,6 +401,9 @@ func (c *Config) check() error {
 			}
 		}
 		g.SendTo = t.SendTo
+		if t.Caps != nil {
+			g.Caps = *t.Caps
+		}
 		if t.ExpiresAt != "" {
 			at, err := time.Parse(time.RFC3339, t.ExpiresAt)
 			if err != nil {

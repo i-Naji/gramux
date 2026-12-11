@@ -36,6 +36,8 @@ The `telegram` MCP server acts as the user's own Telegram account, limited by th
 - The token's lists may name Telegram folders (`folder:Title`) and may expire; `access` shows what each folder stands for and when the token expires.
 - `view` shows an image or a text file's content.
 - With the admin set (`contacts_manage`, `folders_manage`, `chat_manage`, `topic_manage`, `profile_manage`) act only when the user asked for that exact change.
+- Writes are capped per hour and per day. On `cap_reached` don't retry until `retry_after_seconds` has passed; tell the user instead if it matters. `usage` shows what is left.
+- Before repeating anything you aren't sure went out, call `audit` (for example `{"since": "1h"}`): it lists this token's own writes with their outcomes and message ids.
 - Every send-like call takes an `idempotency_key`. Make it unique per intended action, and reuse it only to retry exactly the same call. If you change the text or the recipient, use a new key.
 - `state: "uncertain"` means no confirmation came back. Retry with the same key to settle it, but never retry a bot button press.
 - On a flood wait, the error carries `retry_after_seconds`. Wait at least that long, or tell the user.

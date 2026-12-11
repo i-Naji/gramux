@@ -3,6 +3,8 @@ package app
 import (
 	"errors"
 	"time"
+
+	"github.com/i-Naji/gramux/internal/caps"
 )
 
 // Scopes a grant can carry.
@@ -36,7 +38,9 @@ var (
 // from its credential; nothing in a request can choose another.
 type Grant struct {
 	// Expires, when set, is when the grant stops working.
-	Expires  time.Time
+	Expires time.Time
+	// Caps limit this caller's writes, over all its accounts.
+	Caps     caps.Limits
 	Name     string
 	Tenant   string
 	Accounts []string // accounts of the tenant this caller may use

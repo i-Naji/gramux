@@ -45,7 +45,25 @@ CREATE TABLE IF NOT EXISTS bot_action (
 CREATE UNIQUE INDEX IF NOT EXISTS bot_action_caller_key ON bot_action (tenant, account, caller, idem_key) WHERE idem_key <> '';
 `
 
-const writeSchema = `
+// auditSchema keeps the audit log. It is created whatever the features, and
+// without a new schema version, so that older builds open the database and
+// leave the table alone.
+const auditSchema = `
+CREATE TABLE IF NOT EXISTS audit (
+	id INTEGER PRIMARY KEY, at INTEGER NOT NULL,
+	tenant TEXT NOT NULL, account TEXT NOT NULL, caller TEXT NOT NULL, action TEXT NOT NULL,
+	target TEXT NOT NULL DEFAULT '', outcome TEXT NOT NULL, action_id TEXT NOT NULL DEFAULT '',
+	payload_hash TEXT NOT NULL DEFAULT '', message_ids TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS audit_caller ON audit (tenant, caller, at);
+CREATE INDEX IF NOT EXISTS audit_at ON audit (at);
+CREATE TABLE IF NOT EXISTS cap_use (
+	id INTEGER PRIMARY KEY, at INTEGER NOT NULL,
+	tenant TEXT NOT NULL, account TEXT NOT NULL, caller TEXT NOT NULL, class TEXT NOT NULL,
+	target TEXT NOT NULL DEFAULT '', fresh INTEGER NOT NULL DEFAULT 0, n INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS cap_use_account ON cap_use (tenant, account, class, at);
+CREATE INDEX IF NOT EXISTS cap_use_caller ON cap_use (tenant, caller, class, at);
 `
 const botSchema = `
 CREATE TABLE IF NOT EXISTS bot_peer (
@@ -222,7 +240,7 @@ func migrate(db *sql.DB, f Features) error {
 	if have > version {
 		return fmt.Errorf("unsupported database version %d", have)
 	}
-	schema := hashSchema + actionSchema + writeSchema
+	schema := hashSchema + actionSchema + auditSchema
 	if f.Normal {
 		schema += updatesSchema + chatSchema
 	}

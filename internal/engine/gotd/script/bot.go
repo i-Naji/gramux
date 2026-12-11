@@ -41,6 +41,14 @@ func (s *Server) FailNextGetMessages() {
 	s.failGet = 2
 }
 
+// FailNextCallback makes the next press fail with a server error, without
+// saying whether the bot was told.
+func (s *Server) FailNextCallback() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failCB = true
+}
+
 // BotSays adds a message of the bot with one row of buttons of the named
 // kinds: "buy", "login", "password" (a callback that needs the account's
 // password) and "webapp". It returns the message ID.

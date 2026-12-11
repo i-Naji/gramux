@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/i-Naji/gramux/internal/actions"
+	"github.com/i-Naji/gramux/internal/caps"
 	"github.com/i-Naji/gramux/internal/engine"
 )
 
@@ -36,6 +37,21 @@ func (s *Service) deliver(ctx context.Context, g Grant, a engine.Account, kind, 
 	if err != nil || done != nil {
 		return act, done, delivered, err
 	}
+	// A cap is checked only for what will be sent: a repeated key answers
+	// from the journal without counting.
+	release, err := s.spend(ctx, g, a, caps.Message, target, 1)
+	if err != nil {
+		return act, nil, delivered, s.refuse(ctx, act, err)
+	}
+	if err := s.jitter(ctx, a); err != nil {
+		release()
+		return act, nil, delivered, s.refuse(ctx, act, err)
+	}
+	defer func() {
+		if err != nil && o == delivered {
+			release() // refused: nothing went out
+		}
+	}()
 	err = send(act.RandomID)
 	if err != nil && !notApplied(err) && !errors.Is(err, engine.ErrDuplicateSend) && ctx.Err() == nil {
 		err = send(act.RandomID)

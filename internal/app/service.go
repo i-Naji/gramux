@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/actions"
+	"github.com/i-Naji/gramux/internal/audit"
+	"github.com/i-Naji/gramux/internal/caps"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/jobs"
 )
@@ -52,6 +54,14 @@ type Service struct {
 
 	// doing holds the chats ShowDoing is at work in.
 	doing sync.Map
+	// Caps counts writes against AccountCaps and each grant's caps. Nil
+	// caps nothing.
+	Caps        *caps.Store
+	AccountCaps map[engine.Account]caps.Limits
+	// Jitter is the most each account waits, at random, before a message.
+	Jitter map[engine.Account]time.Duration
+	// Audit keeps writes and refusals. It may be nil.
+	Audit *audit.Store
 	// aliases holds the chats "me" and "@username" resolved to: see ResolveChat.
 	aliases sync.Map
 	// folders holds what "folder:Title" on grants stood for: see
@@ -141,6 +151,10 @@ func view(j jobs.Job, srcs []source) (Job, error) {
 // Start accepts a job and returns at once. created is false when the same
 // request, or the same idempotency key, already has a job.
 func (s *Service) Start(ctx context.Context, g Grant, r Request) (job Job, created bool, err error) {
+	defer func() {
+		s.audit("research start", g, engine.Account{Tenant: g.Tenant, User: r.Account}, err,
+			"source", strings.Join(r.Sources, ","), "action", job.ID)
+	}()
 
 	if !g.Can(ScopeResearch) {
 		return Job{}, false, ErrForbidden
@@ -276,6 +290,7 @@ func (s *Service) Cancel(ctx context.Context, g Grant, id string) (job Job, err 
 		if account == "" && len(g.Accounts) == 1 {
 			account = g.Accounts[0]
 		}
+		s.audit("research cancel", g, engine.Account{Tenant: g.Tenant, User: account}, err, "action", id)
 	}()
 	if _, err := s.find(ctx, g, id); err != nil {
 		return Job{}, err

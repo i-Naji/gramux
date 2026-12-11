@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/access"
+	"github.com/i-Naji/gramux/internal/caps"
 	"github.com/i-Naji/gramux/internal/clients"
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/configfile"
@@ -23,6 +24,7 @@ import (
 type accessFlags struct {
 	profile, chats, sendTo, sources, bots, scopes string
 	allChats, join, deliver, files, admin         bool
+	caps                                          caps.Limits
 	expires                                       string
 }
 
@@ -38,6 +40,10 @@ func (f *accessFlags) register(fs *flag.FlagSet) {
 	fs.BoolVar(&f.deliver, "allow-deliver", false, "research: may send results to Saved Messages")
 	fs.BoolVar(&f.files, "allow-files", false, "may download attachments of readable chats to the service host")
 	fs.BoolVar(&f.admin, "allow-admin", false, "may manage contacts, folders, groups and channels on the send list, topics and the profile")
+	fs.IntVar(&f.caps.PerHour, "max-per-hour", 0, "caps this access's messages per hour (0: no cap of its own)")
+	fs.IntVar(&f.caps.PerDay, "max-per-day", 0, "caps this access's messages per day")
+	fs.IntVar(&f.caps.NewPerDay, "max-new-per-day", 0, "caps the people this access messages for the first time per day")
+	fs.IntVar(&f.caps.Deletes, "max-deletes-per-day", 0, "caps the messages this access deletes per day")
 	fs.StringVar(&f.expires, "expires", "", "the access stops working after this long (24h, 7d) or at this time (RFC 3339)")
 }
 
@@ -46,6 +52,7 @@ func (f accessFlags) request(name, tenant string, accounts []string) (access.Req
 		Name: name, Tenant: tenant, Accounts: accounts, Profile: f.profile,
 		ReadChats: access.SplitList(f.chats), SendTo: access.SplitList(f.sendTo), Sources: access.SplitList(f.sources),
 		Bots: access.SplitList(f.bots), Scopes: access.SplitList(f.scopes), Join: f.join, Deliver: f.deliver, Files: f.files, Admin: f.admin,
+		Caps: f.caps,
 	}
 	if f.expires != "" {
 		at, err := expiresAt(f.expires, time.Now())

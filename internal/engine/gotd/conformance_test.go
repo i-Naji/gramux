@@ -99,6 +99,29 @@ func TestAMessageOfAnotherChatCannotBePressedThroughABot(t *testing.T) {
 	}
 }
 
+// A failure while the button is looked at again is before the press: it
+// says so, and nothing reached the bot.
+func TestAPressThatFailsBeforeItIsSentSaysSo(t *testing.T) {
+	l := lane(t, filepath.Join(t.TempDir(), "svc.db"))
+	const bot = "@shop_bot"
+	if _, err := l.Engine.StartBot(ctx, t1, bot, 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	ms, _ := l.Engine.BotMessages(ctx, t1, bot, 0, 10)
+	l.Servers[t1].FailNextGetMessages()
+	if _, err := l.Engine.PressButton(ctx, t1, bot, ms[1].ID, 0, 0, "Plans"); !errors.Is(err, engine.ErrNotSent) {
+		t.Errorf("a press whose check failed: %v, want ErrNotSent", err)
+	}
+	if n := l.Servers[t1].Calls()["bot_callback"]; n != 0 {
+		t.Errorf("%d callbacks reached Telegram", n)
+	}
+	// A failure of the press itself promises nothing either way.
+	l.Servers[t1].FailNextCallback()
+	if _, err := l.Engine.PressButton(ctx, t1, bot, ms[1].ID, 0, 0, "Plans"); err == nil || errors.Is(err, engine.ErrNotSent) || errors.Is(err, engine.ErrRejected) {
+		t.Errorf("a press Telegram failed to answer: %v, want an error that is neither not-sent nor rejected", err)
+	}
+}
+
 // Telegram limits how often names may be looked up. A name that is not a
 // bot's is not asked about again at once.
 func TestANameThatIsNotABotIsNotLookedUpAgainAtOnce(t *testing.T) {

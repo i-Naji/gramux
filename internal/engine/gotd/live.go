@@ -50,6 +50,8 @@ type Live struct {
 	Log    *slog.Logger
 	// PageSize is the history page asked of Telegram; 0 means 100.
 	PageSize int
+	// Limits pace each account's calls; nil means DefaultLimits.
+	Limits *Limits
 	// Idle, when positive, connects an account only when it is used and
 	// disconnects it after this long without use. Zero keeps every account
 	// connected.
@@ -204,8 +206,24 @@ func (l *Live) Serve(ctx context.Context, a engine.Account, c Conn) error {
 	if size <= 0 {
 		size = 100
 	}
+	// Every call of the account passes its guard. Once Telegram says the
+	// authorization is gone (the owner ended this session elsewhere, or the
+	// key is in use twice), the connection ends, so the account reads as
+	// not connected and can be signed in again.
+	limits := DefaultLimits()
+	if l.Limits != nil {
+		limits = *l.Limits
+	}
+	calls := NewCalls(limits)
 	revoked := make(chan error, 1)
-	api := c.API()
+	calls.OnAuthLost(func(err error) {
+		select {
+		case revoked <- err:
+		default:
+		}
+	})
+	defer calls.Start(ctx)()
+	api := tg.NewClient(calls.Wrap(c.API().Invoker()))
 	client := &Client{Account: a, UserID: user.ID, API: api, Store: l.Store, PageSize: size, Chats: l.Chats, Light: light}
 	// The account can then address its own chat without looking it up.
 	if err := client.remember(ctx, index([]tg.UserClass{user}, nil)); err != nil {

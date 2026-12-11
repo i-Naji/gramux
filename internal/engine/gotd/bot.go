@@ -270,7 +270,7 @@ func (e *Engine) PressButton(ctx context.Context, a engine.Account, bot string, 
 	req := &tg.MessagesGetBotCallbackAnswerRequest{Peer: peer, MsgID: msgID}
 	req.SetData(data)
 	// A press is never sent twice: Telegram cannot tell it from its repeat.
-	ans, err := c.API.MessagesGetBotCallbackAnswer(ctx, req)
+	ans, err := c.API.MessagesGetBotCallbackAnswer(once(ctx), req)
 	switch {
 	case tgerr.Is(err, "BOT_RESPONSE_TIMEOUT"):
 		// Telegram passed the press on; the bot did not answer in time.

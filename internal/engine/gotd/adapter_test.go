@@ -11,6 +11,9 @@ import (
 	"github.com/i-Naji/gramux/internal/engine/gotd"
 	"github.com/i-Naji/gramux/internal/engine/gotd/script"
 	"github.com/i-Naji/gramux/internal/fixture"
+
+	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
 )
 
 var (
@@ -66,6 +69,24 @@ func TestAnUnconfiguredLabelIsNeverSentToTelegram(t *testing.T) {
 	}
 	if calls := l.Servers[t1].Calls(); len(calls) != 0 {
 		t.Fatalf("server saw %v", calls)
+	}
+}
+
+func TestOnlyAClientErrorAnswerMeansTheSendWasNotApplied(t *testing.T) {
+	l := lane(t, filepath.Join(t.TempDir(), "svc.db"))
+	l.Servers[t1].RejectNextSend(400, "MESSAGE_TOO_LONG")
+	if _, err := l.Engine.Send(ctx, t1, 1, "x"); !errors.Is(err, engine.ErrRejected) {
+		t.Errorf("400 answer: %v, want ErrRejected", err)
+	}
+	// One server-side failure is asked again under the same identifier.
+	l.Servers[t1].RejectNextSend(500, "INTERNAL")
+	if _, err := l.Engine.Send(ctx, t1, 2, "x"); err != nil {
+		t.Errorf("one 500 answer: %v", err)
+	}
+	// One that persists does not promise the message was not stored.
+	l.Servers[t1].Fault(tg.MessagesSendMessageRequestTypeID, tgerr.New(500, "INTERNAL"), 2)
+	if _, err := l.Engine.Send(ctx, t1, 3, "x"); err == nil || errors.Is(err, engine.ErrRejected) || !errors.Is(err, engine.ErrUnavailable) {
+		t.Errorf("500 answers: %v, want an unknown outcome", err)
 	}
 }
 

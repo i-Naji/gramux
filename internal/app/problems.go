@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"time"
 
+	"github.com/i-Naji/gramux/internal/caps"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/jobs"
 )
@@ -53,6 +55,7 @@ var problems = map[string]struct{ message, action string }{
 	"file_too_large":        {"the file is larger than this account or instance allows", "do not retry with the same file"},
 	"loading":               {"the chat list is still being read from Telegram", "try again in a minute"},
 	"flood_wait":            {"Telegram asked to wait", ""},
+	"cap_reached":           {"a cap the owner set on writes is reached", ""},
 	"limited":               {"Telegram limits this account for now", "do not retry: sending is paused, and asking again prolongs the limit"},
 	"unavailable":           {"Telegram did not answer", "try again in a few seconds"},
 	"internal":              {"the request could not be completed", "try again later"},
@@ -63,9 +66,12 @@ var problems = map[string]struct{ message, action string }{
 func Code(err error) string {
 	var input *InputError
 	var flood engine.FloodWait
+	var capped *caps.Exceeded
 	switch {
 	case err == nil:
 		return "ok"
+	case errors.As(err, &capped):
+		return "cap_reached"
 	case errors.As(err, &input), errors.Is(err, engine.ErrUnknownCursor):
 		return "invalid_request"
 	case errors.Is(err, ErrForbidden):
@@ -120,6 +126,12 @@ func Explain(err error) Problem {
 		p.Action = fmt.Sprintf("wait %d s before trying again; do not retry sooner", p.RetryAfter)
 	case errors.Is(err, engine.ErrDuplicateSend):
 		p.Message, p.Action = "that identifier was used before: the earlier request arrived", ""
+	}
+	var capped *caps.Exceeded
+	if errors.As(err, &capped) {
+		p.RetryAfter = max(1, int(math.Ceil(time.Until(capped.ResetAt).Seconds())))
+		p.Message = capped.Error()
+		p.Action = "nothing was sent; the same request can be made again once a place frees up, or the owner can raise the cap. Call usage to see where the caps stand"
 	}
 	if errors.As(err, &refused) {
 		p.Telegram = refused.Reason

@@ -98,7 +98,7 @@ func adminTools(s *toolbox, svc *app.Service, g app.Grant) {
 	}
 	write := &mcp.ToolAnnotations{DestructiveHint: yes(), OpenWorldHint: yes()}
 	tool(s, &mcp.Tool{Name: "contacts_manage", Title: "Manage contacts",
-		Description: "Add (by user or phone), delete, block or unblock a person, or list the blocked.", Annotations: write},
+		Description: "Add (by user or phone), delete, block or unblock a person, or list the blocked. Each change is audited.", Annotations: write},
 		func(ctx context.Context, in contactsManageArgs) (any, error) {
 			return run(ctx, in.Account, engine.AdminOp{Op: names(in.Op, map[string]string{"add": "contact_add", "delete": "contact_delete"}),
 				User: in.User, Phone: in.Phone, FirstName: in.FirstName, LastName: in.LastName})

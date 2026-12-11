@@ -24,7 +24,7 @@ import (
 const defaultSet = "core"
 
 var sets = map[string][]string{
-	defaultSet: {"find", "chats", "read", "search", "send", "wait", "download", "inbox"},
+	defaultSet: {"find", "chats", "read", "search", "send", "wait", "download", "inbox", "audit", "usage"},
 	"media":    {"view", "download", "file_send", "album_send", "voice_transcribe", "profile_photos", "profile_photo_save"},
 	"manage":   {"chat_mark", "chat_organize", "message_edit", "message_delete", "message_pin", "message_react", "unpin_all", "channel_join", "poll_close"},
 	"compose":  {"format_preview", "table_send", "poll_send", "location_send", "contact_send", "dice_send", "draft_save", "draft_clear", "scheduled_change", "message_forward", "file_send"},

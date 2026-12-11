@@ -47,7 +47,7 @@ func names(tools map[string]*mcp.Tool) string {
 // An agent is offered the everyday tools unless its address asks for more.
 func TestAnAgentIsOfferedTheEverydayTools(t *testing.T) {
 	w := New(t)
-	everyday := "access chats download find inbox read search send wait"
+	everyday := "access audit chats download find inbox read search send usage wait"
 	if got := names(listed(t, w, OwnerToken, "")); got != everyday {
 		t.Errorf("by default: %s", got)
 	}
@@ -197,7 +197,7 @@ func TestExplicitEmptySelectionAndRequiredKey(t *testing.T) {
 	w := New(t)
 	// A selection with nothing else the token allows offers access, which
 	// says why, and the token's own audit.
-	if got := names(listed(t, w, TalkerToken, "?tools=core")); got != "access" {
+	if got := names(listed(t, w, TalkerToken, "?tools=core")); got != "access audit" {
 		t.Fatal(got)
 	}
 	s := connect(t, w, OwnerToken)

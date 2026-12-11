@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"github.com/i-Naji/gramux/internal/caps"
 	"strings"
 
 	"github.com/i-Naji/gramux/internal/engine"
@@ -116,7 +117,14 @@ func (s *Service) ChatDelete(ctx context.Context, g Grant, account, chat string,
 	if err := messageIDs(in.IDs); err != nil {
 		return Changed{}, err
 	}
+	release, err := s.spend(ctx, c.g, a, caps.Delete, chat, len(in.IDs))
+	if err != nil {
+		return Changed{}, err
+	}
 	if err := s.Chats.DeleteMessages(ctx, a, chat, in.IDs); err != nil {
+		if notApplied(err) {
+			release()
+		}
 		return Changed{}, err
 	}
 	return Changed{Chat: chat, Done: "deleted", MessageIDs: in.IDs}, nil

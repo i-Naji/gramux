@@ -80,6 +80,13 @@ type joinArgs struct {
 	Source  string `json:"source" jsonschema:"@handle, t.me or invite link"`
 }
 
+type auditArgs struct {
+	Account    string `json:"account,omitempty"`
+	Since      string `json:"since,omitempty" jsonschema:"like read's since"`
+	DeniedOnly bool   `json:"denied_only,omitempty"`
+	Limit      int    `json:"limit,omitempty" jsonschema:"default 50, at most 200"`
+}
+
 type accessArgs struct {
 	Account string `json:"account,omitempty" jsonschema:"only this account"`
 }
@@ -165,7 +172,24 @@ func server(svc *app.Service, g app.Grant, choice string) *toolbox {
 		return v, nil
 	})
 	previewTool(s, svc, g)
+	usageTool(s, svc, g)
 	adminTools(s, svc, g)
+	tool(s, &mcp.Tool{
+		Name:        "audit",
+		Title:       "What this token did",
+		Description: "This token's own writes and refusals, newest first, with outcome and message ids. Check it before acting again.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: no()},
+	}, func(ctx context.Context, in auditArgs) (any, error) {
+		now := time.Now()
+		if svc.Now != nil {
+			now = svc.Now()
+		}
+		since, err := app.ParseWhen("since", in.Since, now)
+		if err != nil {
+			return nil, err
+		}
+		return svc.AuditOwn(ctx, g, app.AuditQuery{Account: in.Account, Since: since, DeniedOnly: in.DeniedOnly, Limit: in.Limit})
+	})
 	if g.Can(app.ScopeInteract) {
 		botTools(s, svc, g)
 	}
