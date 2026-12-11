@@ -1,0 +1,425 @@
+// Package botstore keeps the messages a bot account receives. Bots cannot
+// fetch history or search, so what a bot saw is all there is: this store is
+// where its reads come from, with the time each chat has been kept since.
+package botstore
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"sort"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/store/sqlite"
+)
+
+// DefaultRetention is how long messages are kept unless configured.
+const DefaultRetention = 90 * 24 * time.Hour
+
+// Incoming is a message the bot received or sent, with the chat it is in.
+type Incoming struct {
+	Chat     string // user:N, chat:N or channel:N
+	Kind     string // user, bot, group, supergroup or channel
+	Title    string
+	Username string
+	Msg      engine.ChatMessage
+}
+
+// Store keeps bot messages in the service database.
+type Store struct {
+	db        *sqlite.DB
+	now       func() time.Time
+	retention time.Duration
+
+	pruneMu sync.Mutex
+	pruned  time.Time
+}
+
+// New returns a store that keeps messages for retention, or the default.
+func New(db *sqlite.DB, now func() time.Time, retention time.Duration) *Store {
+	if retention <= 0 {
+		retention = DefaultRetention
+	}
+	return &Store{db: db, now: now, retention: retention}
+}
+
+// Keep stores new and edited messages, and their chats.
+func (s *Store) Keep(ctx context.Context, a engine.Account, in []Incoming) error {
+	if len(in) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := s.now().Unix()
+	for _, m := range in {
+		c := m.Msg
+		edited := int64(0)
+		if !c.Edited.IsZero() {
+			edited = c.Edited.Unix()
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO bot_message
+			(tenant, account, chat, msg_id, date, edited, out, from_id, from_name, from_username, text, media, reply_to, mentions_me)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (tenant, account, chat, msg_id) DO UPDATE SET edited = excluded.edited, text = excluded.text,
+				media = excluded.media, deleted = 0`,
+			a.Tenant, a.User, m.Chat, c.ID, c.Date.Unix(), edited, c.Out, c.FromID, c.From, c.FromUsername, c.Text, c.Media,
+			c.ReplyTo, c.MentionsMe); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO bot_chat (tenant, account, chat, kind, title, username, kept_since, last_id, last_date)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (tenant, account, chat) DO UPDATE SET
+				kind = CASE WHEN excluded.kind <> '' THEN excluded.kind ELSE bot_chat.kind END,
+				title = CASE WHEN excluded.title <> '' THEN excluded.title ELSE bot_chat.title END,
+				username = CASE WHEN excluded.username <> '' THEN excluded.username ELSE bot_chat.username END,
+				last_id = MAX(bot_chat.last_id, excluded.last_id), last_date = MAX(bot_chat.last_date, excluded.last_date)`,
+			a.Tenant, a.User, m.Chat, m.Kind, m.Title, m.Username, now, c.ID, c.Date.Unix()); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.prune(ctx)
+	return nil
+}
+
+// Delete marks messages deleted. An empty chat means every chat of the
+// account but channels, where Telegram numbers messages per account.
+func (s *Store) Delete(ctx context.Context, a engine.Account, chat string, ids []int) error {
+	for _, id := range ids {
+		var err error
+		if chat == "" {
+			_, err = s.db.ExecContext(ctx, `UPDATE bot_message SET deleted = 1 WHERE tenant = ? AND account = ? AND msg_id = ? AND chat NOT LIKE 'channel:%'`,
+				a.Tenant, a.User, id)
+		} else {
+			_, err = s.db.ExecContext(ctx, `UPDATE bot_message SET deleted = 1 WHERE tenant = ? AND account = ? AND chat = ? AND msg_id = ?`,
+				a.Tenant, a.User, chat, id)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) prune(ctx context.Context) {
+	s.pruneMu.Lock()
+	defer s.pruneMu.Unlock()
+	now := s.now()
+	if now.Sub(s.pruned) < time.Hour {
+		return
+	}
+	s.pruned = now
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM bot_message WHERE date < ?`, now.Add(-s.retention).Unix())
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM bot_press WHERE at < ?`, now.Add(-s.retention).Unix())
+}
+
+const cols = `msg_id, date, edited, out, from_id, from_name, from_username, text, media, reply_to, mentions_me`
+
+func scan(rows *sql.Rows) ([]engine.ChatMessage, error) {
+	defer rows.Close()
+	var out []engine.ChatMessage
+	for rows.Next() {
+		var m engine.ChatMessage
+		var date, edited int64
+		if err := rows.Scan(&m.ID, &date, &edited, &m.Out, &m.FromID, &m.From, &m.FromUsername, &m.Text, &m.Media,
+			&m.ReplyTo, &m.MentionsMe); err != nil {
+			return nil, err
+		}
+		m.Date = time.Unix(date, 0).UTC()
+		if edited != 0 {
+			m.Edited = time.Unix(edited, 0).UTC()
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// known reports whether the bot has kept anything of a chat.
+func (s *Store) known(ctx context.Context, a engine.Account, chat string) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM bot_chat WHERE tenant = ? AND account = ? AND chat = ?`,
+		a.Tenant, a.User, chat).Scan(&n)
+	return n > 0, err
+}
+
+// ChatHistory pages through a chat's kept messages like the engine does:
+// the newest page, or the page before BeforeID or after AfterID, oldest
+// first.
+func (s *Store) ChatHistory(ctx context.Context, a engine.Account, chat string, q engine.HistoryQuery) ([]engine.ChatMessage, error) {
+	if ok, err := s.known(ctx, a, chat); err != nil {
+		return nil, err
+	} else if !ok {
+		return nil, fmt.Errorf("%w: the bot has not seen %s", engine.ErrNotFound, chat)
+	}
+	limit := q.Limit
+	if limit <= 0 || limit > 100 {
+		limit = 100
+	}
+	where := `tenant = ? AND account = ? AND chat = ? AND deleted = 0`
+	args := []any{a.Tenant, a.User, chat}
+	order := "DESC"
+	switch {
+	case q.AfterID > 0 && q.BeforeID == 0:
+		where += " AND msg_id > ?"
+		args = append(args, q.AfterID)
+		order = "ASC"
+	default:
+		if q.BeforeID > 0 {
+			where += " AND msg_id < ?"
+			args = append(args, q.BeforeID)
+		}
+		if q.AfterID > 0 {
+			where += " AND msg_id > ?"
+			args = append(args, q.AfterID)
+		}
+		if !q.BeforeDate.IsZero() && q.BeforeID == 0 {
+			where += " AND date < ?"
+			args = append(args, q.BeforeDate.Unix())
+		}
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+cols+` FROM bot_message WHERE `+where+` ORDER BY msg_id `+order+` LIMIT ?`,
+		append(args, limit)...)
+	if err != nil {
+		return nil, err
+	}
+	out, err := scan(rows)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+// WaitMessages returns the chat's kept messages after afterID, waiting up
+// to wait for one to arrive. newest is the newest id seen, to wait again
+// from.
+func (s *Store) WaitMessages(ctx context.Context, a engine.Account, chat string, afterID int, wait time.Duration) ([]engine.ChatMessage, int, error) {
+	if ok, err := s.known(ctx, a, chat); err != nil {
+		return nil, 0, err
+	} else if !ok {
+		return nil, 0, fmt.Errorf("%w: the bot has not seen %s", engine.ErrNotFound, chat)
+	}
+	if afterID == 0 {
+		// From now: what arrives after the newest kept message.
+		if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(msg_id), 0) FROM bot_message WHERE tenant = ? AND account = ? AND chat = ?`,
+			a.Tenant, a.User, chat).Scan(&afterID); err != nil {
+			return nil, 0, err
+		}
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		ms, err := s.ChatHistory(ctx, a, chat, engine.HistoryQuery{AfterID: afterID, Limit: 100})
+		if err != nil {
+			return nil, 0, err
+		}
+		if len(ms) > 0 {
+			return ms, ms[len(ms)-1].ID, nil
+		}
+		if !time.Now().Before(deadline) {
+			return nil, afterID, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, 0, ctx.Err()
+		case <-time.After(min(500*time.Millisecond, time.Until(deadline))):
+		}
+	}
+}
+
+// Chats lists the chats the bot has seen, the most recent first.
+func (s *Store) Chats(ctx context.Context, a engine.Account, q engine.ChatQuery) (engine.ChatPage, error) {
+	limit := q.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	where := `tenant = ? AND account = ?`
+	args := []any{a.Tenant, a.User}
+	if q.Kind != "" {
+		where += " AND kind = ?"
+		args = append(args, q.Kind)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT chat, kind, title, username, last_id, last_date FROM bot_chat WHERE `+where+
+		` ORDER BY last_date DESC LIMIT ?`, append(args, limit)...)
+	if err != nil {
+		return engine.ChatPage{}, err
+	}
+	defer rows.Close()
+	page := engine.ChatPage{Chats: []engine.Chat{}, Counts: map[string]int{}, Updated: s.now()}
+	for rows.Next() {
+		var c engine.Chat
+		var last int64
+		if err := rows.Scan(&c.ID, &c.Kind, &c.Title, &c.Username, &c.LastMessageID, &last); err != nil {
+			return engine.ChatPage{}, err
+		}
+		c.LastDate = time.Unix(last, 0).UTC()
+		page.Chats = append(page.Chats, c)
+		page.Counts[c.Kind]++
+		page.Counts["all"]++
+	}
+	return page, rows.Err()
+}
+
+// KeptSince is when the bot began keeping a chat's messages.
+func (s *Store) KeptSince(ctx context.Context, a engine.Account, chat string) (time.Time, bool, error) {
+	var at int64
+	err := s.db.QueryRowContext(ctx, `SELECT kept_since FROM bot_chat WHERE tenant = ? AND account = ? AND chat = ?`,
+		a.Tenant, a.User, chat).Scan(&at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	return time.Unix(at, 0).UTC(), true, nil
+}
+
+// Owner is the person paired with the bot, as "user:N".
+func (s *Store) Owner(ctx context.Context, a engine.Account) (string, bool, error) {
+	var id int64
+	err := s.db.QueryRowContext(ctx, `SELECT owner_id FROM bot_owner WHERE tenant = ? AND account = ?`, a.Tenant, a.User).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return "user:" + strconv.FormatInt(id, 10), true, nil
+}
+
+// Press is a press of one of the bot's inline buttons.
+type Press struct {
+	ID      int       `json:"id"` // to read on from, as after
+	Chat    string    `json:"chat"`
+	Message int       `json:"message"`
+	FromID  string    `json:"from_id"`
+	From    string    `json:"from,omitempty"`
+	Data    string    `json:"data"`
+	At      time.Time `json:"at"`
+}
+
+// KeepPress stores a button press.
+func (s *Store) KeepPress(ctx context.Context, a engine.Account, p Press) error {
+	if p.At.IsZero() {
+		p.At = s.now()
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO bot_press (tenant, account, chat, msg_id, from_id, from_name, data, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.Tenant, a.User, p.Chat, p.Message, p.FromID, p.From, p.Data, p.At.Unix())
+	return err
+}
+
+// Presses returns presses in a chat after an id, oldest first, waiting up
+// to wait for one.
+func (s *Store) Presses(ctx context.Context, a engine.Account, chat string, after int, wait time.Duration) ([]Press, error) {
+	deadline := time.Now().Add(wait)
+	for {
+		rows, err := s.db.QueryContext(ctx, `SELECT id, chat, msg_id, from_id, from_name, data, at FROM bot_press
+			WHERE tenant = ? AND account = ? AND chat = ? AND id > ? ORDER BY id LIMIT 100`, a.Tenant, a.User, chat, after)
+		if err != nil {
+			return nil, err
+		}
+		out := []Press{}
+		for rows.Next() {
+			var p Press
+			var at int64
+			if err := rows.Scan(&p.ID, &p.Chat, &p.Message, &p.FromID, &p.From, &p.Data, &at); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			p.At = time.Unix(at, 0).UTC()
+			out = append(out, p)
+		}
+		rows.Close()
+		if len(out) > 0 || !time.Now().Before(deadline) {
+			return out, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(min(500*time.Millisecond, time.Until(deadline))):
+		}
+	}
+}
+
+// Status is the message a caller's status key last used.
+func (s *Store) Status(ctx context.Context, tenant, caller, key string) (int, bool, error) {
+	var id int
+	err := s.db.QueryRowContext(ctx, `SELECT message_id FROM owner_status WHERE tenant = ? AND caller = ? AND key = ?`, tenant, caller, key).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	return id, err == nil, err
+}
+
+// SetStatus records the message a caller's status key uses.
+func (s *Store) SetStatus(ctx context.Context, tenant, caller, key string, msgID int) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO owner_status (tenant, caller, key, message_id, updated) VALUES (?,?,?,?,?)
+		ON CONFLICT (tenant, caller, key) DO UPDATE SET message_id = excluded.message_id, updated = excluded.updated`,
+		tenant, caller, key, msgID, s.now().Unix())
+	return err
+}
+
+// Event is something that happened to a bot other than a message or a
+// press: an inline query, someone joining, leaving or changing role in a
+// group it is in, or asking to join one it administers.
+type Event struct {
+	ID      int       `json:"id"`
+	Kind    string    `json:"kind"` // inline_query, joined, left, changed, join_request
+	Chat    string    `json:"chat,omitempty"`
+	FromID  string    `json:"from_id,omitempty"`
+	From    string    `json:"from,omitempty"`
+	Data    string    `json:"data,omitempty"` // the query, or what a requester wrote
+	QueryID string    `json:"query_id,omitempty"`
+	At      time.Time `json:"at"`
+}
+
+// KeepEvent stores an event.
+func (s *Store) KeepEvent(ctx context.Context, a engine.Account, e Event) error {
+	if e.At.IsZero() {
+		e.At = s.now()
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO bot_event (tenant, account, kind, chat, from_id, from_name, data, query_id, at) VALUES (?,?,?,?,?,?,?,?,?)`,
+		a.Tenant, a.User, e.Kind, e.Chat, e.FromID, e.From, e.Data, e.QueryID, e.At.Unix())
+	return err
+}
+
+// Events returns the events after an id, oldest first, waiting up to wait
+// for one.
+func (s *Store) Events(ctx context.Context, a engine.Account, after int, wait time.Duration) ([]Event, error) {
+	deadline := time.Now().Add(wait)
+	for {
+		rows, err := s.db.QueryContext(ctx, `SELECT id, kind, chat, from_id, from_name, data, query_id, at FROM bot_event
+			WHERE tenant = ? AND account = ? AND id > ? ORDER BY id LIMIT 100`, a.Tenant, a.User, after)
+		if err != nil {
+			return nil, err
+		}
+		out := []Event{}
+		for rows.Next() {
+			var e Event
+			var at int64
+			if err := rows.Scan(&e.ID, &e.Kind, &e.Chat, &e.FromID, &e.From, &e.Data, &e.QueryID, &at); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			e.At = time.Unix(at, 0).UTC()
+			out = append(out, e)
+		}
+		rows.Close()
+		if len(out) > 0 || !time.Now().Before(deadline) {
+			return out, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(min(500*time.Millisecond, time.Until(deadline))):
+		}
+	}
+}

@@ -68,6 +68,9 @@ func (c *scriptedConn) Status(context.Context) (*auth.Status, error) {
 func (c *scriptedConn) Password(context.Context, string) (*tg.AuthAuthorization, error) {
 	return nil, errors.New("the scripted account has no password")
 }
+func (c *scriptedConn) Bot(context.Context, string) (*tg.AuthAuthorization, error) {
+	return nil, errors.New("the scripted account is not a bot")
+}
 
 type liveRig struct {
 	live *gotd.Live

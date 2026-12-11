@@ -308,6 +308,12 @@ type Language interface {
 	Translate(ctx context.Context, a Account, chatID string, msgIDs []int, to string) ([]string, error)
 }
 
+// Unpairer is a login that can forget a bot account's paired owner, so
+// that the next login pairs it again.
+type Unpairer interface {
+	Unpair(ctx context.Context, a Account) error
+}
+
 // Self is an engine that knows an account's own user. Its chat, "user:N",
 // is the account's Saved Messages.
 type Self interface {

@@ -233,3 +233,16 @@ func (e *Engine) EditFormatted(ctx context.Context, a engine.Account, chatID str
 	e.mu.Unlock()
 	return nil
 }
+
+// LastSentID is the id of the newest message sent to a chat, or 0.
+func (e *Engine) LastSentID(chatID string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	last := 0
+	for id, m := range e.sent {
+		if m.chat == chatID && id > last {
+			last = id
+		}
+	}
+	return last
+}

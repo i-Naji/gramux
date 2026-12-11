@@ -392,6 +392,8 @@ const (
 type SendOptions struct {
 	// ReplyTo is the message it answers, 0 for none.
 	ReplyTo int
+	// Buttons, for a bot account, is an inline keyboard under the message.
+	Buttons [][]OutButton
 	// Entities format the text: bold, links, code and so on.
 	Entities []format.Entity
 	// At is when Telegram sends it; zero is now. Until then it is one of
@@ -631,6 +633,20 @@ type LinkPreview struct {
 	None bool `json:"none,omitempty"`
 }
 
+// OutButton is an inline button a bot puts under its message: it either
+// sends Data back to the bot when pressed, or opens URL.
+type OutButton struct {
+	Text string `json:"text"`
+	Data string `json:"data,omitempty"`
+	URL  string `json:"url,omitempty"`
+}
+
+// BotCommand is an entry of a bot's command menu.
+type BotCommand struct {
+	Command     string `json:"command"`
+	Description string `json:"description"`
+}
+
 // Folder is one of the account's chat folders. Include holds its pinned and
 // always included chats; the flags take in every chat of a kind, less the
 // excluded ones.
@@ -656,6 +672,14 @@ var SearchFilters = map[string]string{
 	"photo": "photos", "video": "videos", "voice": "voice notes", "round": "video notes", "file": "files",
 	"link": "messages with links", "music": "music", "gif": "GIFs",
 	"mentions": "messages that mention the account", "pinned": "pinned messages",
+}
+
+// BotHealth is how a bot account's connection is doing.
+type BotHealth struct {
+	Connected  bool      `json:"connected"`
+	Username   string    `json:"username,omitempty"`
+	Since      time.Time `json:"connected_since,omitzero"`
+	LastUpdate time.Time `json:"last_update,omitzero"`
 }
 
 // AdminOp is one management operation of the admin profile.
@@ -719,4 +743,12 @@ type AdminResult struct {
 	Link  string      `json:"link,omitempty"`
 	ID    int         `json:"id,omitempty"`
 	Items []AdminItem `json:"items,omitempty"`
+}
+
+// InlineArticle is one answer to an inline query: a title and description
+// shown in the list, and the text it sends when chosen.
+type InlineArticle struct {
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty"`
+	Text        string `json:"text"`
 }

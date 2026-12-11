@@ -16,6 +16,7 @@ import (
 	"github.com/gotd/td/telegram/auth/qrlogin"
 	"github.com/gotd/td/tg"
 
+	"github.com/i-Naji/gramux/internal/botstore"
 	"github.com/i-Naji/gramux/internal/chats"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/gotd/state"
@@ -30,6 +31,8 @@ type Conn interface {
 	Status(ctx context.Context) (*auth.Status, error)
 	QR() qrlogin.QR
 	Password(ctx context.Context, password string) (*tg.AuthAuthorization, error)
+	// Bot signs a bot in with its token.
+	Bot(ctx context.Context, token string) (*tg.AuthAuthorization, error)
 }
 
 // Live keeps one connection per account and makes an account available to
@@ -75,6 +78,19 @@ type Live struct {
 	// app that uses the same authorization: see light.go.
 	Light map[engine.Account]bool
 
+	// Bots are the bot accounts. A bot stays connected, whatever Idle
+	// says, and its owner pairs with it through StartLogin.
+	Bots map[engine.Account]BotAccount
+	// OnApprovalPress receives presses of approval cards: they are not
+	// kept, and the service decides them.
+	OnApprovalPress func(ctx context.Context, a engine.Account, p botstore.Press)
+	// BotStore keeps what bot accounts receive. Nil keeps nothing.
+	BotStore *botstore.Store
+	// LockDir holds one lock per bot token, so that one process on the
+	// host receives a bot's updates; empty means the system's temporary
+	// directory.
+	LockDir string
+
 	mu       sync.Mutex
 	accounts map[engine.Account]*liveAccount
 }
@@ -88,6 +104,8 @@ type liveAccount struct {
 	revoked bool
 	login   *Login   // set while a connection is up
 	updates *Updates // set while the account is signed in
+	bot     *botState
+	pair    *pairing
 }
 
 func (l *Live) log() *slog.Logger {
@@ -123,6 +141,9 @@ func (l *Live) Updates(a engine.Account) telegram.UpdateHandler {
 			default:
 			}
 		}
+		if l.isBot(a) {
+			l.pairFrom(ctx, a, u)
+		}
 		s.mu.Lock()
 		loop := s.updates
 		s.mu.Unlock()
@@ -156,6 +177,9 @@ func hasLoginToken(u tg.UpdatesClass) bool {
 // loop and makes the account available to the engine. On return the account
 // is unavailable again.
 func (l *Live) Serve(ctx context.Context, a engine.Account, c Conn) error {
+	if l.isBot(a) {
+		return l.serveBot(ctx, a, c)
+	}
 	s := l.account(a, true)
 	st, err := c.Status(ctx)
 	if err != nil {
@@ -313,6 +337,9 @@ func (l *Live) wakeUp(ctx context.Context, a engine.Account) (*Login, error) {
 
 // StartLogin implements engine.Login.
 func (l *Live) StartLogin(ctx context.Context, a engine.Account) (engine.LoginState, error) {
+	if l.isBot(a) {
+		return l.botLogin(ctx, a, true)
+	}
 	if src, ok := l.Sources[a]; ok {
 		return engine.LoginState{}, fmt.Errorf("%w: %s uses %s in place; it is not signed in here", engine.ErrRejected, a, src.Describe())
 	}
@@ -325,6 +352,9 @@ func (l *Live) StartLogin(ctx context.Context, a engine.Account) (engine.LoginSt
 
 // LoginStatus implements engine.Login.
 func (l *Live) LoginStatus(ctx context.Context, a engine.Account) (engine.LoginState, error) {
+	if l.isBot(a) {
+		return l.botLogin(ctx, a, false)
+	}
 	login, err := l.wakeUp(ctx, a)
 	if err != nil || login == nil {
 		return connecting, err
@@ -334,6 +364,9 @@ func (l *Live) LoginStatus(ctx context.Context, a engine.Account) (engine.LoginS
 
 // SubmitPassword implements engine.Login.
 func (l *Live) SubmitPassword(ctx context.Context, a engine.Account, password string) (engine.LoginState, error) {
+	if l.isBot(a) {
+		return engine.LoginState{}, fmt.Errorf("%w: a bot has no password", engine.ErrRejected)
+	}
 	login, err := l.wakeUp(ctx, a)
 	if err != nil {
 		return connecting, err
@@ -357,6 +390,9 @@ func (c liveConn) Status(ctx context.Context) (*auth.Status, error) {
 }
 func (c liveConn) Password(ctx context.Context, password string) (*tg.AuthAuthorization, error) {
 	return c.c.Auth().Password(ctx, password)
+}
+func (c liveConn) Bot(ctx context.Context, token string) (*tg.AuthAuthorization, error) {
+	return c.c.Auth().Bot(ctx, token)
 }
 
 // SessionPath is where the account's session file lives.
@@ -520,7 +556,7 @@ func (l *Live) windows(a engine.Account) usage.Windows {
 }
 
 // onDemand reports whether an account is connected only while it is used.
-func (l *Live) onDemand(a engine.Account) bool { return (l.Idle > 0 || l.Light[a]) }
+func (l *Live) onDemand(a engine.Account) bool { return !l.isBot(a) && (l.Idle > 0 || l.Light[a]) }
 
 // wanted reports whether an account's connection is worth keeping now.
 func (l *Live) wanted(a engine.Account) bool {
@@ -559,6 +595,13 @@ func (l *Live) Run(ctx context.Context, accounts []engine.Account) error {
 		go func() {
 			defer wg.Done()
 			l.Keep(ctx, a, func(ctx context.Context) error {
+				if l.isBot(a) {
+					lock, err := l.lockBot(a)
+					if err != nil {
+						return err
+					}
+					defer lock.release()
+				}
 				storage, err := l.storage(ctx, a)
 				if err != nil {
 					return err

@@ -106,8 +106,9 @@ func TestLightUpgradeToNormal(t *testing.T) {
 		t.Fatal(err)
 	}
 	var tables int
-	// access_hash, bot_action, the audit log and cap use.
-	if err = db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='table'").Scan(&tables); err != nil || tables != 4 {
+	// access_hash, bot_action, the audit log and the bot tables (owner,
+	// messages, chats, button presses), approvals, cap use, status messages and bot events.
+	if err = db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='table'").Scan(&tables); err != nil || tables != 11 {
 		t.Fatal(tables, err)
 	}
 	if _, err = db.Exec("INSERT INTO access_hash VALUES(1,'user',2,3)"); err != nil {

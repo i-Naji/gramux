@@ -1,0 +1,400 @@
+package gotd
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/gotd/td/telegram"
+	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
+
+	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/engine/gotd/state"
+)
+
+// BotAccount is a bot the service runs: it signs in with the token in
+// TokenFile, read on every connection and never written or logged.
+type BotAccount struct {
+	TokenFile string
+	// AllowUsers are the people besides the paired owner who may drive
+	// the bot.
+	AllowUsers []int64
+}
+
+// PairWindow is how long a pairing link works.
+const PairWindow = 10 * time.Minute
+
+// pairing is a pairing link waiting to be used.
+type pairing struct {
+	code    string
+	expires time.Time
+}
+
+// botState is a bot account's connection, while it is up.
+type botState struct {
+	me     *tg.User
+	api    *tg.Client
+	client *Client
+	since  time.Time    // when it connected
+	last   atomic.Int64 // when an update last came, in Unix seconds
+}
+
+func (l *Live) isBot(a engine.Account) bool {
+	_, ok := l.Bots[a]
+	return ok
+}
+
+// readBotToken reads a bot token from its file. The token is a credential:
+// it is never logged or returned in an error.
+func readBotToken(path string) (string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("%w: cannot read the bot token file %s", engine.ErrNotAuthorized, path)
+	}
+	token := strings.TrimSpace(string(raw))
+	if id, _, ok := strings.Cut(token, ":"); !ok || id == "" {
+		return "", fmt.Errorf("%w: %s does not hold a bot token from @BotFather (digits:letters)", engine.ErrNotAuthorized, path)
+	}
+	return token, nil
+}
+
+// lockPath is the host-wide lock of one bot token: whoever holds it is the
+// one process that receives the bot's updates.
+func (l *Live) lockPath(token string) string {
+	dir := l.LockDir
+	if dir == "" {
+		dir = os.TempDir()
+	}
+	sum := sha256.Sum256([]byte(token))
+	return filepath.Join(dir, "gramux-bot-"+hex.EncodeToString(sum[:8])+".lock")
+}
+
+// serveBot runs a bot account on one connection: it signs in with the
+// token if the session is new, starts the update loop and keeps the
+// pairing state, until the connection or ctx ends.
+func (l *Live) serveBot(ctx context.Context, a engine.Account, c Conn) error {
+	s := l.account(a, true)
+	st, err := c.Status(ctx)
+	if err != nil {
+		return classify(err)
+	}
+	me := st.User
+	if st.Authorized && (me == nil || !me.Bot) {
+		return fmt.Errorf("%w: the session of %s belongs to a person, not a bot; remove it to sign in with the token", engine.ErrRejected, a)
+	}
+	if !st.Authorized {
+		token, err := readBotToken(l.Bots[a].TokenFile)
+		if err != nil {
+			return err
+		}
+		auth, err := c.Bot(ctx, token)
+		if err != nil {
+			if tgerr.Is(err, "ACCESS_TOKEN_INVALID", "ACCESS_TOKEN_EXPIRED", "AUTH_KEY_UNREGISTERED") {
+				return fmt.Errorf("%w: Telegram refused the token of %s; get a new one from @BotFather", engine.ErrNotAuthorized, a)
+			}
+			return classify(err)
+		}
+		u, ok := auth.User.(*tg.User)
+		if !ok || !u.Bot {
+			return fmt.Errorf("%w: the token of %s did not sign in a bot", engine.ErrRejected, a)
+		}
+		me = u
+	}
+
+	limits := DefaultLimits()
+	if l.Limits != nil {
+		limits = *l.Limits
+	}
+	calls := NewCalls(limits)
+	revoked := make(chan error, 1)
+	calls.OnAuthLost(func(err error) {
+		select {
+		case revoked <- err:
+		default:
+		}
+	})
+	defer calls.Start(ctx)()
+	api := tg.NewClient(calls.Wrap(c.API().Invoker()))
+	size := l.PageSize
+	if size <= 0 {
+		size = 100
+	}
+	// A bot has no dialog list to keep.
+	client := &Client{Account: a, UserID: me.ID, API: api, Store: l.Store, PageSize: size}
+	if err := client.remember(ctx, index([]tg.UserClass{me}, nil)); err != nil {
+		return err
+	}
+	loop, err := client.StartUpdates(ctx, l.Mirror, RunOptions{IsBot: true,
+		WrapHandler: func(next telegram.UpdateHandler) telegram.UpdateHandler { return botIngest{l: l, a: a, next: next} }})
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.updates, s.bot = loop, &botState{me: me, api: api, client: client, since: time.Now()}
+	s.mu.Unlock()
+	l.log().Info("bot connected", "account", a.String(), "bot", "@"+me.Username)
+
+	ended := make(chan error, 1)
+	go func() { ended <- loop.Wait() }()
+	select {
+	case <-ctx.Done():
+		err = ctx.Err()
+	case lost := <-revoked:
+		err = fmt.Errorf("Telegram ended the session of %s: %w", a, classify(lost))
+	case err = <-ended:
+		if err == nil {
+			err = errors.New("gotd: the update loop ended")
+		}
+	}
+	s.mu.Lock()
+	s.updates, s.bot = nil, nil
+	s.mu.Unlock()
+	if stopErr := loop.Stop(); stopErr != nil && !errors.Is(stopErr, context.Canceled) {
+		l.log().Warn("update loop stopped with an error", "account", a.String(), "err", stopErr)
+	}
+	return err
+}
+
+// botLogin is StartLogin for a bot: once its owner is paired it is
+// connected; otherwise it offers a pairing link, the same one until it
+// expires, for the owner to open in Telegram.
+func (l *Live) botLogin(ctx context.Context, a engine.Account, start bool) (engine.LoginState, error) {
+	s := l.account(a, true)
+	if o, ok, err := l.Store.BotOwner(ctx, a); err != nil {
+		return engine.LoginState{}, err
+	} else if ok {
+		return engine.LoginState{State: engine.LoginDone, Reason: "paired with " + ownerName(o)}, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.bot == nil {
+		return connecting, nil
+	}
+	now := l.now()
+	if s.pair == nil || !now.Before(s.pair.expires) {
+		if !start {
+			return engine.LoginState{State: engine.LoginNone, Reason: "not_paired"}, nil
+		}
+		raw := make([]byte, 12)
+		if _, err := rand.Read(raw); err != nil {
+			return engine.LoginState{}, err
+		}
+		s.pair = &pairing{code: base64.RawURLEncoding.EncodeToString(raw), expires: now.Add(PairWindow)}
+	}
+	return engine.LoginState{
+		State:   engine.LoginScan,
+		URL:     "https://t.me/" + s.bot.me.Username + "?start=" + s.pair.code,
+		Expires: s.pair.expires,
+		Reason:  "pair",
+	}, nil
+}
+
+// Unpair forgets a bot account's owner, so that gramux login pairs it again.
+func (l *Live) Unpair(ctx context.Context, a engine.Account) error {
+	if !l.isBot(a) {
+		return fmt.Errorf("%w: %s is not a bot", engine.ErrRejected, a)
+	}
+	return l.Store.ClearBotOwner(ctx, a)
+}
+
+func ownerName(o state.Owner) string {
+	if o.Name != "" {
+		return o.Name + " (user:" + strconv.FormatInt(o.ID, 10) + ")"
+	}
+	return "user:" + strconv.FormatInt(o.ID, 10)
+}
+
+func (l *Live) now() time.Time {
+	if l.Now != nil {
+		return l.Now()
+	}
+	return time.Now()
+}
+
+// botStart is a /start message to a bot: who sent it and its parameter.
+type botStart struct {
+	from  *tg.User
+	param string
+}
+
+// starts finds the /start messages in an update.
+func starts(u tg.UpdatesClass) []botStart {
+	var list []tg.UpdateClass
+	var users []tg.UserClass
+	switch v := u.(type) {
+	case *tg.Updates:
+		list, users = v.Updates, v.Users
+	case *tg.UpdatesCombined:
+		list, users = v.Updates, v.Users
+	case *tg.UpdateShort:
+		list = []tg.UpdateClass{v.Update}
+	case *tg.UpdateShortMessage:
+		if p, ok := startParam(v.Message); ok && !v.Out {
+			return []botStart{{from: &tg.User{ID: v.UserID}, param: p}}
+		}
+		return nil
+	}
+	byID := map[int64]*tg.User{}
+	for _, x := range users {
+		if usr, ok := x.(*tg.User); ok {
+			byID[usr.ID] = usr
+		}
+	}
+	var out []botStart
+	for _, x := range list {
+		nm, ok := x.(*tg.UpdateNewMessage)
+		if !ok {
+			continue
+		}
+		m, ok := nm.Message.(*tg.Message)
+		if !ok || m.Out {
+			continue
+		}
+		p, ok := startParam(m.Message)
+		if !ok {
+			continue
+		}
+		var from int64
+		switch peer := m.FromID.(type) {
+		case *tg.PeerUser:
+			from = peer.UserID
+		case nil:
+			if pu, ok := m.PeerID.(*tg.PeerUser); ok {
+				from = pu.UserID
+			}
+		}
+		if from == 0 {
+			continue
+		}
+		usr := byID[from]
+		if usr == nil {
+			usr = &tg.User{ID: from}
+		}
+		out = append(out, botStart{from: usr, param: p})
+	}
+	return out
+}
+
+func startParam(text string) (string, bool) {
+	rest, ok := strings.CutPrefix(text, "/start ")
+	if !ok {
+		return "", false
+	}
+	rest = strings.TrimSpace(rest)
+	return rest, rest != ""
+}
+
+// pairFrom pairs the bot with the sender of a /start message that carries
+// the waiting pairing code, and tells them. Anything else is left alone.
+func (l *Live) pairFrom(ctx context.Context, a engine.Account, u tg.UpdatesClass) {
+	found := starts(u)
+	if len(found) == 0 {
+		return
+	}
+	s := l.account(a, true)
+	s.mu.Lock()
+	p, bot := s.pair, s.bot
+	s.mu.Unlock()
+	if p == nil || bot == nil || !l.now().Before(p.expires) {
+		return
+	}
+	for _, st := range found {
+		if st.param != p.code {
+			continue
+		}
+		name := strings.TrimSpace(st.from.FirstName + " " + st.from.LastName)
+		if st.from.Username != "" {
+			name = strings.TrimSpace(name + " @" + st.from.Username)
+		}
+		o := state.Owner{ID: st.from.ID, Name: name, PairedAt: l.now()}
+		if err := l.Store.SetBotOwner(ctx, a, o); err != nil {
+			l.log().Error("pairing not saved", "account", a.String(), "err", err)
+			return
+		}
+		s.mu.Lock()
+		if s.pair == p {
+			s.pair = nil // a code works once
+		}
+		s.mu.Unlock()
+		l.log().Info("bot paired", "account", a.String(), "owner", "user:"+strconv.FormatInt(o.ID, 10))
+		peer := &tg.InputPeerUser{UserID: st.from.ID}
+		if h, ok := st.from.GetAccessHash(); ok {
+			peer.AccessHash = h
+		}
+		raw := make([]byte, 8)
+		_, _ = rand.Read(raw)
+		var id int64
+		for _, b := range raw {
+			id = id<<8 | int64(b)
+		}
+		reply, cancel := context.WithTimeout(ctx, 10*time.Second)
+		_, err := bot.api.MessagesSendMessage(reply, &tg.MessagesSendMessageRequest{Peer: peer,
+			Message: "Paired with Gramux. Your agents can reach you here; only you and the people you allow can drive this bot.", RandomID: id})
+		cancel()
+		if err != nil {
+			l.log().Warn("pairing reply not sent", "account", a.String(), "err", err)
+		}
+		return
+	}
+}
+
+// botLock is the held lock of a bot token.
+type botLock struct {
+	mu   sync.Mutex
+	file *os.File
+}
+
+func (b *botLock) release() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.file != nil {
+		unlock(b.file)
+		b.file.Close()
+		b.file = nil
+	}
+}
+
+// lockBot takes the host-wide lock of a bot's token, or says that another
+// process receives its updates.
+func (l *Live) lockBot(a engine.Account) (*botLock, error) {
+	token, err := readBotToken(l.Bots[a].TokenFile)
+	if err != nil {
+		return nil, err
+	}
+	path := l.lockPath(token)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := tryLock(f); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("%w: another process already receives the updates of %s's bot token (lock %s); stop it first", engine.ErrRejected, a, path)
+	}
+	return &botLock{file: f}, nil
+}
+
+// BotHealth says whether a bot is connected, since when, and when an update
+// last came.
+func (l *Live) BotHealth(a engine.Account) engine.BotHealth {
+	b, err := l.connectedBot(a)
+	if err != nil {
+		return engine.BotHealth{}
+	}
+	h := engine.BotHealth{Connected: true, Username: b.me.Username, Since: b.since}
+	if t := b.last.Load(); t > 0 {
+		h.LastUpdate = time.Unix(t, 0)
+	}
+	return h
+}

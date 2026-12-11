@@ -62,8 +62,51 @@ CREATE TABLE IF NOT EXISTS cap_use (
 	tenant TEXT NOT NULL, account TEXT NOT NULL, caller TEXT NOT NULL, class TEXT NOT NULL,
 	target TEXT NOT NULL DEFAULT '', fresh INTEGER NOT NULL DEFAULT 0, n INTEGER NOT NULL DEFAULT 1
 );
+CREATE TABLE IF NOT EXISTS owner_status (
+	tenant TEXT NOT NULL, caller TEXT NOT NULL, key TEXT NOT NULL,
+	message_id INTEGER NOT NULL, updated INTEGER NOT NULL,
+	PRIMARY KEY (tenant, caller, key)
+);
 CREATE INDEX IF NOT EXISTS cap_use_account ON cap_use (tenant, account, class, at);
 CREATE INDEX IF NOT EXISTS cap_use_caller ON cap_use (tenant, caller, class, at);
+CREATE TABLE IF NOT EXISTS bot_message (
+	tenant TEXT NOT NULL, account TEXT NOT NULL, chat TEXT NOT NULL, msg_id INTEGER NOT NULL,
+	date INTEGER NOT NULL, edited INTEGER NOT NULL DEFAULT 0, out INTEGER NOT NULL DEFAULT 0,
+	from_id TEXT NOT NULL DEFAULT '', from_name TEXT NOT NULL DEFAULT '', from_username TEXT NOT NULL DEFAULT '',
+	text TEXT NOT NULL DEFAULT '', media TEXT NOT NULL DEFAULT '', reply_to INTEGER NOT NULL DEFAULT 0,
+	mentions_me INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (tenant, account, chat, msg_id)
+);
+CREATE INDEX IF NOT EXISTS bot_message_date ON bot_message (date);
+CREATE TABLE IF NOT EXISTS bot_chat (
+	tenant TEXT NOT NULL, account TEXT NOT NULL, chat TEXT NOT NULL, kind TEXT NOT NULL DEFAULT '',
+	title TEXT NOT NULL DEFAULT '', username TEXT NOT NULL DEFAULT '', kept_since INTEGER NOT NULL,
+	last_id INTEGER NOT NULL DEFAULT 0, last_date INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (tenant, account, chat)
+);
+CREATE TABLE IF NOT EXISTS bot_press (
+	id INTEGER PRIMARY KEY, tenant TEXT NOT NULL, account TEXT NOT NULL, chat TEXT NOT NULL, msg_id INTEGER NOT NULL,
+	from_id TEXT NOT NULL, from_name TEXT NOT NULL DEFAULT '', data TEXT NOT NULL, at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS bot_press_chat ON bot_press (tenant, account, chat, id);
+CREATE TABLE IF NOT EXISTS bot_event (
+	id INTEGER PRIMARY KEY, tenant TEXT NOT NULL, account TEXT NOT NULL, kind TEXT NOT NULL, chat TEXT NOT NULL DEFAULT '',
+	from_id TEXT NOT NULL DEFAULT '', from_name TEXT NOT NULL DEFAULT '', data TEXT NOT NULL DEFAULT '',
+	query_id TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS bot_event_account ON bot_event (tenant, account, id);
+CREATE TABLE IF NOT EXISTS approval (
+	id TEXT PRIMARY KEY, tenant TEXT NOT NULL, account TEXT NOT NULL, caller TEXT NOT NULL, action TEXT NOT NULL,
+	chat TEXT NOT NULL, payload TEXT NOT NULL DEFAULT '', payload_hash TEXT NOT NULL, grant_json TEXT NOT NULL DEFAULT '',
+	nonce TEXT NOT NULL, state TEXT NOT NULL, result TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '',
+	created INTEGER NOT NULL, expires INTEGER NOT NULL, decided INTEGER NOT NULL DEFAULT 0,
+	card_account TEXT NOT NULL DEFAULT '', card_chat TEXT NOT NULL DEFAULT '', card_msg INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS bot_owner (
+	tenant TEXT NOT NULL, account TEXT NOT NULL, owner_id INTEGER NOT NULL, owner_name TEXT NOT NULL DEFAULT '',
+	paired_at INTEGER NOT NULL,
+	PRIMARY KEY (tenant, account)
+);
 `
 const botSchema = `
 CREATE TABLE IF NOT EXISTS bot_peer (

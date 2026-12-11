@@ -21,6 +21,8 @@ import (
 type RunOptions struct {
 	WrapHandler func(telegram.UpdateHandler) telegram.UpdateHandler
 	WrapStorage func(updates.StateStorage) updates.StateStorage
+	// IsBot runs the loop for a bot account.
+	IsBot bool
 }
 
 // Updates is a running update loop of one account.
@@ -133,6 +135,7 @@ func (c *Client) StartUpdates(ctx context.Context, m *mirror.Mirror, opt RunOpti
 	go func() {
 		defer close(u.done)
 		err := u.mgr.Run(runCtx, c.API, c.UserID, updates.AuthOptions{
+			IsBot:   opt.IsBot,
 			OnStart: func(context.Context) { close(started) },
 		})
 		u.mu.Lock()

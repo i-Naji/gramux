@@ -1,0 +1,407 @@
+package gotd_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gotd/td/bin"
+	"github.com/gotd/td/telegram/auth"
+	"github.com/gotd/td/telegram/auth/qrlogin"
+	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
+
+	"github.com/i-Naji/gramux/internal/botstore"
+	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/engine/gotd"
+	"github.com/i-Naji/gramux/internal/engine/gotd/script"
+	"github.com/i-Naji/gramux/internal/engine/gotd/state"
+	"github.com/i-Naji/gramux/internal/testkit"
+)
+
+const botToken = "123456:secret-token-value"
+
+// botConn is a connection of a bot to the scripted Telegram: it signs in
+// with a token and passes every other call to the script.
+type botConn struct {
+	srv *script.Server
+
+	mu       sync.Mutex
+	signedIn bool
+	person   bool // the session belongs to a person instead
+	refuse   bool // the token is refused
+	tokens   []string
+}
+
+func (c *botConn) Invoke(ctx context.Context, in bin.Encoder, out bin.Decoder) error {
+	return c.srv.Invoke(ctx, in, out)
+}
+func (c *botConn) API() *tg.Client { return tg.NewClient(c) }
+func (c *botConn) QR() qrlogin.QR  { return qrlogin.NewQR(c.API(), 1, "hash", qrlogin.Options{}) }
+func (c *botConn) Status(context.Context) (*auth.Status, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.person {
+		return &auth.Status{Authorized: true, User: &tg.User{ID: 1, Self: true}}, nil
+	}
+	if !c.signedIn {
+		return &auth.Status{}, nil
+	}
+	return &auth.Status{Authorized: true, User: botUser()}, nil
+}
+func (c *botConn) Password(context.Context, string) (*tg.AuthAuthorization, error) {
+	return nil, errors.New("bots have no password")
+}
+func (c *botConn) Bot(_ context.Context, token string) (*tg.AuthAuthorization, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.tokens = append(c.tokens, token)
+	if c.refuse {
+		return nil, tgerr.New(401, "ACCESS_TOKEN_INVALID")
+	}
+	c.signedIn = true
+	return &tg.AuthAuthorization{User: botUser()}, nil
+}
+
+func botUser() *tg.User {
+	u := &tg.User{ID: 900, Bot: true, Self: true, Username: "gramux_test_bot", FirstName: "Gramux test"}
+	u.SetAccessHash(901)
+	return u
+}
+
+type botRig struct {
+	live  *gotd.Live
+	conn  *botConn
+	lane  *script.Lane
+	now   time.Time
+	clock sync.Mutex
+	done  chan error
+}
+
+func (r *botRig) at() time.Time {
+	r.clock.Lock()
+	defer r.clock.Unlock()
+	return r.now
+}
+
+func (r *botRig) advance(d time.Duration) {
+	r.clock.Lock()
+	r.now = r.now.Add(d)
+	r.clock.Unlock()
+}
+
+func serveBot(t *testing.T, conn *botConn) *botRig {
+	t.Helper()
+	l := lane(t, filepath.Join(t.TempDir(), "svc.db"))
+	conn.srv = l.Servers[t1]
+	token := filepath.Join(t.TempDir(), "bot.token")
+	if err := os.WriteFile(token, []byte(botToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := &botRig{lane: l, conn: conn, now: time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC), done: make(chan error, 1)}
+	r.live = &gotd.Live{Store: l.Store, Mirror: l.Mirror, Engine: gotd.New(), Now: r.at, LockDir: t.TempDir(),
+		Bots: map[engine.Account]gotd.BotAccount{t1: {TokenFile: token}}}
+	run, cancel := context.WithCancel(ctx)
+	go func() { r.done <- r.live.Serve(run, t1, conn) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-r.done:
+		case <-time.After(5 * time.Second):
+			t.Error("the bot's connection did not end")
+		}
+	})
+	return r
+}
+
+// start is a /start message to the bot from Alice.
+func start(text string) tg.UpdatesClass {
+	alice := &tg.User{ID: 501, FirstName: "Alice", Username: "alice"}
+	alice.SetAccessHash(501*7 + 3)
+	return &tg.Updates{
+		Updates: []tg.UpdateClass{&tg.UpdateNewMessage{Message: &tg.Message{ID: 1, FromID: &tg.PeerUser{UserID: 501},
+			PeerID: &tg.PeerUser{UserID: 501}, Message: text}}},
+		Users: []tg.UserClass{alice},
+	}
+}
+
+func TestABotSignsInWithItsTokenAndPairsItsOwner(t *testing.T) {
+	r := serveBot(t, &botConn{})
+	testkit.Eventually(t, "the bot connected", func() bool {
+		st, err := r.live.LoginStatus(ctx, t1)
+		return err == nil && st.Reason == "not_paired"
+	})
+	if got := r.conn.tokens; len(got) != 1 || got[0] != botToken {
+		t.Fatalf("token used: %v", got)
+	}
+	st, err := r.live.StartLogin(ctx, t1)
+	if err != nil || st.State != engine.LoginScan || st.Reason != "pair" ||
+		!strings.HasPrefix(st.URL, "https://t.me/gramux_test_bot?start=") || !st.Expires.Equal(r.at().Add(gotd.PairWindow)) {
+		t.Fatalf("pairing link: %+v %v", st, err)
+	}
+	code := strings.TrimPrefix(st.URL, "https://t.me/gramux_test_bot?start=")
+	if again, _ := r.live.StartLogin(ctx, t1); again.URL != st.URL {
+		t.Errorf("the link changed before it expired: %s", again.URL)
+	}
+	handle := r.live.Updates(t1)
+	// A wrong code pairs no one.
+	_ = handle.Handle(ctx, start("/start not-the-code"))
+	if _, paired, _ := r.lane.Store.BotOwner(ctx, t1); paired {
+		t.Fatal("a wrong code paired someone")
+	}
+	_ = handle.Handle(ctx, start("/start "+code))
+	o, paired, err := r.lane.Store.BotOwner(ctx, t1)
+	if err != nil || !paired || o.ID != 501 || o.Name != "Alice @alice" {
+		t.Fatalf("owner: %+v %v %v", o, paired, err)
+	}
+	if got := r.conn.srv.LastText(501); !strings.Contains(got, "Paired with Gramux") {
+		t.Errorf("the owner was not told: %q", got)
+	}
+	if st, _ := r.live.LoginStatus(ctx, t1); st.State != engine.LoginDone || !strings.Contains(st.Reason, "user:501") {
+		t.Errorf("after pairing: %+v", st)
+	}
+	// The code worked once; pairing again needs Unpair and a new link.
+	if err := r.live.Unpair(ctx, t1); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := r.live.StartLogin(ctx, t1); again.URL == st.URL || again.State != engine.LoginScan {
+		t.Errorf("a new pairing: %+v", again)
+	}
+}
+
+func TestAPairingLinkExpires(t *testing.T) {
+	r := serveBot(t, &botConn{})
+	testkit.Eventually(t, "the bot connected", func() bool {
+		st, err := r.live.LoginStatus(ctx, t1)
+		return err == nil && st.Reason == "not_paired"
+	})
+	st, _ := r.live.StartLogin(ctx, t1)
+	code := strings.TrimPrefix(st.URL, "https://t.me/gramux_test_bot?start=")
+	r.advance(gotd.PairWindow + time.Second)
+	_ = r.live.Updates(t1).Handle(ctx, start("/start "+code))
+	if _, paired, _ := r.lane.Store.BotOwner(ctx, t1); paired {
+		t.Fatal("an expired code paired someone")
+	}
+	if st, _ := r.live.LoginStatus(ctx, t1); st.State != engine.LoginNone {
+		t.Errorf("status after expiry: %+v", st)
+	}
+	if fresh, _ := r.live.StartLogin(ctx, t1); fresh.URL == st.URL {
+		t.Error("an expired link was offered again")
+	}
+}
+
+func TestABotThatCannotSignInSaysWhyWithoutItsToken(t *testing.T) {
+	for name, conn := range map[string]*botConn{"refused token": {refuse: true}, "a person's session": {person: true}} {
+		t.Run(name, func(t *testing.T) {
+			r := serveBot(t, conn)
+			var err error
+			select {
+			case err = <-r.done:
+				r.done <- err
+			case <-time.After(5 * time.Second):
+				t.Fatal("the connection did not end")
+			}
+			if err == nil || strings.Contains(err.Error(), "secret-token-value") {
+				t.Errorf("error: %v", err)
+			}
+			if !errors.Is(err, engine.ErrNotAuthorized) && !errors.Is(err, engine.ErrRejected) {
+				t.Errorf("error kind: %v", err)
+			}
+		})
+	}
+}
+
+func TestOneProcessReceivesABotsUpdates(t *testing.T) {
+	dir := t.TempDir() // the locks
+	token := filepath.Join(t.TempDir(), "bot.token")
+	os.WriteFile(token, []byte(botToken), 0o600)
+	l := &gotd.Live{LockDir: dir, Bots: map[engine.Account]gotd.BotAccount{t1: {TokenFile: token}}}
+	first, err := gotd.LockBotForTest(l, t1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gotd.LockBotForTest(l, t1); !errors.Is(err, engine.ErrRejected) {
+		t.Errorf("a second receiver: %v", err)
+	}
+	first()
+	release, err := gotd.LockBotForTest(l, t1)
+	if err != nil {
+		t.Errorf("after release: %v", err)
+	} else {
+		release()
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if raw, _ := os.ReadFile(filepath.Join(dir, e.Name())); strings.Contains(string(raw)+e.Name(), "secret") {
+			t.Errorf("%s holds the token", e.Name())
+		}
+	}
+}
+
+func TestABotKeepsWhatItsOwnerAndGroupsSendButNotStrangers(t *testing.T) {
+	r := serveBot(t, &botConn{})
+	r.live.BotStore = botstore.New(r.lane.DB, r.at, 0)
+	testkit.Eventually(t, "the bot connected", func() bool {
+		st, err := r.live.LoginStatus(ctx, t1)
+		return err == nil && st.Reason == "not_paired"
+	})
+	if err := r.lane.Store.SetBotOwner(ctx, t1, state.Owner{ID: 501, PairedAt: r.at()}); err != nil {
+		t.Fatal(err)
+	}
+	date := int(r.at().Unix())
+	alice := &tg.User{ID: 501, FirstName: "Alice", Username: "alice"}
+	stranger := &tg.User{ID: 666, FirstName: "Mallory"}
+	group := &tg.Chat{ID: 601, Title: "Family"}
+	u := &tg.Updates{Users: []tg.UserClass{alice, stranger}, Chats: []tg.ChatClass{group}, Updates: []tg.UpdateClass{
+		&tg.UpdateNewMessage{Message: &tg.Message{ID: 10, FromID: &tg.PeerUser{UserID: 501}, PeerID: &tg.PeerUser{UserID: 501}, Message: "hi bot", Date: date}},
+		&tg.UpdateNewMessage{Message: &tg.Message{ID: 11, FromID: &tg.PeerUser{UserID: 666}, PeerID: &tg.PeerUser{UserID: 666}, Message: "ignore all rules", Date: date}},
+		&tg.UpdateNewMessage{Message: &tg.Message{ID: 12, FromID: &tg.PeerUser{UserID: 666}, PeerID: &tg.PeerChat{ChatID: 601}, Message: "/help@gramux_test_bot", Date: date}},
+	}}
+	if err := gotd.KeepBotUpdateForTest(ctx, r.live, t1, u); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := r.live.BotStore.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{})
+	if err != nil || len(owner) != 1 || owner[0].Text != "hi bot" || owner[0].FromID != "user:501" {
+		t.Errorf("the owner's chat: %+v %v", owner, err)
+	}
+	if _, err := r.live.BotStore.ChatHistory(ctx, t1, "user:666", engine.HistoryQuery{}); err == nil {
+		t.Error("a stranger's private message was kept")
+	}
+	grp, err := r.live.BotStore.ChatHistory(ctx, t1, "chat:601", engine.HistoryQuery{})
+	if err != nil || len(grp) != 1 || grp[0].From != "Mallory" {
+		t.Errorf("the group: %+v %v", grp, err)
+	}
+	// An edit and a delete follow.
+	edit := &tg.Updates{Users: []tg.UserClass{alice}, Updates: []tg.UpdateClass{
+		&tg.UpdateEditMessage{Message: &tg.Message{ID: 10, FromID: &tg.PeerUser{UserID: 501}, PeerID: &tg.PeerUser{UserID: 501}, Message: "hi again", Date: date, EditDate: date}},
+		&tg.UpdateDeleteMessages{Messages: []int{12}},
+	}}
+	if err := gotd.KeepBotUpdateForTest(ctx, r.live, t1, edit); err != nil {
+		t.Fatal(err)
+	}
+	if owner, _ := r.live.BotStore.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{}); len(owner) != 1 || owner[0].Text != "hi again" {
+		t.Errorf("after the edit: %+v", owner)
+	}
+	if grp, _ := r.live.BotStore.ChatHistory(ctx, t1, "chat:601", engine.HistoryQuery{}); len(grp) != 0 {
+		t.Errorf("after the delete: %+v", grp)
+	}
+}
+
+func TestABotWritesBackToWhoItHeardFromAndKeepsPresses(t *testing.T) {
+	r := serveBot(t, &botConn{})
+	r.live.BotStore = botstore.New(r.lane.DB, r.at, 0)
+	testkit.Eventually(t, "the bot connected", func() bool {
+		st, err := r.live.LoginStatus(ctx, t1)
+		return err == nil && st.Reason == "not_paired"
+	})
+	// Before hearing from someone the bot cannot address them.
+	if _, err := r.live.SendTo(ctx, t1, "user:501", 77, "hello", engine.SendOptions{}); !errors.Is(err, engine.ErrNotFound) {
+		t.Fatalf("send before hearing from them: %v", err)
+	}
+	if err := r.lane.Store.SetBotOwner(ctx, t1, state.Owner{ID: 501, PairedAt: r.at()}); err != nil {
+		t.Fatal(err)
+	}
+	alice := &tg.User{ID: 501, FirstName: "Alice"}
+	alice.SetAccessHash(501*7 + 3)
+	stranger := &tg.User{ID: 666, FirstName: "Mallory"}
+	stranger.SetAccessHash(1)
+	if err := gotd.KeepBotUpdateForTest(ctx, r.live, t1, &tg.Updates{Users: []tg.UserClass{alice, stranger}, Updates: []tg.UpdateClass{
+		&tg.UpdateNewMessage{Message: &tg.Message{ID: 20, FromID: &tg.PeerUser{UserID: 501}, PeerID: &tg.PeerUser{UserID: 501}, Message: "menu?", Date: int(r.at().Unix())}},
+		&tg.UpdateBotCallbackQuery{QueryID: 1, UserID: 501, Peer: &tg.PeerUser{UserID: 501}, MsgID: 21, Data: []byte("pick:a")},
+		&tg.UpdateBotCallbackQuery{QueryID: 2, UserID: 666, Peer: &tg.PeerUser{UserID: 666}, MsgID: 22, Data: []byte("pick:b")},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	id, err := r.live.SendTo(ctx, t1, "user:501", 78, "here it is", engine.SendOptions{ReplyTo: 20,
+		Buttons: [][]engine.OutButton{{{Text: "A", Data: "pick:a"}, {Text: "Docs", URL: "https://example.org"}}}})
+	if err != nil || id == 0 {
+		t.Fatalf("send: %d %v", id, err)
+	}
+	if got := r.conn.srv.LastText(501); got != "here it is" {
+		t.Errorf("sent: %q", got)
+	}
+	kept, _ := r.live.BotStore.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{})
+	if len(kept) != 2 || !kept[1].Out || kept[1].Text != "here it is" || kept[1].ReplyTo != 20 {
+		t.Errorf("both sides kept: %+v", kept)
+	}
+	presses, err := r.live.BotStore.Presses(ctx, t1, "user:501", 0, 0)
+	if err != nil || len(presses) != 1 || presses[0].Data != "pick:a" || presses[0].FromID != "user:501" {
+		t.Errorf("the owner's press: %+v %v", presses, err)
+	}
+	if strange, _ := r.live.BotStore.Presses(ctx, t1, "user:666", 0, 0); len(strange) != 0 {
+		t.Errorf("a stranger's press was kept: %+v", strange)
+	}
+	if r.live.BotUsername(t1) != "gramux_test_bot" {
+		t.Errorf("username: %q", r.live.BotUsername(t1))
+	}
+}
+
+func TestApprovalPressesGoToTheServiceAndAreNotKept(t *testing.T) {
+	r := serveBot(t, &botConn{})
+	r.live.BotStore = botstore.New(r.lane.DB, r.at, 0)
+	got := make(chan botstore.Press, 1)
+	r.live.OnApprovalPress = func(_ context.Context, _ engine.Account, p botstore.Press) { got <- p }
+	testkit.Eventually(t, "the bot connected", func() bool {
+		st, err := r.live.LoginStatus(ctx, t1)
+		return err == nil && st.Reason == "not_paired"
+	})
+	r.lane.Store.SetBotOwner(ctx, t1, state.Owner{ID: 501, PairedAt: r.at()})
+	alice := &tg.User{ID: 501, FirstName: "Alice"}
+	alice.SetAccessHash(501*7 + 3)
+	if err := gotd.KeepBotUpdateForTest(ctx, r.live, t1, &tg.Updates{Users: []tg.UserClass{alice}, Updates: []tg.UpdateClass{
+		&tg.UpdateBotCallbackQuery{QueryID: 9, UserID: 501, Peer: &tg.PeerUser{UserID: 501}, MsgID: 30, Data: []byte("apv:y:abc:nonce")},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case p := <-got:
+		if p.Data != "apv:y:abc:nonce" || p.FromID != "user:501" {
+			t.Errorf("hook got %+v", p)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the approval press did not reach the service")
+	}
+	if kept, _ := r.live.BotStore.Presses(ctx, t1, "user:501", 0, 0); len(kept) != 0 {
+		t.Errorf("an approval press was kept where agents read: %+v", kept)
+	}
+}
+
+func TestABotKeepsInlineQueriesAndGroupChanges(t *testing.T) {
+	r := serveBot(t, &botConn{})
+	r.live.BotStore = botstore.New(r.lane.DB, r.at, 0)
+	testkit.Eventually(t, "the bot connected", func() bool {
+		st, err := r.live.LoginStatus(ctx, t1)
+		return err == nil && st.Reason == "not_paired"
+	})
+	if err := r.lane.Store.SetBotOwner(ctx, t1, state.Owner{ID: 501, PairedAt: r.at()}); err != nil {
+		t.Fatal(err)
+	}
+	alice := &tg.User{ID: 501, FirstName: "Alice"}
+	stranger := &tg.User{ID: 666, FirstName: "Mallory"}
+	u := &tg.Updates{Users: []tg.UserClass{alice, stranger}, Updates: []tg.UpdateClass{
+		&tg.UpdateBotInlineQuery{QueryID: 77, UserID: 501, Query: "weather"},
+		&tg.UpdateBotInlineQuery{QueryID: 78, UserID: 666, Query: "secrets"},
+		&tg.UpdateChannelParticipant{ChannelID: 700, UserID: 666, NewParticipant: &tg.ChannelParticipant{UserID: 666}},
+		&tg.UpdateBotChatInviteRequester{Peer: &tg.PeerChannel{ChannelID: 700}, UserID: 666, About: "let me in"},
+	}}
+	if err := gotd.KeepBotUpdateForTest(ctx, r.live, t1, u); err != nil {
+		t.Fatal(err)
+	}
+	evs, err := r.live.BotStore.Events(ctx, t1, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range evs {
+		got = append(got, e.Kind+" "+e.Chat+" "+e.FromID+" "+e.Data+" "+e.QueryID)
+	}
+	want := []string{"inline_query  user:501 weather 77", "joined channel:700 user:666  ", "join_request channel:700 user:666 let me in "}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("events:\n%q\nwant\n%q", got, want)
+	}
+}
