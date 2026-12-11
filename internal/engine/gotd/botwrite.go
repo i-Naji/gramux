@@ -222,6 +222,15 @@ func (l *Live) SetCommands(ctx context.Context, a engine.Account, cmds []engine.
 	return classify(err)
 }
 
+// BotChat is the chat a user account has with a connected bot, or "".
+func (l *Live) BotChat(a engine.Account) string {
+	b, err := l.connectedBot(a)
+	if err != nil {
+		return ""
+	}
+	return chatID(chats.User, b.me.ID)
+}
+
 // BotUsername is a connected bot's username, or "".
 func (l *Live) BotUsername(a engine.Account) string {
 	b, err := l.connectedBot(a)

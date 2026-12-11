@@ -95,6 +95,39 @@ func TestTheOwnerScopeNeedsAnOwnerBot(t *testing.T) {
 	}
 }
 
+func TestWebhooksAreChecked(t *testing.T) {
+	conf := func(hook string) string {
+		return `{"listen":"127.0.0.1:8787","database":"db","sessions":"s","engine":"gotd",
+			"accounts":[{"tenant":"T","id":"qr"},{"tenant":"T","id":"desk","session":{"tdata":"x"}},{"tenant":"T","id":"mybot","kind":"bot","bot_token_file":"t"}],
+			"webhooks":[` + hook + `]}`
+	}
+	good := `{"name":"n8n","url":"https://example.com/hook","secret_file":"hook.secret","account":"qr","chats":["*"],"kinds":["new"]}`
+	c, err := Parse([]byte(conf(good)), "/c/config.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Webhooks[0].SecretFile != "/c/hook.secret" {
+		t.Errorf("secret path %q", c.Webhooks[0].SecretFile)
+	}
+	for name, hook := range map[string]string{
+		"plain http elsewhere": `{"name":"a","url":"http://example.com/h","secret_file":"s","account":"qr","chats":["*"]}`,
+		"no chats":             `{"name":"a","url":"https://example.com/h","secret_file":"s","account":"qr"}`,
+		"no secret":            `{"name":"a","url":"https://example.com/h","account":"qr","chats":["*"]}`,
+		"a light account":      `{"name":"a","url":"https://example.com/h","secret_file":"s","account":"desk","chats":["*"]}`,
+		"a bot":                `{"name":"a","url":"https://example.com/h","secret_file":"s","account":"mybot","chats":["*"]}`,
+		"unknown kind":         `{"name":"a","url":"https://example.com/h","secret_file":"s","account":"qr","chats":["*"],"kinds":["typing"]}`,
+		"unknown account":      `{"name":"a","url":"https://example.com/h","secret_file":"s","account":"nope","chats":["*"]}`,
+	} {
+		if _, err := Parse([]byte(conf(hook)), "/c/config.json"); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	local := `{"name":"a","url":"http://127.0.0.1:5678/h","secret_file":"s","account":"qr","chats":["user:1"]}`
+	if _, err := Parse([]byte(conf(local)), "/c/config.json"); err != nil {
+		t.Errorf("http to this machine: %v", err)
+	}
+}
+
 func TestCapsDefaultForPeopleNotBots(t *testing.T) {
 	conf := func(top, acct string) string {
 		return `{"listen":"127.0.0.1:8787","database":"db","sessions":"s","engine":"gotd",` + top + `
@@ -146,5 +179,30 @@ func TestAnAccessExpiresAndFoldersAreListed(t *testing.T) {
 	}
 	if _, err := Parse([]byte(conf(`,"expires_at":"tomorrow"`)), "/c/config.json"); err == nil {
 		t.Error("a made-up time accepted")
+	}
+}
+
+func TestAlertsNeedAnOwnerBotAndPlainLists(t *testing.T) {
+	conf := func(top, alert string) string {
+		return `{"listen":"127.0.0.1:8787","database":"db","sessions":"s","engine":"gotd",` + top + `
+			"accounts":[{"tenant":"T","id":"qr"},{"tenant":"T","id":"mybot","kind":"bot","bot_token_file":"t"}],
+			"alerts":[` + alert + `]}`
+	}
+	good := `{"name":"money","account":"qr","chats":["*"],"keywords":["invoice"],"mentions":true}`
+	if _, err := Parse([]byte(conf(`"owner_bot":"mybot",`, good)), "/c/config.json"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Parse([]byte(conf("", good)), "/c/config.json"); err == nil {
+		t.Error("an alert without an owner bot accepted")
+	}
+	for name, alert := range map[string]string{
+		"no chats":       `{"name":"a","account":"qr"}`,
+		"a bot account":  `{"name":"a","account":"mybot","chats":["*"]}`,
+		"a group sender": `{"name":"a","account":"qr","chats":["*"],"from":["chat:5"]}`,
+		"an alias":       `{"name":"a","account":"qr","chats":["me"]}`,
+	} {
+		if _, err := Parse([]byte(conf(`"owner_bot":"mybot",`, alert)), "/c/config.json"); err == nil {
+			t.Errorf("%s accepted", name)
+		}
 	}
 }

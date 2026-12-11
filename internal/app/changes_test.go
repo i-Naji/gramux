@@ -10,6 +10,45 @@ import (
 	"github.com/i-Naji/gramux/internal/engine"
 )
 
+func TestChangesShowOnlyReadableChats(t *testing.T) {
+	w := sendWorld(t)
+	g := app.Grant{Name: "watcher", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats, app.ScopeRead}, ReadChats: []string{"user:501"}}
+	start, err := w.svc.Changes(ctx, g, "U1", app.ChangesQuery{})
+	if err != nil || start.Cursor == "" {
+		t.Fatalf("start: %+v %v", start, err)
+	}
+	w.eng.Log.Add(
+		engine.Change{Kind: engine.ChangeNew, Chat: "user:501", ChatTitle: "Alice", Message: &engine.ChatMessage{ID: 30, Text: "hi", From: "Alice"}},
+		engine.Change{Kind: engine.ChangeNew, Chat: "user:502", Message: &engine.ChatMessage{ID: 31, Text: "secret"}},
+		engine.Change{Kind: engine.ChangeEdit, Chat: "user:501", Message: &engine.ChatMessage{ID: 30, Text: "hi!"}},
+		engine.Change{Kind: engine.ChangeDelete, IDs: []int{31}},
+		engine.Change{Kind: engine.ChangeGap, Chat: "channel:7", Reason: "update_gap"},
+		engine.Change{Kind: engine.ChangeGap, Reason: "too_long"},
+	)
+	v, err := w.svc.Changes(ctx, g, "U1", app.ChangesQuery{Cursor: start.Cursor, WaitSeconds: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	for _, c := range v.Changes {
+		kinds = append(kinds, c.Kind+" "+c.Chat)
+	}
+	if len(kinds) != 3 || kinds[0] != "new user:501" || kinds[1] != "edit user:501" || kinds[2] != "gap " || v.Changes[1].Message.Text != "hi!" {
+		t.Errorf("changes seen by a reader of Alice only: %q", kinds)
+	}
+	if again, _ := w.svc.Changes(ctx, g, "U1", app.ChangesQuery{Cursor: v.Cursor}); len(again.Changes) != 0 {
+		t.Errorf("after the cursor: %+v", again)
+	}
+	noRead := g
+	noRead.ReadChats = nil
+	if _, err := w.svc.Changes(ctx, noRead, "U1", app.ChangesQuery{}); err == nil {
+		t.Error("a grant reading no chats got the feed")
+	}
+	if _, err := w.svc.Changes(ctx, g, "U1", app.ChangesQuery{WaitSeconds: 51}); err == nil {
+		t.Error("a wait over the limit accepted")
+	}
+}
+
 func TestACapStopsASendAndTheSameKeyWorksLater(t *testing.T) {
 	w := sendWorld(t)
 	clk := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)

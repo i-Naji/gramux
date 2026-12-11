@@ -31,6 +31,8 @@ type Engine struct {
 	LastAdmin engine.AdminOp
 	// FolderList is what Folders returns.
 	FolderList []engine.Folder
+	// Log is the change feed; tests add to it what updates would bring.
+	Log *engine.ChangeLog
 	// LastEntities is the formatting of the last formatted edit.
 	LastEntities []format.Entity
 	// LastChatQuery is the last query of the chat list.
@@ -281,6 +283,7 @@ func New(f *fixture.Fixture) *Engine {
 		flood:   map[string]time.Duration{},
 		login:   map[engine.Account]engine.LoginState{},
 		Limits:  engine.FileLimits{Upload: engine.MaxUpload, Download: engine.MaxDownload},
+		Log:     engine.NewChangeLog(100),
 	}
 	e.member[e.owner.String()+"/B"] = engine.Member
 	for _, m := range f.Messages {

@@ -258,6 +258,18 @@ func within(t, since, until time.Time) bool {
 	return (since.IsZero() || !t.Before(since)) && (until.IsZero() || t.Before(until))
 }
 
+// Changes implements engine.ChangeFeed from Log.
+func (e *Engine) Changes(ctx context.Context, a engine.Account, cursor string, keep func(string) bool, wait time.Duration, limit int) (engine.ChangePage, error) {
+	e.mu.Lock()
+	err := e.gate(a, "changes")
+	e.LastWait = wait
+	e.mu.Unlock()
+	if err != nil {
+		return engine.ChangePage{}, err
+	}
+	return e.Log.Wait(ctx, cursor, keep, wait, limit)
+}
+
 // Folders implements engine.Folders from FolderList.
 func (e *Engine) Folders(_ context.Context, a engine.Account) ([]engine.Folder, error) {
 	e.mu.Lock()

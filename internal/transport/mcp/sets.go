@@ -30,7 +30,7 @@ var sets = map[string][]string{
 	"compose":  {"format_preview", "table_send", "poll_send", "location_send", "contact_send", "dice_send", "draft_save", "draft_clear", "scheduled_change", "message_forward", "file_send"},
 	"bots":     {"bot_events", "inline_answer", "join_decide", "bot_start", "bot_read", "bot_send", "bot_press", "inline_query", "inline_send"},
 	"admin":    {"contacts_manage", "folders_manage", "chat_manage", "topic_manage", "profile_manage", "extras_manage"},
-	"watch":    {"wait", "wait_all", "inbox", "pending_replies"},
+	"watch":    {"changes", "wait", "wait_all", "inbox", "catch_up", "pending_replies"},
 	"research": {"research_start", "research_status", "research_result", "research_cancel", "channel_join", "posts_search"},
 }
 

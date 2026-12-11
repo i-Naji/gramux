@@ -34,6 +34,12 @@ func (f *fakeBotWriter) SendTo(_ context.Context, _ engine.Account, chat string,
 	return 900 + f.sends, nil
 }
 
+// sent is how many sends there were, and the last text.
+func (f *fakeBotWriter) sent() (int, string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.sends, f.lastText
+}
 func (f *fakeBotWriter) EditMessage(context.Context, engine.Account, string, int, string) error {
 	return nil
 }
@@ -50,6 +56,7 @@ func (f *fakeBotWriter) SetCommands(_ context.Context, _ engine.Account, c []eng
 	return nil
 }
 func (f *fakeBotWriter) BotUsername(engine.Account) string { return "helper_demo_bot" }
+func (f *fakeBotWriter) BotChat(engine.Account) string     { return "user:8000" }
 
 var botAgent = app.Grant{Name: "botagent", Tenant: "T1", Accounts: []string{"U1"},
 	Scopes: []string{app.ScopeChats, app.ScopeRead, app.ScopeSend}, ReadChats: []string{"user:42"}, SendTo: []string{"user:42"}}

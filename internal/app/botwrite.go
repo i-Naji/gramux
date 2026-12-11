@@ -23,6 +23,9 @@ type BotWriter interface {
 	React(ctx context.Context, a engine.Account, chatID string, msgID int, emoji string) error
 	SetCommands(ctx context.Context, a engine.Account, cmds []engine.BotCommand) error
 	BotUsername(a engine.Account) string
+	// BotChat is the chat a user account has with the bot, "user:N", or ""
+	// while the bot is not connected.
+	BotChat(a engine.Account) string
 	Upload(ctx context.Context, a engine.Account, chatID string, f engine.OutFile) (engine.Upload, error)
 	SendFile(ctx context.Context, a engine.Account, chatID string, id int64, up engine.Upload, caption string, o engine.SendOptions) (int, error)
 	SendPoll(ctx context.Context, a engine.Account, chatID string, id int64, p engine.OutPoll, o engine.SendOptions) (int, error)

@@ -8,6 +8,7 @@ import (
 
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/marks"
 )
 
 func TestAFolderStandsForItsChatsNow(t *testing.T) {
@@ -118,5 +119,43 @@ func TestSearchFiltersReachTelegram(t *testing.T) {
 	}
 	if _, err := w.svc.SearchAll(ctx, g, "U1", app.GlobalSearch{Media: "link"}); err != nil || w.eng.LastGlobal.Filter != "link" {
 		t.Errorf("global by media: %+v %v", w.eng.LastGlobal, err)
+	}
+}
+
+func TestCatchUpPutsPeopleFirstAndKeepsAMark(t *testing.T) {
+	w := sendWorld(t)
+	w.svc.Marks = marks.New(w.db)
+	g := app.Grant{Name: "reader", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats, app.ScopeRead}, ReadChats: []string{"*"}}
+	v, err := w.svc.CatchUp(ctx, g, "U1", app.CatchUpQuery{Since: w.clk.Now().Add(-2 * time.Hour), FromMark: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Chats) == 0 || v.Chats[0].Chat != "user:501" || v.Mark == "" {
+		t.Fatalf("catch-up: %+v", v)
+	}
+	for _, ch := range v.Chats {
+		if len(ch.Messages) == 0 {
+			t.Errorf("%s came without messages", ch.Chat)
+		}
+	}
+	// The next catch-up starts at the mark.
+	w.clk.Add(time.Minute)
+	again, err := w.svc.CatchUp(ctx, g, "U1", app.CatchUpQuery{FromMark: true})
+	if err != nil || again.Since != v.Mark {
+		t.Errorf("from the mark: %+v %v", again.Since, err)
+	}
+	narrow := g
+	narrow.ReadChats = []string{"chat:601"}
+	if v, _ := w.svc.CatchUp(ctx, narrow, "U1", app.CatchUpQuery{Since: w.clk.Now().Add(-2 * time.Hour)}); len(v.Chats) > 1 || len(v.Chats) == 1 && v.Chats[0].Chat != "chat:601" {
+		t.Errorf("a narrow grant: %+v", v.Chats)
+	}
+	p, err := w.svc.PendingReplies(ctx, g, "U1", 7, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range p.Chats {
+		if c.Last.Out || c.Why == "" {
+			t.Errorf("waiting: %+v", c)
+		}
 	}
 }

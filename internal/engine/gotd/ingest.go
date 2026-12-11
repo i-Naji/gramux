@@ -52,6 +52,7 @@ func (h *Ingest) Handle(ctx context.Context, u tg.UpdatesClass) error {
 			return err
 		}
 		h.Client.announce(list, ents)
+		h.Client.record(ctx, list, ents)
 	}
 	if h.Mirror == nil {
 		return nil

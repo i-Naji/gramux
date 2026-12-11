@@ -16,6 +16,7 @@ import (
 	"github.com/i-Naji/gramux/internal/caps"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/jobs"
+	"github.com/i-Naji/gramux/internal/marks"
 )
 
 // Service is the set of use cases behind every entry point.
@@ -78,6 +79,8 @@ type Service struct {
 	ApprovalsInSaved bool
 	// gramuxSent holds messages Gramux sent to accounts' own chats.
 	gramuxSent sync.Map
+	// Marks keeps where each caller's catch-up ended.
+	Marks *marks.Store
 	// Jitter is the most each account waits, at random, before a message.
 	Jitter map[engine.Account]time.Duration
 	// OwnerBot is the bot account agents with the owner scope reach the

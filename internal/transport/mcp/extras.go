@@ -2,6 +2,7 @@ package mcpapi
 
 import (
 	"context"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -116,6 +117,36 @@ func extraTools(s *toolbox, svc *app.Service, g app.Grant) {
 			return svc.WaitAll(ctx, g, in.Account, app.WaitAllQuery{WaitSeconds: in.WaitSeconds})
 		})
 		tool(s, &mcp.Tool{
+			Name: "catch_up", Title: "Catch up on chats",
+			Description: "Every readable chat that had messages since a time, private chats and mentions first, each with its messages. " +
+				"from_mark: start where this token's last catch_up ended, and move the mark." + others,
+			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: yes()},
+		}, func(ctx context.Context, in catchUpArgs) (any, error) {
+			now := time.Now()
+			since, err := app.ParseWhen("since", in.Since, now)
+			if err != nil {
+				return nil, err
+			}
+			return svc.CatchUp(ctx, g, in.Account, app.CatchUpQuery{Since: since, FromMark: in.FromMark, MaxChats: in.MaxChats, PerChat: in.PerChat})
+		})
+		tool(s, &mcp.Tool{
+			Name: "pending_replies", Title: "Chats waiting on the person",
+			Description: "Readable chats where someone waits on the person: a private chat whose last message is theirs, or a group " +
+				"whose last message mentions or replies to the person, read or not.",
+			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: yes()},
+		}, func(ctx context.Context, in pendingArgs) (any, error) {
+			return svc.PendingReplies(ctx, g, in.Account, in.Days, in.Limit)
+		})
+		tool(s, &mcp.Tool{
+			Name: "changes", Title: "Changes since a cursor",
+			Description: "New, edited and deleted messages in the chats of the read list since cursor, waiting up to wait_seconds for one. " +
+				"Call without a cursor to get one, then pass back each cursor returned. reset: some changes can't be told; read again " +
+				"what matters. A gap change: changes were lost in its chat, or anywhere when it names none." + others,
+			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: yes()},
+		}, func(ctx context.Context, in changesArgs) (any, error) {
+			return svc.Changes(ctx, g, in.Account, app.ChangesQuery{Cursor: in.Cursor, WaitSeconds: in.WaitSeconds, Limit: in.Limit})
+		})
+		tool(s, &mcp.Tool{
 			Name: "voice_transcribe", Title: "Voice note to text",
 			Description: "The words of a voice or video note; pending means ask again. Denied without Premium after a few a week." + others,
 			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: yes()},
@@ -181,4 +212,26 @@ func extraTools(s *toolbox, svc *app.Service, g app.Grant) {
 			return svc.ChatOrganize(ctx, g, in.Account, in.Chat, req)
 		})
 	}
+}
+
+type changesArgs struct {
+	Account     string `json:"account,omitempty"`
+	Cursor      string `json:"cursor,omitempty" jsonschema:"the cursor the last call returned; none starts from now"`
+	WaitSeconds int    `json:"wait_seconds,omitempty" jsonschema:"wait this long for a change, at most 50"`
+	Limit       int    `json:"limit,omitempty" jsonschema:"at most 500, default 100"`
+}
+
+type catchUpArgs struct {
+	Account  string `json:"account,omitempty"`
+	Since    string `json:"since,omitempty" jsonschema:"such as 24h, 7d or a time; default 24h"`
+	FromMark bool   `json:"from_mark,omitempty"`
+	MaxChats int    `json:"max_chats,omitempty" jsonschema:"default 20, at most 50"`
+	PerChat  int    `json:"per_chat,omitempty" jsonschema:"messages per chat; default 40, at most 200"`
+	outputArgs
+}
+
+type pendingArgs struct {
+	Account string `json:"account,omitempty"`
+	Days    int    `json:"days,omitempty" jsonschema:"how far back; default 7"`
+	Limit   int    `json:"limit,omitempty" jsonschema:"default 20, at most 50"`
 }

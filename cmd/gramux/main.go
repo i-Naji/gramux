@@ -131,6 +131,15 @@ gramux skill uninstall [--client codex,claude] [--dir DIR] [--force]
 Installs the telegram skill into ~/.claude/skills/telegram (claude) or
 ~/.agents/skills/telegram (codex), or DIR/telegram. Files you have edited are
 kept; a telegram skill that gramux did not install is left alone.`,
+	"alert": `gramux alert list [--config FILE]
+gramux alert add NAME --account ID --chats IDS|* [--from IDS] [--keywords LIST]
+                 [--mentions] [--replace]
+gramux alert remove NAME
+
+An alert pushes new messages to you through your owner bot: in the chats named
+("*" for every chat), those from the people in --from, with one of --keywords,
+or (--mentions) mentioning you. With none of these, every new message in the
+chats is pushed. Restart gramux serve after a change.`,
 	"audit": `gramux audit [--config FILE] [--access NAME] [--account ID] [--since 7d] [--denied]
              [--limit 100] [--json]
 
@@ -251,6 +260,8 @@ func (c *cli) dispatch(ctx context.Context, args []string) error {
 		return c.statusCmd(ctx, args[1:])
 	case "audit":
 		return c.auditCmd(ctx, args[1:])
+	case "alert", "alerts":
+		return c.alertCmd(args[1:])
 	case "doctor":
 		return c.doctorCmd(ctx, args[1:])
 	case "demo":

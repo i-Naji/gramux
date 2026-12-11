@@ -1,7 +1,11 @@
 package app_test
 
 import (
+	"context"
 	"errors"
+	"github.com/i-Naji/gramux/internal/testkit"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -119,5 +123,52 @@ func TestTheOwnersCommandsAndAStatusThatIsEdited(t *testing.T) {
 	}
 	if _, err := w.svc.OwnerStatus(ctx, agentWithOwner, app.StatusRequest{Key: "no spaces", Text: "x"}); app.Code(err) != "invalid_request" {
 		t.Errorf("a bad key: %v", err)
+	}
+}
+
+func TestAlertRulesMatch(t *testing.T) {
+	mention := app.AlertRule{Name: "me", Chats: []string{"*"}, Mentions: true}
+	words := app.AlertRule{Name: "money", Chats: []string{"chat:5"}, Keywords: []string{"Invoice"}}
+	alice := app.AlertRule{Name: "alice", Chats: []string{"*"}, From: []string{"user:501"}}
+	all := app.AlertRule{Name: "all", Chats: []string{"user:9"}}
+	cases := []struct {
+		rule app.AlertRule
+		chat string
+		msg  engine.ChatMessage
+		want bool
+	}{
+		{mention, "chat:5", engine.ChatMessage{MentionsMe: true}, true},
+		{mention, "chat:5", engine.ChatMessage{}, false},
+		{words, "chat:5", engine.ChatMessage{Text: "the invoice is late"}, true},
+		{words, "chat:6", engine.ChatMessage{Text: "the invoice is late"}, false},
+		{alice, "chat:5", engine.ChatMessage{FromID: "user:501", From: "Alice"}, true},
+		{all, "user:9", engine.ChatMessage{Text: "hi"}, true},
+		{all, "user:9", engine.ChatMessage{Text: "hi", Out: true}, false},
+	}
+	for i, c := range cases {
+		if got := app.AlertMatchForTest(c.rule, c.chat, c.msg) != ""; got != c.want {
+			t.Errorf("case %d: %v", i, got)
+		}
+	}
+}
+
+func TestAnAlertReachesTheOwner(t *testing.T) {
+	w, f := ownerWorld(t)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	rules := []app.AlertRule{{Name: "money", Account: engine.Account{Tenant: "T1", User: "U1"}, Chats: []string{"*"}, Keywords: []string{"invoice"}}}
+	done := make(chan struct{})
+	go func() { w.svc.RunAlerts(ctx, rules, slog.New(slog.DiscardHandler)); close(done) }()
+	time.Sleep(100 * time.Millisecond) // the loop takes its cursor
+	w.eng.Log.Add(
+		engine.Change{Kind: engine.ChangeNew, Chat: "chat:601", ChatTitle: "Family", Message: &engine.ChatMessage{ID: 3, Text: "lunch?", From: "Bob"}},
+		engine.Change{Kind: engine.ChangeNew, Chat: "channel:7", ChatTitle: "Shop", Message: &engine.ChatMessage{ID: 9, Text: "Your invoice is ready", From: "Shop"}},
+	)
+	testkit.Eventually(t, "the alert was sent", func() bool { n, _ := f.sent(); return n == 1 })
+	cancel()
+	<-done
+	_, text := f.sent()
+	if !strings.Contains(text, "money") || !strings.Contains(text, "Your invoice") || !strings.Contains(text, "https://t.me/c/7/9") || strings.Contains(text, "lunch") {
+		t.Errorf("alert: %q", text)
 	}
 }

@@ -72,6 +72,9 @@ func (c *Client) StartUpdates(ctx context.Context, m *mirror.Mirror, opt RunOpti
 	runCtx, cancel := context.WithCancel(ctx)
 	u := &Updates{c: c, cancel: cancel, done: make(chan struct{})}
 	ingest := &Ingest{Account: c.Account, UserID: c.UserID, Mirror: m, Peers: c.Store, Client: c}
+	if unclean {
+		c.lost("", "unclean_stop")
+	}
 	if unclean && c.Chats != nil {
 		// Updates may have been applied without their checkpoint, or the
 		// other way round: the list is read again before it is used.
@@ -94,6 +97,7 @@ func (c *Client) StartUpdates(ctx context.Context, m *mirror.Mirror, opt RunOpti
 		UserAccessHasher: c.Store,
 		StopOnApplyError: true,
 		OnTooLong: func() {
+			c.lost("", "too_long")
 			// What happened in between is not replayed. The chat list is
 			// read again on its next use.
 			if c.Chats != nil {
@@ -162,6 +166,7 @@ func (u *Updates) fail(err error) {
 }
 
 func (u *Updates) gap(ctx context.Context, ingest *Ingest, m *mirror.Mirror, g updates.ChannelGap) error {
+	u.c.lost(chatID(chats.Channel, g.ChannelID), "update_gap")
 	// The chat's counts and newest message are no longer known: it is
 	// corrected from Telegram before the list is next used.
 	if u.c.Chats != nil {

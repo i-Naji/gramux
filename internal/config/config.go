@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -113,6 +114,121 @@ func checkCaps(what string, l caps.Limits, jitter float64) error {
 		return fmt.Errorf("%s caps: counts are not negative and jitter_seconds is 0 to 60", what)
 	}
 	return nil
+}
+
+// Alert is a rule of the owner's: a new message in Chats ("*" for every
+// chat) from one of From, with one of Keywords, or mentioning the account,
+// is pushed to the owner through the owner bot. With none of From,
+// Keywords and Mentions, every new message in Chats is.
+type Alert struct {
+	Name     string   `json:"name"`
+	Account  string   `json:"account"`
+	Chats    []string `json:"chats"`
+	From     []string `json:"from,omitempty"`
+	Keywords []string `json:"keywords,omitempty"`
+	Mentions bool     `json:"mentions,omitempty"`
+}
+
+// AlertAccount is the account an alert watches.
+func (c *Config) AlertAccount(a Alert) (engine.Account, bool) {
+	return c.HookAccount(Webhook{Account: a.Account})
+}
+
+func (c *Config) checkAlert(a Alert, seen map[string]bool) error {
+	switch {
+	case a.Name == "" || seen[a.Name]:
+		return fmt.Errorf("alert %q: an alert needs a name of its own", a.Name)
+	case len(a.Chats) == 0:
+		return fmt.Errorf("alert %s: chats is required; \"*\" watches every chat", a.Name)
+	}
+	seen[a.Name] = true
+	if _, ok := c.OwnerBot(); !ok {
+		return fmt.Errorf("alert %s: alerts are sent through owner_bot, a bot account paired with you", a.Name)
+	}
+	if err := c.checkHook(Webhook{Name: "alert " + a.Name, URL: "https://localhost", SecretFile: "-", Account: a.Account, Chats: a.Chats}, map[string]bool{}); err != nil {
+		return err
+	}
+	for _, ch := range a.Chats {
+		if ch != "*" && !chatID.MatchString(ch) {
+			return fmt.Errorf("alert %s: chat %q is not an id such as user:123 or \"*\"", a.Name, ch)
+		}
+	}
+	for _, f := range a.From {
+		if !strings.HasPrefix(f, "user:") || !chatID.MatchString(f) {
+			return fmt.Errorf("alert %s: from %q is not a person such as user:123", a.Name, f)
+		}
+	}
+	for _, k := range a.Keywords {
+		if strings.TrimSpace(k) == "" || len([]rune(k)) > 64 {
+			return fmt.Errorf("alert %s: a keyword is 1 to 64 characters", a.Name)
+		}
+	}
+	return nil
+}
+
+// Webhook posts the changes of an account's chats to a URL, signed with
+// the secret in SecretFile. Only the owner sets one, in this file.
+type Webhook struct {
+	Name       string   `json:"name"`
+	URL        string   `json:"url"`
+	SecretFile string   `json:"secret_file"`
+	Account    string   `json:"account"`
+	Chats      []string `json:"chats"`
+	Kinds      []string `json:"kinds,omitempty"`
+}
+
+// HookAccount is the account a webhook watches.
+func (c *Config) HookAccount(w Webhook) (engine.Account, bool) {
+	tenant, id, found := strings.Cut(w.Account, "/")
+	for _, a := range c.AccountList {
+		if found && a.Tenant == tenant && a.ID == id || !found && a.ID == w.Account {
+			return engine.Account{Tenant: a.Tenant, User: a.ID}, true
+		}
+	}
+	return engine.Account{}, false
+}
+
+// checkHook checks a webhook against the accounts.
+func (c *Config) checkHook(w Webhook, seen map[string]bool) error {
+	switch {
+	case w.Name == "" || seen[w.Name]:
+		return fmt.Errorf("webhook %q: a webhook needs a name of its own", w.Name)
+	case w.SecretFile == "":
+		return fmt.Errorf("webhook %s: secret_file is required", w.Name)
+	case len(w.Chats) == 0:
+		return fmt.Errorf("webhook %s: chats is required; \"*\" posts every chat", w.Name)
+	}
+	seen[w.Name] = true
+	u, err := url.Parse(w.URL)
+	if err != nil || u.Host == "" || !(u.Scheme == "https" || u.Scheme == "http" && loopback(u.Hostname())) {
+		return fmt.Errorf("webhook %s: url must be https, or http to this machine", w.Name)
+	}
+	a, ok := c.HookAccount(w)
+	if !ok {
+		return fmt.Errorf("webhook %s: account %q is not an account of this instance", w.Name, w.Account)
+	}
+	for _, acc := range c.AccountList {
+		if acc.Tenant != a.Tenant || acc.ID != a.User {
+			continue
+		}
+		if acc.IsBot() || acc.Mode == "light" || acc.Mode == "" && acc.Session != nil {
+			return fmt.Errorf("webhook %s: account %s hears no updates (a bot, or in light mode); give it mode \"normal\" first", w.Name, w.Account)
+		}
+	}
+	for _, k := range w.Kinds {
+		if k != engine.ChangeNew && k != engine.ChangeEdit && k != engine.ChangeDelete && k != engine.ChangeGap {
+			return fmt.Errorf("webhook %s: kind %q is not new, edit, delete or gap", w.Name, k)
+		}
+	}
+	return nil
+}
+
+func loopback(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // ApprovalBot is the account that posts approval cards, if any.
@@ -241,8 +357,12 @@ type Config struct {
 	OwnerBotName string `json:"owner_bot,omitempty"`
 	// Caps limit each user account's writes, unless the account sets its
 	// own. Without it DefaultCaps apply; {} caps nothing.
-	Caps      *Caps `json:"caps,omitempty"`
-	MaxFileMB int   `json:"max_file_mb,omitempty"`
+	Caps *Caps `json:"caps,omitempty"`
+	// Alerts push matching messages to the owner through the owner bot.
+	Alerts []Alert `json:"alerts,omitempty"`
+	// Webhooks post an account's changes to the owner's own receivers.
+	Webhooks  []Webhook `json:"webhooks,omitempty"`
+	MaxFileMB int       `json:"max_file_mb,omitempty"`
 
 	grants map[string]app.Grant // by token hash
 }
@@ -304,6 +424,9 @@ func Parse(raw []byte, path string) (*Config, error) {
 	paths := []*string{&c.Database, &c.Sessions, &c.Files}
 	for i := range c.AccountList {
 		paths = append(paths, &c.AccountList[i].BotToken)
+	}
+	for i := range c.Webhooks {
+		paths = append(paths, &c.Webhooks[i].SecretFile)
 	}
 	for _, a := range c.AccountList {
 		if s := a.Session; s != nil {
@@ -410,6 +533,18 @@ func (c *Config) check() error {
 			if err := checkCaps("token "+t.Name, *t.Caps, 0); err != nil {
 				return err
 			}
+		}
+	}
+	seenAlerts := map[string]bool{}
+	for _, a := range c.Alerts {
+		if err := c.checkAlert(a, seenAlerts); err != nil {
+			return err
+		}
+	}
+	seenHooks := map[string]bool{}
+	for _, w := range c.Webhooks {
+		if err := c.checkHook(w, seenHooks); err != nil {
+			return err
 		}
 	}
 	if c.OwnerBotName != "" {

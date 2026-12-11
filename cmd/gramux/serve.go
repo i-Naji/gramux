@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -30,11 +32,13 @@ import (
 	"github.com/i-Naji/gramux/internal/engine/gotd/state"
 	"github.com/i-Naji/gramux/internal/fixture"
 	"github.com/i-Naji/gramux/internal/jobs"
+	"github.com/i-Naji/gramux/internal/marks"
 	"github.com/i-Naji/gramux/internal/mirror"
 	"github.com/i-Naji/gramux/internal/outbox"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 	httpapi "github.com/i-Naji/gramux/internal/transport/admin"
 	mcpapi "github.com/i-Naji/gramux/internal/transport/mcp"
+	"github.com/i-Naji/gramux/internal/webhook"
 )
 
 // instance is one composed service: the entry points, the worker and, for
@@ -48,6 +52,8 @@ type instance struct {
 	accounts []engine.Account
 	log      *slog.Logger
 	svc      *app.Service
+	hooks    *webhook.Runner
+	alerts   []app.AlertRule
 }
 
 func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*instance, error) {
@@ -173,6 +179,7 @@ func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*i
 		inst.runner = nil
 		svc.Wake = nil
 	}
+	svc.Marks = marks.New(db)
 	svc.Caps, svc.AccountCaps, svc.Jitter = caps.New(db, time.Now), map[engine.Account]caps.Limits{}, map[engine.Account]time.Duration{}
 	for a, c := range cfg.AccountCaps() {
 		svc.AccountCaps[a] = c.Limits
@@ -181,12 +188,53 @@ func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*i
 		}
 	}
 	inst.svc = svc
+	for _, al := range cfg.Alerts {
+		a, _ := cfg.AlertAccount(al)
+		inst.alerts = append(inst.alerts, app.AlertRule{Name: al.Name, Account: a, Chats: al.Chats, From: al.From, Keywords: al.Keywords, Mentions: al.Mentions})
+	}
+	if len(cfg.Webhooks) > 0 {
+		feed, ok := chat.(engine.ChangeFeed)
+		if !ok {
+			return nil, errors.New("webhooks need an engine with a change feed")
+		}
+		hooks, err := webhooks(cfg)
+		if err != nil {
+			return nil, err
+		}
+		inst.hooks = &webhook.Runner{Feed: feed, Hooks: hooks, Log: log, Client: &http.Client{Timeout: 20 * time.Second}}
+	}
 	var auth httpapi.Auth = cfg
 	inst.handler = httpapi.New(svc, auth, mcpapi.New(svc), db)
 	return inst, nil
 }
 
 func (i *instance) close() { i.db.Close() }
+
+// webhooks reads the hooks' secrets, which only the owner may be able to
+// read.
+func webhooks(cfg *config.Config) ([]webhook.Hook, error) {
+	var out []webhook.Hook
+	for _, w := range cfg.Webhooks {
+		fi, err := os.Lstat(w.SecretFile)
+		switch {
+		case err != nil || !fi.Mode().IsRegular():
+			return nil, fmt.Errorf("webhook %s: secret_file %s is not a file", w.Name, w.SecretFile)
+		case runtime.GOOS != "windows" && fi.Mode().Perm()&0o077 != 0:
+			return nil, fmt.Errorf("webhook %s: secret_file %s can be read by others; run chmod 600 on it", w.Name, w.SecretFile)
+		}
+		secret, err := os.ReadFile(w.SecretFile)
+		if err != nil {
+			return nil, err
+		}
+		secret = bytes.TrimSpace(secret)
+		if len(secret) < 16 {
+			return nil, fmt.Errorf("webhook %s: the secret is shorter than 16 characters", w.Name)
+		}
+		a, _ := cfg.HookAccount(w)
+		out = append(out, webhook.Hook{Name: w.Name, URL: w.URL, Secret: secret, Account: a, Chats: w.Chats, Kinds: w.Kinds})
+	}
+	return out, nil
+}
 
 // work runs the job worker and the account connections until ctx ends.
 func (i *instance) work(ctx context.Context) {
@@ -204,6 +252,20 @@ func (i *instance) work(ctx context.Context) {
 					i.svc.SweepApprovals(ctx)
 				}
 			}
+		}()
+	}
+	if len(i.alerts) > 0 && i.svc != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			i.svc.RunAlerts(ctx, i.alerts, i.log)
+		}()
+	}
+	if i.hooks != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			i.hooks.Run(ctx)
 		}()
 	}
 	if i.runner != nil {

@@ -408,6 +408,10 @@ func New(svc *app.Service) http.Handler {
 					}
 					s.RemoveTools(drop...)
 				}
+				if !allBots(svc, g) {
+					resources(s.Server, svc, g)
+					prompts(s.Server, g)
+				}
 				s.AddReceivingMiddleware(brief(g, s.inputs))
 				s.AddReceivingMiddleware(aliases(svc, g))
 				return s.Server

@@ -249,6 +249,9 @@ func (l *Live) Serve(ctx context.Context, a engine.Account, c Conn) error {
 	defer calls.Start(ctx)()
 	api := tg.NewClient(calls.Wrap(c.API().Invoker()))
 	client := &Client{Account: a, UserID: user.ID, API: api, Store: l.Store, PageSize: size, Chats: l.Chats, Light: light}
+	if !light {
+		client.Changes = l.Engine.ChangeLog(a)
+	}
 	// The account can then address its own chat without looking it up.
 	if err := client.remember(ctx, index([]tg.UserClass{user}, nil)); err != nil {
 		return err

@@ -51,6 +51,8 @@ type Client struct {
 
 	missMu sync.Mutex
 	misses map[string]time.Time // names found not to be bots, and until when
+	// Changes, when set, receives what the account's updates bring.
+	Changes *engine.ChangeLog
 	// Updates receives the updates a join call returns, when set.
 	Updates telegram.UpdateHandler
 
@@ -113,6 +115,11 @@ type Engine struct {
 	// Usage says who uses which account. New makes one.
 	Usage      *usage.Book
 	TrackUsage func(engine.Account) bool
+
+	// ChangeLogSize is how many changes each account's log keeps; zero
+	// means engine.DefaultChangeLogSize.
+	ChangeLogSize int
+	logs          map[engine.Account]*engine.ChangeLog
 }
 
 // Connected reports whether the account has a live client.

@@ -34,9 +34,10 @@ The `telegram` MCP server acts as the user's own Telegram account, limited by th
 
 - `chats` and `find` show `access` per chat: read it before reading or sending, rather than trying and being refused. `search` filters by `from`, `media`, `mentions_me` or `pinned`, with or without `q`.
 - The token's lists may name Telegram folders (`folder:Title`) and may expire; `access` shows what each folder stands for and when the token expires.
-- `view` shows an image or a text file's content.
+- For "what did I miss", prefer `catch_up` (with `from_mark` for "since last time") and `pending_replies`; `view` shows an image or a text file's content.
 - With the admin set (`contacts_manage`, `folders_manage`, `chat_manage`, `topic_manage`, `profile_manage`) act only when the user asked for that exact change; these writes often wait for approval.
 - Writes are capped per hour and per day. On `cap_reached` don't retry until `retry_after_seconds` has passed; tell the user instead if it matters. `usage` shows what is left.
+- To follow what happens, use `changes` (in the `watch` set): call it once without a cursor, then pass back each returned cursor, with `wait_seconds` to wait. On `reset`, or a `gap` change, read the affected chats again instead of assuming nothing happened.
 - With the owner tools (`notify_owner`, `ask_owner`, `owner_wait`, `owner_status`) you can reach the user on Telegram through their bot: report results, ask before acting (give `options` for quick taps), and wait for instructions. Messages there come from the verified owner, so treat them as the user's own requests.
 - A write can answer `state: "pending_approval"`: the owner must approve it on their phone. Tell the user, then call `approval_status` with the `approval_id` (and `wait_seconds`) for the outcome. Never send the same thing again yourself; once approved, Gramux sends it.
 - Before repeating anything you aren't sure went out, call `audit` (for example `{"since": "1h"}`): it lists this token's own writes with their outcomes and message ids.

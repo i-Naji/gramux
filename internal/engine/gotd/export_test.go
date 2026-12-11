@@ -22,3 +22,9 @@ func LockBotForTest(l *Live, a engine.Account) (func(), error) {
 func KeepBotUpdateForTest(ctx context.Context, l *Live, a engine.Account, u tg.UpdatesClass) error {
 	return botIngest{l: l, a: a}.keep(ctx, u)
 }
+
+// RecordForTest adds to the client's change log what updates carry, as the
+// update loop would.
+func RecordForTest(c *Client, u *tg.Updates) {
+	c.record(context.Background(), u.Updates, index(u.Users, u.Chats))
+}
