@@ -6,13 +6,16 @@
 package configfile
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/i-Naji/gramux/internal/config"
 )
@@ -60,6 +63,193 @@ func CheckName(what, s string) error {
 		return fmt.Errorf("%s %q: use 1 to 64 letters, digits, _ or -", what, s)
 	}
 	return nil
+}
+
+// Doc is a configuration file being edited.
+type Doc struct {
+	Path   string
+	Exists bool
+	orig   []byte
+	root   *Object
+}
+
+// Open reads the file at path. A missing file opens as an empty document
+// that Exists reports as new.
+func Open(path string) (*Doc, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	d := &Doc{Path: abs}
+	if err := refuseUnsafe(abs); err != nil {
+		return nil, err
+	}
+	raw, err := os.ReadFile(abs)
+	if errors.Is(err, fs.ErrNotExist) {
+		d.root = &Object{}
+		return d, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	d.Exists, d.orig = true, raw
+	if d.root, err = ParseObject(raw); err != nil {
+		return nil, fmt.Errorf("config %s: %w", abs, err)
+	}
+	return d, nil
+}
+
+// Root is the document's top-level object.
+func (d *Doc) Root() *Object { return d.root }
+
+// Dir is the directory relative paths are taken from.
+func (d *Doc) Dir() string { return filepath.Dir(d.Path) }
+
+// Bytes is the document as it would be written. An unchanged document is
+// returned as it was read, byte for byte.
+func (d *Doc) Bytes() ([]byte, error) {
+	if d.Exists {
+		if same, err := d.sameAsRead(); err != nil || same {
+			return d.orig, err
+		}
+	}
+	return d.root.Indented()
+}
+
+func (d *Doc) sameAsRead() (bool, error) {
+	now, err := d.root.MarshalJSON()
+	if err != nil {
+		return false, err
+	}
+	before, err := ParseObject(d.orig)
+	if err != nil {
+		return false, err
+	}
+	was, err := before.MarshalJSON()
+	if err != nil {
+		return false, err
+	}
+	return bytes.Equal(now, was), nil
+}
+
+// Changed reports whether saving would change the file.
+func (d *Doc) Changed() (bool, error) {
+	if !d.Exists {
+		return true, nil
+	}
+	same, err := d.sameAsRead()
+	return !same, err
+}
+
+// Check validates the document as serve would load it.
+func (d *Doc) Check() (*config.Config, error) {
+	raw, err := d.Bytes()
+	if err != nil {
+		return nil, err
+	}
+	return config.Parse(raw, d.Path)
+}
+
+// Engine is the configured engine.
+func (d *Doc) Engine() string {
+	var s string
+	_ = d.root.Get("engine", &s)
+	return s
+}
+
+// Listen is the configured listen address.
+func (d *Doc) Listen() string {
+	var s string
+	_ = d.root.Get("listen", &s)
+	return s
+}
+
+// Accounts are the configured accounts as written.
+func (d *Doc) Accounts() ([]config.Account, error) {
+	var out []config.Account
+	return out, d.root.Get("accounts", &out)
+}
+
+// Tokens are the configured callers as written.
+func (d *Doc) Tokens() ([]config.Token, error) {
+	var out []config.Token
+	return out, d.root.Get("tokens", &out)
+}
+
+// Token returns the caller called name.
+func (d *Doc) Token(name string) (config.Token, bool, error) {
+	tokens, err := d.Tokens()
+	if err != nil {
+		return config.Token{}, false, err
+	}
+	for _, t := range tokens {
+		if t.Name == name {
+			return t, true, nil
+		}
+	}
+	return config.Token{}, false, nil
+}
+
+// AddAccount appends an account; one with the same tenant and id is an
+// error.
+func (d *Doc) AddAccount(a config.Account) error {
+	items, err := d.root.Objects("accounts")
+	if err != nil {
+		return err
+	}
+	have, err := d.Accounts()
+	if err != nil {
+		return err
+	}
+	for _, h := range have {
+		if h.Tenant == a.Tenant && h.ID == a.ID {
+			return fmt.Errorf("account %s/%s is already configured", a.Tenant, a.ID)
+		}
+	}
+	obj, err := FromValue(a)
+	if err != nil {
+		return err
+	}
+	return d.root.SetObjects("accounts", append(items, obj))
+}
+
+// PutToken replaces the caller with t's name, keeping its place, or adds t
+// at the end.
+func (d *Doc) PutToken(t config.Token) error {
+	items, err := d.root.Objects("tokens")
+	if err != nil {
+		return err
+	}
+	obj, err := FromValue(t)
+	if err != nil {
+		return err
+	}
+	for i, item := range items {
+		var name string
+		_ = item.Get("name", &name)
+		if name == t.Name {
+			items[i] = obj
+			return d.root.SetObjects("tokens", items)
+		}
+	}
+	return d.root.SetObjects("tokens", append(items, obj))
+}
+
+// RemoveToken removes the caller called name and reports whether it was
+// there.
+func (d *Doc) RemoveToken(name string) (bool, error) {
+	items, err := d.root.Objects("tokens")
+	if err != nil {
+		return false, err
+	}
+	for i, item := range items {
+		var n string
+		_ = item.Get("name", &n)
+		if n == name {
+			return true, d.root.SetObjects("tokens", slices.Delete(items, i, i+1))
+		}
+	}
+	return false, nil
 }
 
 // TokenDir is where the callers' tokens are kept: "tokens" beside the
@@ -130,6 +320,185 @@ func CheckToken(configPath, name, hash string) (TokenState, string, error) {
 		return TokenMismatch, path, nil
 	}
 	return TokenMatches, path, nil
+}
+
+// Change is a set of edits to apply together: the document and the token
+// files it needs. Nothing is written until Commit, and a failed Commit
+// leaves the previous configuration in force.
+type Change struct {
+	Doc    *Doc
+	tokens []stagedToken
+	Now    func() time.Time
+}
+
+type stagedToken struct {
+	path, token string
+	replace     bool
+}
+
+// NewToken makes a token for the caller called name, to be written with
+// the change, and returns its hash for the entry. replace allows an
+// existing file to be overwritten; otherwise an existing file is an error.
+func (c *Change) NewToken(name string, replace bool) (hash, path string, err error) {
+	path, err = TokenPath(c.Doc.Path, name)
+	if err != nil {
+		return "", "", err
+	}
+	token, hash, err := config.NewToken()
+	if err != nil {
+		return "", "", err
+	}
+	for i, t := range c.tokens {
+		if t.path == path {
+			c.tokens = slices.Delete(c.tokens, i, i+1)
+			break
+		}
+	}
+	c.tokens = append(c.tokens, stagedToken{path, token, replace})
+	return hash, path, nil
+}
+
+// TokenFiles are the token files the change writes.
+func (c *Change) TokenFiles() []string {
+	var out []string
+	for _, t := range c.tokens {
+		out = append(out, t.path)
+	}
+	return out
+}
+
+// Pending reports whether Commit would write anything.
+func (c *Change) Pending() (bool, error) {
+	if len(c.tokens) > 0 {
+		return true, nil
+	}
+	return c.Doc.Changed()
+}
+
+// Result says what Commit wrote.
+type Result struct {
+	Wrote  bool   // the configuration was written
+	Backup string // the previous configuration, when there was one
+	Tokens []string
+}
+
+// Commit publishes the verified config last. A failed save restores any
+// credentials already replaced during this attempt.
+func (c *Change) Commit() (res Result, err error) {
+	d := c.Doc
+	if _, err = d.Check(); err != nil {
+		return Result{}, err
+	}
+	raw, err := d.Bytes()
+	if err != nil || (bytes.Equal(raw, d.orig) && len(c.tokens) == 0) {
+		return Result{}, err
+	}
+	if err = os.MkdirAll(d.Dir(), 0700); err != nil {
+		return Result{}, err
+	}
+	// Configurations in the same directory share the tokens/ namespace.
+	lock := filepath.Join(d.Dir(), ".gramux.lock")
+	f, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return Result{}, fmt.Errorf("setup is locked; if no other setup is running, remove %s and retry", lock)
+		}
+		return Result{}, err
+	}
+	f.Close()
+	defer os.Remove(lock)
+	if err = d.checkUnchanged(); err != nil {
+		return Result{}, err
+	}
+	if len(c.tokens) > 0 {
+		if err = PrivateDir(TokenDir(d.Path)); err != nil {
+			return Result{}, err
+		}
+	}
+	for _, t := range c.tokens {
+		if err = refuseUnsafe(t.path); err != nil {
+			return Result{}, err
+		}
+		old, readErr := os.ReadFile(t.path)
+		exists := readErr == nil
+		if exists && !t.replace {
+			return Result{}, fmt.Errorf("%s already exists; it was not written by this change", t.path)
+		}
+		if !exists && !errors.Is(readErr, fs.ErrNotExist) {
+			return Result{}, readErr
+		}
+		if err = WriteAtomic(t.path, []byte(t.token+"\n"), 0600); err != nil {
+			return Result{}, err
+		}
+		defer func() {
+			if err == nil {
+				return
+			}
+			var undo error
+			if exists {
+				undo = WriteAtomic(t.path, old, 0600)
+			} else {
+				undo = os.Remove(t.path)
+			}
+			if undo != nil {
+				err = errors.Join(err, fmt.Errorf("restore %s: %w", t.path, undo))
+			}
+		}()
+		res.Tokens = append(res.Tokens, t.path)
+	}
+	if !bytes.Equal(raw, d.orig) {
+		now := time.Now
+		if c.Now != nil {
+			now = c.Now
+		}
+		if err = d.checkUnchanged(); err != nil {
+			return Result{}, err
+		}
+		if res.Backup, err = Backup(d.Path, now()); err != nil {
+			return Result{}, fmt.Errorf("back up %s: %w", d.Path, err)
+		}
+		if err = WriteAtomic(d.Path, raw, 0600); err != nil {
+			return Result{Backup: res.Backup}, err
+		}
+		res.Wrote = true
+		d.Exists, d.orig = true, raw
+	}
+	c.tokens = nil
+	return res, nil
+}
+
+// An interactive preview may have been open for minutes.
+func (d *Doc) checkUnchanged() error {
+	if err := refuseUnsafe(d.Path); err != nil {
+		return err
+	}
+	raw, err := os.ReadFile(d.Path)
+	if errors.Is(err, fs.ErrNotExist) && !d.Exists || err == nil && d.Exists && bytes.Equal(raw, d.orig) {
+		return nil
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return fmt.Errorf("%s changed during setup; review it and retry", d.Path)
+}
+
+// RemoveTokenFile deletes a caller's token file if it is a regular file.
+func RemoveTokenFile(configPath, name string) (bool, error) {
+	path, err := TokenPath(configPath, name)
+	if err != nil {
+		return false, err
+	}
+	fi, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !fi.Mode().IsRegular() {
+		return false, fmt.Errorf("%s is not a regular file; remove it yourself", path)
+	}
+	return true, os.Remove(path)
 }
 
 // Quote writes s for a POSIX shell when it needs quoting.

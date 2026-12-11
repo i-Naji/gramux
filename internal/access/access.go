@@ -1,0 +1,345 @@
+// Package access turns a plain choice of what an agent may do into a
+// caller entry of the configuration, within the existing policy. It never
+// grants the accounts scope: that belongs to the owner.
+package access
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/i-Naji/gramux/internal/app"
+	"github.com/i-Naji/gramux/internal/config"
+)
+
+// Profiles a caller can be given.
+const (
+	ReadOnly = "read-only" // list chats, read and search the named chats
+	Reply    = "reply"     // read-only, plus send to the named recipients
+	Research = "research"  // bounded searches of named public channels
+	Custom   = "custom"    // named scopes, each with its required lists
+)
+
+// Profiles are all of them, in the order they are offered.
+var Profiles = []string{ReadOnly, Reply, Research, Custom}
+
+// Request is what the owner chose.
+type Request struct {
+	Name     string
+	Tenant   string
+	Accounts []string
+	Profile  string
+	// ReadChats are chat ids, such as user:123, or "*" for every chat.
+	ReadChats []string
+	SendTo    []string
+	Sources   []string // research: @handle, t.me or invite links
+	Bots      []string // interact: @name
+	Scopes    []string // custom
+	// Separate opt-ins.
+	Join, Deliver, Files, Admin bool
+	// Expires, when set, is when the access stops working.
+	Expires time.Time
+}
+
+var chatID = regexp.MustCompile(`^(user|chat|channel):[1-9][0-9]{0,18}$`)
+
+// Token builds the caller entry, with hash as its credential. The result
+// is checked again with the whole configuration before it is written.
+func Token(r Request, hash string) (config.Token, error) {
+	t := config.Token{Name: r.Name, SHA256: hash, Tenant: r.Tenant, Accounts: slices.Clone(r.Accounts)}
+	if len(r.Accounts) == 0 {
+		return t, errors.New("choose at least one account")
+	}
+	if err := checkChats("read chats", r.ReadChats, true); err != nil {
+		return t, err
+	}
+	if err := checkChats("send recipients", r.SendTo, false); err != nil {
+		return t, err
+	}
+	var scopes []string
+	switch r.Profile {
+	case ReadOnly, "":
+		if len(r.ReadChats) == 0 {
+			return t, errors.New("read-only access needs the chats it may read, such as user:123, or * for every chat")
+		}
+		if len(r.SendTo) > 0 {
+			return t, errors.New("read-only access sends nothing; choose the reply profile to name recipients")
+		}
+		scopes = []string{app.ScopeChats, app.ScopeRead}
+	case Reply:
+		if len(r.ReadChats) == 0 {
+			return t, errors.New("reply access needs the chats it may read")
+		}
+		if len(r.SendTo) == 0 {
+			return t, errors.New("reply access needs every recipient named, such as user:123")
+		}
+		scopes = []string{app.ScopeChats, app.ScopeRead, app.ScopeSend}
+	case Research:
+		if len(r.Sources) == 0 {
+			return t, errors.New("research access needs the channels it may search, such as @channel")
+		}
+		scopes = []string{app.ScopeResearch, app.ScopeEvidence}
+	case Custom:
+		if len(r.Scopes) == 0 {
+			return t, errors.New("custom access needs its scopes")
+		}
+		for _, s := range r.Scopes {
+			if s == app.ScopeAccounts {
+				return t, errors.New("the accounts scope connects accounts and stays with the owner; an agent never gets it")
+			}
+			if !slices.Contains(app.Scopes, s) {
+				return t, fmt.Errorf("unknown scope %q; the scopes are %s", s, strings.Join(AgentScopes(), ", "))
+			}
+		}
+		scopes = slices.Clone(r.Scopes)
+	default:
+		return t, fmt.Errorf("unknown profile %q; choose %s", r.Profile, strings.Join(Profiles, ", "))
+	}
+	add := func(s string) {
+		if !slices.Contains(scopes, s) {
+			scopes = append(scopes, s)
+		}
+	}
+	if r.Join {
+		if !slices.Contains(scopes, app.ScopeResearch) {
+			return t, errors.New("joining channels goes with research access")
+		}
+		add(app.ScopeJoin)
+	}
+	if r.Deliver {
+		if !slices.Contains(scopes, app.ScopeResearch) {
+			return t, errors.New("delivering results goes with research access")
+		}
+		add(app.ScopeDeliver)
+	}
+	if r.Admin {
+		add(app.ScopeAdmin)
+	}
+	if r.Files {
+		if len(r.ReadChats) == 0 {
+			return t, errors.New("downloading files goes with chats it may read")
+		}
+		add(app.ScopeFiles)
+	}
+	t.Scopes = scopes
+	if !r.Expires.IsZero() {
+		t.ExpiresAt = r.Expires.UTC().Format(time.RFC3339)
+	}
+	has := func(s string) bool { return slices.Contains(scopes, s) }
+	if has(app.ScopeRead) || has(app.ScopeOrganize) || has(app.ScopeMark) || has(app.ScopeFiles) {
+		if len(r.ReadChats) == 0 {
+			return t, errors.New("these scopes need the chats they reach; name them")
+		}
+		t.ReadChats = slices.Clone(r.ReadChats)
+		if !has(app.ScopeRead) {
+			return t, errors.New("a list of chats to read goes with the read scope")
+		}
+	} else if len(r.ReadChats) > 0 {
+		return t, errors.New("chats to read were named but the access cannot read")
+	}
+	if has(app.ScopeSend) || has(app.ScopeDelete) {
+		if len(r.SendTo) == 0 {
+			return t, errors.New("sending needs every recipient named")
+		}
+		t.SendTo = slices.Clone(r.SendTo)
+		if !has(app.ScopeSend) {
+			return t, errors.New("a list of recipients goes with the send scope")
+		}
+	} else if len(r.SendTo) > 0 {
+		return t, errors.New("recipients were named but the access cannot send")
+	}
+	if len(r.Sources) > 0 {
+		if !has(app.ScopeResearch) {
+			return t, errors.New("research sources were named but the access cannot research")
+		}
+		sources := slices.Clone(r.Sources)
+		t.Sources = &sources
+	} else if has(app.ScopeResearch) {
+		return t, errors.New("research needs the channels it may search; an empty list would allow every channel")
+	}
+	if has(app.ScopeInteract) {
+		if len(r.Bots) == 0 {
+			return t, errors.New("talking to bots needs the bots named, as @name")
+		}
+		t.Bots = slices.Clone(r.Bots)
+	} else if len(r.Bots) > 0 {
+		return t, errors.New("bots were named but the access cannot talk to bots")
+	}
+	return t, nil
+}
+
+func checkChats(what string, chats []string, star bool) error {
+	for _, c := range chats {
+		if c == "*" && star {
+			if len(chats) > 1 {
+				return fmt.Errorf("%s: * already means every chat; give it alone", what)
+			}
+			continue
+		}
+		if app.IsAlias(c) || app.IsFolder(c) {
+			continue // me, the account's Saved Messages, a public @username, or folder:Title
+		}
+		if !chatID.MatchString(c) {
+			return fmt.Errorf("%s: %q is not a chat id such as user:123, chat:123 or channel:123, me, a @username, or folder:Title", what, c)
+		}
+	}
+	return nil
+}
+
+// AgentScopes are the scopes an agent may be given.
+func AgentScopes() []string {
+	var out []string
+	for _, s := range app.Scopes {
+		if s != app.ScopeAccounts {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// readOnlyScopes change nothing on Telegram.
+var readOnlyScopes = []string{app.ScopeChats, app.ScopeRead, app.ScopeContacts, app.ScopeEvidence}
+
+// ReadOnlyScopes reports whether a caller with these scopes changes nothing
+// on Telegram and on the service host.
+func ReadOnlyScopes(scopes []string) bool {
+	for _, s := range scopes {
+		if !slices.Contains(readOnlyScopes, s) {
+			return false
+		}
+	}
+	return true
+}
+
+// Describe names what a caller entry allows, in a line.
+func Describe(t config.Token) string {
+	var parts []string
+	has := func(s string) bool { return slices.Contains(t.Scopes, s) }
+	switch {
+	case has(app.ScopeAccounts) && len(t.Scopes) == 1:
+		parts = append(parts, "owner: connects accounts")
+	case slices.Equal(t.Scopes, []string{app.ScopeChats}):
+		return "chat list and public lookup (no messages)"
+	case ReadOnlyScopes(t.Scopes):
+		parts = append(parts, "read-only")
+	case has(app.ScopeSend) && len(t.Scopes) == 3 && has(app.ScopeChats) && has(app.ScopeRead):
+		parts = append(parts, "read and reply")
+	default:
+		parts = append(parts, "scopes "+strings.Join(t.Scopes, ","))
+	}
+	if len(t.ReadChats) > 0 {
+		parts = append(parts, "reads "+list(t.ReadChats))
+	}
+	if len(t.SendTo) > 0 {
+		parts = append(parts, "sends to "+list(t.SendTo))
+	}
+	if t.Sources != nil {
+		parts = append(parts, "sources "+list(*t.Sources))
+	}
+	if len(t.Bots) > 0 {
+		parts = append(parts, "bots "+list(t.Bots))
+	}
+	if slices.Contains(t.Scopes, app.ScopeAdmin) {
+		parts = append(parts, "can manage contacts, folders, groups, topics and the profile")
+	}
+	if t.ExpiresAt != "" {
+		parts = append(parts, "expires "+t.ExpiresAt)
+	}
+	return strings.Join(parts, "; ")
+}
+
+func list(items []string) string {
+	if len(items) == 1 && items[0] == "*" {
+		return "every chat"
+	}
+	named := make([]string, len(items))
+	for i, c := range items {
+		named[i] = c
+		if c == app.Me {
+			named[i] = "me (your Saved Messages)"
+		}
+	}
+	items = named
+	if len(items) > 6 {
+		return strings.Join(items[:6], ", ") + fmt.Sprintf(" and %d more", len(items)-6)
+	}
+	return strings.Join(items, ", ")
+}
+
+// Tools is the tool selection a registration of this caller offers: the
+// sets that its scopes can use, so that research stays available on a
+// research registration and nothing the token forbids is listed.
+func Tools(scopes []string) string {
+	has := func(s string) bool { return slices.Contains(scopes, s) }
+	var sets []string
+	if has(app.ScopeChats) || has(app.ScopeRead) || has(app.ScopeSend) {
+		sets = append(sets, "core")
+	}
+	if has(app.ScopeResearch) {
+		sets = append(sets, "research")
+	}
+	if has(app.ScopeInteract) {
+		sets = append(sets, "bots")
+	}
+	if has(app.ScopeMark) || has(app.ScopeOrganize) || has(app.ScopeDelete) {
+		sets = append(sets, "manage")
+	}
+	if has(app.ScopeSend) && has(app.ScopeFiles) {
+		sets = append(sets, "media")
+	}
+	if len(sets) == 0 {
+		return "all"
+	}
+	return strings.Join(sets, ",")
+}
+
+// Account is the account a registration binds to: the caller's only one,
+// or "" when it has several and every call names its account.
+func Account(t config.Token) string {
+	if len(t.Accounts) == 1 {
+		return t.Accounts[0]
+	}
+	return ""
+}
+
+// Same reports whether two entries allow the same, whatever their hashes.
+func Same(a, b config.Token) bool {
+	norm := func(s []string) []string {
+		s = slices.Clone(s)
+		slices.Sort(s)
+		return s
+	}
+	src := func(p *[]string) []string {
+		if p == nil {
+			return nil
+		}
+		return norm(*p)
+	}
+	return a.Name == b.Name && a.Tenant == b.Tenant &&
+		slices.Equal(norm(a.Accounts), norm(b.Accounts)) && slices.Equal(norm(a.Scopes), norm(b.Scopes)) &&
+		slices.Equal(src(a.Sources), src(b.Sources)) && slices.Equal(norm(a.Bots), norm(b.Bots)) &&
+		slices.Equal(norm(a.ReadChats), norm(b.ReadChats)) && slices.Equal(norm(a.SendTo), norm(b.SendTo)) && a.ExpiresAt == b.ExpiresAt
+}
+
+// Owner is the owner's entry for a tenant: it connects the accounts and
+// does nothing else.
+func Owner(name, tenant string, accounts []string, hash string) config.Token {
+	return config.Token{Name: name, SHA256: hash, Tenant: tenant, Accounts: slices.Clone(accounts), Scopes: []string{app.ScopeAccounts}}
+}
+
+// IsOwner reports whether an entry can connect accounts.
+func IsOwner(t config.Token) bool { return slices.Contains(t.Scopes, app.ScopeAccounts) }
+
+// SplitList splits a comma or space separated list, dropping empties.
+func SplitList(s string) []string {
+	var out []string
+	for _, f := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' }) {
+		if f != "" && !slices.Contains(out, f) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
