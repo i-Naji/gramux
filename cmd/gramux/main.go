@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -15,6 +16,9 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/term"
+
+	"github.com/i-Naji/gramux/internal/clients"
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/configfile"
 	"github.com/i-Naji/gramux/internal/diag"
@@ -25,14 +29,21 @@ import (
 const usage = `Connect your agent to Telegram.
 
 Get started
+  gramux setup                       connect Telegram and choose agent permissions
+  gramux setup --client codex        connect Codex (also claude or cursor)
   gramux serve                       run the service (MCP at /mcp and administration)
 
 Accounts and access
+  gramux account list | add ID ...   accounts and how they are authorized
   gramux login --account ID          connect a managed account: scan a QR code with your phone
   gramux import --account ID ...     copy an existing authorization (Telethon, Pyrogram, GramJS,
                                      gogram session string, or Telegram Desktop tdata)
+  gramux access list | add NAME ... | revoke NAME
+                                     what each agent may do; its token stays in a private file
 
 Agents
+  gramux mcp add codex|claude|cursor|manual
+  gramux mcp remove codex|claude|cursor
   gramux mcp [--url URL] [--token-file FILE] [--account ID] [--tools LIST]
                                      stdio MCP launcher that forwards to the running service
 
@@ -51,6 +62,19 @@ The live engine reads TELEGRAM_API_ID and TELEGRAM_API_HASH from serve's environ
 // help is the detail of each command, shown by "help CMD" and "CMD --help"
 // before the command's flags.
 var help = map[string]string{
+	"setup": `gramux setup [flags]
+
+  gramux setup --client codex
+  gramux setup --client claude
+  gramux setup --client cursor
+
+Choose a Telegram account and what your agent can read. Review the changes
+before saving. For a new QR login, start Gramux when prompted and scan the code.
+Use --dry-run to preview changes or --fixture to try sample chats.
+
+Without a terminal, or with --non-interactive, everything comes from flags and
+nothing is registered or installed unless named. A live account is never chosen
+for you: name it with --account.`,
 	"serve":   "gramux serve [--config FILE]\n\nRuns the service in the foreground until interrupted. It upgrades the database on start.\nConfiguration changes take effect when serve restarts.",
 	"migrate": "gramux migrate [--config FILE]\n\nUpgrades an existing database without starting the service.",
 	"login": `gramux login --account ID [--config FILE] [--url URL] [--token-file FILE]
@@ -66,10 +90,37 @@ configuration, in that order.`,
 Copies an existing authorization into the account's own session file. Stop the
 service first. The credential is read from a file, never from the command line.`,
 	"mcp": `gramux mcp [--url URL] [--token-file FILE] [--account ID] [--tools LIST]
+gramux mcp add CLIENT [--access NAME] [--name telegram] [--tools LIST] [--account ID]
+                      [--dry-run] [--replace] [--file FILE] [--config FILE]
+gramux mcp remove CLIENT [--name telegram] [--access NAME] [--revoke] [--force] [--dry-run]
 
-The stdio launcher reads MCP messages on stdin and
+Without add or remove: the stdio launcher. It reads MCP messages on stdin and
 forwards each to the running service; stdout carries only the protocol. The
-token comes from --token-file, GRAMUX_TOKEN or TELEGRAM_SERVICE_TOKEN.`,
+token comes from --token-file, GRAMUX_TOKEN or TELEGRAM_SERVICE_TOKEN.
+
+add registers the launcher with codex or claude through their own commands,
+or merges it into Cursor's ~/.cursor/mcp.json; manual prints the entries for any
+client. The registration uses the access called CLIENT unless --access names
+another. remove deletes the registration; with --revoke it also deletes that
+access and its token.`,
+	"account": `gramux account list [--config FILE]
+gramux account add ID [--tenant T] (--qr | --tdata DIR [--tdata-account N]
+                   [--passcode-file FILE] | --session-file FILE) [--mode light|normal]
+
+add configures another account. --qr is a managed login made with gramux login;
+--tdata and --session-file use an existing authorization in place and are read
+only when the service connects.`,
+	"access": `gramux access list [--config FILE]
+gramux access add NAME --account IDS [--profile read-only|reply|research|custom]
+                  [--chats IDS | --all-chats] [--send-to IDS] [--sources LIST]
+                  [--scopes LIST] [--bots LIST] [--allow-join] [--allow-deliver]
+                  [--allow-files] [--rotate] [--replace-access] [--dry-run]
+gramux access revoke NAME [--force]
+
+Each access is a token for one agent. Its hash goes in the configuration and the
+token in tokens/NAME.token beside it, readable only by you. read-only lists
+chats and reads, searches and waits in the named chats. reply also sends to the
+named recipients. research searches the named public channels.`,
 	"demo":    "gramux demo\n\nRuns scripted jobs on the built-in fixture. No account or network is needed.",
 	"token":   "gramux token\n\nPrints a new caller token and the hash to put in a configuration by hand.\nsetup and access add do this for you.",
 	"version": "gramux version",
@@ -80,13 +131,19 @@ type cli struct {
 	in          io.Reader
 	out, errOut io.Writer
 	getenv      func(string) string
+	exe         func() (string, error)
+	runner      clients.Runner
+	interactive bool
+	now         func() time.Time
+	reader      *bufio.Reader
 }
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	c := &cli{
-		in: os.Stdin, out: os.Stdout, errOut: os.Stderr, getenv: os.Getenv,
+		in: os.Stdin, out: os.Stdout, errOut: os.Stderr, getenv: os.Getenv, exe: os.Executable,
+		runner: clients.System(), interactive: term.IsTerminal(int(os.Stdin.Fd())), now: time.Now,
 	}
 	if err := c.run(ctx, os.Args[1:]); err != nil {
 		if !errors.Is(err, errQuiet) {
@@ -101,7 +158,8 @@ var errQuiet = errors.New("failed")
 
 // run is the command line with standard streams except stdin.
 func run(ctx context.Context, args []string, out io.Writer, getenv func(string) string) error {
-	c := &cli{in: strings.NewReader(""), out: out, errOut: out, getenv: getenv}
+	c := &cli{in: strings.NewReader(""), out: out, errOut: out, getenv: getenv, exe: os.Executable,
+		runner: clients.System(), now: time.Now}
 	return c.run(ctx, args)
 }
 
@@ -140,6 +198,10 @@ func (c *cli) dispatch(ctx context.Context, args []string) error {
 	case "mcp":
 		if len(args) > 1 {
 			switch args[1] {
+			case "add":
+				return c.mcpAdd(ctx, args[2:])
+			case "remove":
+				return c.mcpRemove(ctx, args[2:])
 			case "help":
 				fmt.Fprintln(c.errOut, help["mcp"])
 				return nil
@@ -149,6 +211,12 @@ func (c *cli) dispatch(ctx context.Context, args []string) error {
 			}
 		}
 		return c.bridgeCmd(ctx, args[1:])
+	case "setup":
+		return c.setupCmd(ctx, args[1:])
+	case "account", "accounts":
+		return c.accountCmd(ctx, args[1:])
+	case "access":
+		return c.accessCmd(ctx, args[1:])
 	case "demo":
 		if err := noArgs(c, "demo", args[1:]); err != nil {
 			return err
@@ -201,6 +269,30 @@ func parse(fs *flag.FlagSet, args []string) (done bool, err error) {
 	return false, nil
 }
 
+// parseWithName parses "NAME [flags]" or "[flags] NAME".
+func parseWithName(fs *flag.FlagSet, args []string, what string) (name string, done bool, err error) {
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		name, args = args[0], args[1:]
+	}
+	if err = fs.Parse(args); errors.Is(err, flag.ErrHelp) {
+		return "", true, nil
+	} else if err != nil {
+		return "", true, err
+	}
+	if name == "" && fs.NArg() > 0 {
+		name = fs.Arg(0)
+		if fs.NArg() > 1 {
+			return "", true, fmt.Errorf("%s: unexpected argument %q", fs.Name(), fs.Arg(1))
+		}
+	} else if fs.NArg() > 0 {
+		return "", true, fmt.Errorf("%s: unexpected argument %q", fs.Name(), fs.Arg(0))
+	}
+	if name == "" {
+		return "", true, fmt.Errorf("%s needs %s", fs.Name(), what)
+	}
+	return name, false, nil
+}
+
 func noArgs(c *cli, name string, args []string) error {
 	fs := c.flags(name, c.out)
 	done, err := parse(fs, args)
@@ -233,7 +325,7 @@ func (c *cli) loadConfig(flag string) (*config.Config, string, error) {
 	}
 	cfg, err := config.Load(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, path, fmt.Errorf("no configuration at %s; write one, or pass --config FILE", path)
+		return nil, path, fmt.Errorf("no configuration at %s; run gramux setup%s, or pass --config FILE", path, c.configArg(path))
 	}
 	return cfg, path, err
 }
@@ -320,7 +412,7 @@ func (c *cli) loginCmd(ctx context.Context, args []string) error {
 		base = "http://127.0.0.1:8787"
 	}
 	if token == "" {
-		return errors.New("login needs an owner token: --token-file FILE, GRAMUX_TOKEN")
+		return errors.New("login needs an owner token: --token-file FILE, GRAMUX_TOKEN, or an owner token file from gramux setup")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()

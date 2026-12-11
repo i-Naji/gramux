@@ -143,3 +143,28 @@ func TestTheLoginCommandReportsARefusedToken(t *testing.T) {
 		t.Errorf("login with a wrong token: %v", err)
 	}
 }
+
+func TestSetupLoginUsesOnlyMatchingLocalOwner(t *testing.T) {
+	w := newWorld(t)
+	w.must("setup", "--listen", "127.0.0.1:0", "--config", w.cfg, "--fixture", "--non-interactive")
+	cfg := w.load()
+	inst, err := build(cfg, func(string) string { return "" }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inst.close()
+	srv := httptest.NewServer(inst.handler)
+	defer srv.Close()
+	c, out := w.cli("", true)
+	w.env["GRAMUX_TOKEN"] = "unrelated"
+	account := cfg.AccountList[0]
+	s := &setup{owner: "owner", file: w.cfg, newAccount: &account}
+	if err := c.setupLogin(t.Context(), s, cfg, srv.URL); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, out.String(), "U1 is connected")
+	account.Tenant = "other"
+	if err := c.setupLogin(t.Context(), s, cfg, srv.URL); err == nil {
+		t.Fatal("used a different tenant's credentials")
+	}
+}

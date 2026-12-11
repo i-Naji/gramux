@@ -38,7 +38,7 @@ func (rt *router) with(h func(w http.ResponseWriter, r *http.Request, g app.Gran
 				Expired(string) (time.Time, bool)
 			}); can && token != "" {
 				if at, gone := e.Expired(token); gone {
-					msg = "this access expired at " + at.UTC().Format(time.RFC3339) + ""
+					msg = "this access expired at " + at.UTC().Format(time.RFC3339) + "; ask the owner to renew it with gramux access add --expires"
 				}
 			}
 			write(w, http.StatusUnauthorized, map[string]any{"error": apiError{Code: "unauthorized", Message: msg}})

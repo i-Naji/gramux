@@ -1,27 +1,22 @@
 # Gramux
 
-Connects your Telegram accounts to agents over MCP. You decide which chats an agent can read.
+Connects your Telegram accounts to agents over MCP. You decide which chats an agent can read and who it can message.
 
-## Run
+## Quick start
 
-Needs Go 1.27, and an API ID and hash from [my.telegram.org](https://my.telegram.org/apps).
+Needs Go 1.27, and an API ID and hash from [my.telegram.org](https://my.telegram.org/apps). Set `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` in your shell, then run setup for your client:
 
 ```sh
 go build -o ./bin/gramux ./cmd/gramux
-./bin/gramux token
+./bin/gramux setup --client claude   # or codex, cursor
 ```
 
-Copy `config.example.json` to `config.json` and put the hash that `gramux token` printed in it. Set `engine` to `gotd` for a real account, or leave `fixture` to try it offline. Then start the service:
+Setup writes the configuration, registers the client and says what is left to do. Start the service with `./bin/gramux serve` and keep it running.
+
+To let an agent read one more chat:
 
 ```sh
-export TELEGRAM_API_ID=... TELEGRAM_API_HASH=...
-./bin/gramux serve --config config.json
+./bin/gramux access add claude --account main --chats user:123 --replace-access
 ```
 
-In a second terminal, connect the account by scanning a QR code:
-
-```sh
-GRAMUX_TOKEN=... ./bin/gramux login --account main --config config.json
-```
-
-The MCP endpoint is `http://127.0.0.1:8787/mcp`. A session file is a login to the account: keep the `sessions` directory private.
+Reading marks nothing as read. Sending is a separate permission with named recipients. `gramux help COMMAND` has the details of every command, and `gramux demo` works without an account.

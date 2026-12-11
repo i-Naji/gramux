@@ -1,0 +1,4 @@
+# Codex: ~/.codex/config.toml
+[mcp_servers.telegram]
+command = "/Users/you/bin/gramux"
+args = ["mcp", "--url", "http://127.0.0.1:8787/mcp", "--token-file", "/Users/you/.config/gramux/tokens/codex.token", "--tools", "core", "--account", "U1"]

@@ -1,0 +1,251 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io/fs"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/i-Naji/gramux/internal/clients"
+	"github.com/i-Naji/gramux/internal/config"
+	"github.com/i-Naji/gramux/internal/configfile"
+)
+
+// world is a private home with a fake PATH of client commands. Its paths
+// have spaces in them on purpose.
+type world struct {
+	t    *testing.T
+	home string
+	bin  string // fake client commands
+	exe  string // what registrations launch
+	env  map[string]string
+	cfg  string
+}
+
+func newWorld(t *testing.T) *world {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "my home")
+	w := &world{t: t, home: root, bin: filepath.Join(root, "fake bin"), exe: filepath.Join(root, "apps dir", "gramux")}
+	for _, d := range []string{w.home, w.bin, filepath.Dir(w.exe)} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.cfg = filepath.Join(w.home, "conf dir", "config.json")
+	w.env = map[string]string{"HOME": w.home}
+	return w
+}
+
+// cli returns a command line reading input; interactive pretends stdin is
+// a terminal.
+func (w *world) cli(input string, interactive bool) (*cli, *bytes.Buffer) {
+	var out bytes.Buffer
+	sys := clients.System()
+	return &cli{
+		in: strings.NewReader(input), out: &out, errOut: &out,
+		getenv: func(k string) string { return w.env[k] },
+		exe:    func() (string, error) { return w.exe, nil },
+		runner: clients.Runner{
+			LookPath: func(file string) (string, error) {
+				p := filepath.Join(w.bin, file)
+				if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+					return p, nil
+				}
+				return "", exec.ErrNotFound
+			},
+			Run: sys.Run,
+		},
+		interactive: interactive, now: time.Now,
+	}, &out
+}
+
+// run runs a command and returns its output and error.
+func (w *world) run(args ...string) (string, error) {
+	w.t.Helper()
+	c, out := w.cli("", false)
+	err := c.run(context.Background(), args)
+	return out.String(), err
+}
+
+// must runs a command that has to succeed.
+func (w *world) must(args ...string) string {
+	w.t.Helper()
+	out, err := w.run(args...)
+	if err != nil {
+		w.t.Fatalf("gramux %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return out
+}
+
+func (w *world) load() *config.Config {
+	w.t.Helper()
+	cfg, err := config.Load(w.cfg)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return cfg
+}
+
+func (w *world) token(name string) config.Token {
+	w.t.Helper()
+	for _, t := range w.load().Tokens {
+		if t.Name == name {
+			return t
+		}
+	}
+	w.t.Fatalf("no token %s", name)
+	return config.Token{}
+}
+
+func (w *world) tokenFile(name string) string {
+	p, err := configfile.TokenPath(w.cfg, name)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return p
+}
+
+func mode(t *testing.T, p string) fs.FileMode {
+	t.Helper()
+	fi, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi.Mode().Perm()
+}
+
+// fakeClient writes a client command that keeps its registrations as files
+// under its state directory and answers "mcp get" as the real one does:
+// codex as JSON with --json, claude as text with Command: and Args: lines,
+// and both with exit 1 and "No MCP server named 'NAME' found." on stderr for
+// an unknown name.
+func (w *world) fakeClient(name string) string {
+	w.t.Helper()
+	state := filepath.Join(w.home, "fake state", name)
+	if err := os.MkdirAll(state, 0o755); err != nil {
+		w.t.Fatal(err)
+	}
+	script := `#!/bin/sh
+state='` + state + `'
+printf '%s\n' "$*" >> "$state/calls"
+[ "$1" = mcp ] || { echo "unexpected $1" >&2; exit 2; }
+sub="$2"; shift 2
+if [ "$1" = --scope ]; then shift 2; fi
+name="$1"; shift
+case "$sub" in
+get)
+  if [ ! -f "$state/$name.cmd" ]; then
+    echo "No MCP server named '$name' found." >&2
+    exit 1
+  fi
+  cmd=$(cat "$state/$name.cmd")
+  if [ "$1" = --json ]; then
+    printf '{"name":"%s","enabled":true,"transport":{"type":"stdio","command":"%s","args":[' "$name" "$cmd"
+    first=1
+    while IFS= read -r a; do
+      if [ $first = 1 ]; then first=0; else printf ','; fi
+      printf '"%s"' "$a"
+    done < "$state/$name.args"
+    printf '],"env":null}}\n'
+  else
+    printf '%s:\n  Scope: User config (available in all your projects)\n  Status: ✓ Connected\n  Type: stdio\n  Command: %s\n  Args: %s\n  Environment:\n\n' \
+      "$name" "$cmd" "$(tr '\n' ' ' < "$state/$name.args" | sed 's/ $//')"
+  fi
+  ;;
+add)
+  [ "$1" = -- ] || { echo "missing --" >&2; exit 2; }
+  shift
+  if [ -f "$state/$name.cmd" ]; then echo "MCP server $name already exists" >&2; exit 1; fi
+  printf '%s' "$1" > "$state/$name.cmd"; shift
+  : > "$state/$name.args"
+  for a in "$@"; do printf '%s\n' "$a" >> "$state/$name.args"; done
+  ;;
+remove)
+  if [ ! -f "$state/$name.cmd" ]; then echo "No MCP server named '$name' found." >&2; exit 1; fi
+  rm -f "$state/$name.cmd" "$state/$name.args"
+  ;;
+esac
+`
+	p := filepath.Join(w.bin, name)
+	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
+		w.t.Fatal(err)
+	}
+	return state
+}
+
+// registered returns a fake client's entry: command and args.
+func registered(t *testing.T, state, name string) (string, []string, bool) {
+	t.Helper()
+	cmd, err := os.ReadFile(filepath.Join(state, name+".cmd"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil, false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(state, name+".args"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(cmd), strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n"), true
+}
+
+// freePort returns a loopback address nobody listens on now.
+func freePort(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+	return addr
+}
+
+func backups(t *testing.T, cfg string) []string {
+	t.Helper()
+	m, err := filepath.Glob(cfg + ".bak-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func contains(t *testing.T, out string, want ...string) {
+	t.Helper()
+	for _, w := range want {
+		if !strings.Contains(out, w) {
+			t.Errorf("output lacks %q:\n%s", w, out)
+		}
+	}
+}
+
+func fileText(t *testing.T, p string) string {
+	t.Helper()
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func TestExpiresReadsSpansAndTimes(t *testing.T) {
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	for in, want := range map[string]string{"24h": "2026-12-15T10:00:00Z", "7d": "2026-12-21T10:00:00Z", "2027-01-31T18:00:00Z": "2027-01-31T18:00:00Z"} {
+		if got, err := expiresAt(in, now); err != nil || got.Format(time.RFC3339) != want {
+			t.Errorf("%s: %v %v", in, got, err)
+		}
+	}
+	for _, in := range []string{"-1h", "0d", "2020-01-01T00:00:00Z", "soon"} {
+		if _, err := expiresAt(in, now); err == nil {
+			t.Errorf("%s accepted", in)
+		}
+	}
+}
