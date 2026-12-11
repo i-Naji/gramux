@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,6 +78,44 @@ func writeConfig(t *testing.T, engine string, extra ...map[string]any) (path, to
 	return path, token
 }
 
+func TestInstanceOnlyExposesMCPAndAdmin(t *testing.T) {
+	path, token := writeConfig(t, config.EngineFixture)
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst, err := build(cfg, func(string) string { return "" }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inst.close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go inst.work(ctx)
+	srv := httptest.NewServer(inst.handler)
+	defer srv.Close()
+
+	call := func(method, path, body string) (int, map[string]any) {
+		req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		raw, _ := io.ReadAll(res.Body)
+		var out map[string]any
+		_ = json.Unmarshal(raw, &out)
+		return res.StatusCode, out
+	}
+	if status, _ := call("POST", "/v1/jobs", "{}"); status != 404 {
+		t.Fatal(status)
+	}
+	if status, _ := call("GET", "/admin/accounts", ""); status != 200 {
+		t.Fatal(status)
+	}
+}
+
 func TestTheLiveEngineNeedsItsCredentialsFromTheEnvironment(t *testing.T) {
 	path, _ := writeConfig(t, config.EngineGotd)
 	cfg, err := config.Load(path)
@@ -113,5 +154,54 @@ func TestTheTokenCommandPrintsATokenAndItsHash(t *testing.T) {
 	}
 	if token == "" || hash != config.Hash(token) {
 		t.Errorf("output:\n%s", out.String())
+	}
+}
+
+func TestQuickstartFromFreshConfig(t *testing.T) {
+	raw, err := os.ReadFile("../../config.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sample map[string]any
+	if err = json.Unmarshal(raw, &sample); err != nil {
+		t.Fatal(err)
+	}
+	var token string
+	for _, row := range sample["tokens"].([]any) {
+		var hash string
+		token, hash, err = config.NewToken()
+		if err != nil {
+			t.Fatal(err)
+		}
+		row.(map[string]any)["sha256"] = hash
+	}
+	path := filepath.Join(t.TempDir(), "config.json")
+	raw, err = json.Marshal(sample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst, err := build(cfg, func(string) string { return "" }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inst.close()
+	srv := httptest.NewServer(inst.handler)
+	defer srv.Close()
+	in := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read","arguments":{"chat":"user:501","limit":5}}}
+`)
+	var out bytes.Buffer
+	if err = bridge(context.Background(), in, &out, srv.URL+"/mcp", token); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `"name":"read"`) || !strings.Contains(out.String(), `"messages":[`) {
+		t.Fatal(out.String())
 	}
 }

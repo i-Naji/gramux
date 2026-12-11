@@ -19,7 +19,7 @@ func TestEachGrantKeepsItsOwnTools(t *testing.T) {
 		"reads": {Name: "twin", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeRead}, ReadChats: []string{"user:501"}},
 		"sends": {Name: "twin", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeSend}, SendTo: []string{"user:502"}},
 	}
-	srv := httptest.NewServer(httpapi.New(w.Service, twins, mcpapi.New(w.Service)))
+	srv := httptest.NewServer(httpapi.New(w.Service, twins, mcpapi.New(w.Service), w.DB))
 	defer srv.Close()
 	other := *w
 	other.Server = srv

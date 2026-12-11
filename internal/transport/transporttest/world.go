@@ -100,7 +100,7 @@ func NewTimed(t testing.TB, writeTimeout time.Duration) *World {
 			Scopes: []string{app.ScopeInteract}, Bots: []string{"@shop_bot"}},
 	}
 	w.Grants = grants
-	w.Server = httptest.NewUnstartedServer(httpapi.New(w.Service, grants, mcpapi.New(w.Service)))
+	w.Server = httptest.NewUnstartedServer(httpapi.New(w.Service, grants, mcpapi.New(w.Service), db))
 	w.Server.Config.WriteTimeout = writeTimeout
 	w.Server.Start()
 	t.Cleanup(func() {

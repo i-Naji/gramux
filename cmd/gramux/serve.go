@@ -72,7 +72,8 @@ func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*i
 		return nil, err
 	}
 	light := cfg.Light()
-	db, err := sqlite.Open(cfg.Database)
+	features := databaseFeatures(cfg, light)
+	db, err := sqlite.OpenFor(cfg.Database, features)
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", cfg.Database, err)
 	}
@@ -136,12 +137,12 @@ func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*i
 	if inst.live != nil {
 		svc.Light = inst.live.Light
 	}
-	if !slices.ContainsFunc(cfg.Tokens, func(t config.Token) bool { return slices.Contains(t.Scopes, app.ScopeResearch) }) {
+	if !features.Research {
 		inst.runner = nil
 		svc.Wake = nil
 	}
 	var auth httpapi.Auth = cfg
-	inst.handler = httpapi.New(svc, auth, mcpapi.New(svc))
+	inst.handler = httpapi.New(svc, auth, mcpapi.New(svc), db)
 	return inst, nil
 }
 
@@ -220,4 +221,14 @@ func serve(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 		err = nil
 	}
 	return errors.Join(startupErr, err)
+}
+
+func databaseFeatures(cfg *config.Config, light map[engine.Account]bool) sqlite.Features {
+	features := sqlite.Features{Normal: len(light) < len(cfg.AccountList), Mirror: cfg.Mirror}
+	for _, t := range cfg.Tokens {
+		features.Research = features.Research || slices.Contains(t.Scopes, app.ScopeResearch)
+		features.Bots = features.Bots || slices.Contains(t.Scopes, app.ScopeInteract)
+		features.Join = features.Join || slices.Contains(t.Scopes, app.ScopeJoin)
+	}
+	return features
 }

@@ -6,6 +6,9 @@ import (
 	"io"
 	"net/http"
 
+	"runtime"
+	"slices"
+
 	"strings"
 	"time"
 
@@ -118,8 +121,19 @@ func decode(w http.ResponseWriter, r *http.Request, limit int64, v any) error {
 }
 
 // New builds the handler. mcp is served at /mcp for authenticated callers.
-func New(svc *app.Service, auth Auth, mcp http.Handler) http.Handler {
+func New(svc *app.Service, auth Auth, mcp http.Handler, store Pinger) http.Handler {
 	rt := &router{mux: http.NewServeMux(), auth: auth}
+	rt.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		write(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	rt.mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		if err := store.PingContext(r.Context()); err != nil {
+			write(w, http.StatusServiceUnavailable, map[string]string{"status": "store unavailable"})
+			return
+		}
+		write(w, http.StatusOK, map[string]string{"status": "ready"})
+	})
+
 	// Connecting an account.
 	const account = "/admin/accounts/{account}"
 	post(rt, account+"/login", func(r *http.Request, g app.Grant, _ none) (any, error) {
@@ -133,6 +147,27 @@ func New(svc *app.Service, auth Auth, mcp http.Handler) http.Handler {
 	}) (any, error) {
 		return svc.LoginPassword(r.Context(), g, r.PathValue("account"), b.Password)
 	})
+	for _, path := range []string{"/admin/accounts", "/admin/accounts/{account}", "/admin/stats"} {
+		rt.mux.HandleFunc("GET "+path, rt.with(func(w http.ResponseWriter, r *http.Request, g app.Grant) {
+			if !g.Can(app.ScopeAccounts) {
+				fail(w, app.ErrForbidden)
+				return
+			}
+			if id := r.PathValue("account"); id != "" {
+				if !slices.Contains(g.Accounts, id) {
+					fail(w, app.ErrForbidden)
+					return
+				}
+				write(w, 200, map[string]string{"account": id})
+				return
+			}
+			if path == "/admin/stats" {
+				write(w, 200, map[string]int{"accounts": len(g.Accounts), "goroutines": runtime.NumGoroutine()})
+				return
+			}
+			write(w, 200, map[string]any{"accounts": g.Accounts})
+		}))
+	}
 	if mcp != nil {
 		serve := rt.with(func(w http.ResponseWriter, r *http.Request, g app.Grant) {
 			long(w)

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	neturl "net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/configfile"
 	"github.com/i-Naji/gramux/internal/diag"
+	"github.com/i-Naji/gramux/internal/store/sqlite"
 	"github.com/i-Naji/gramux/internal/version"
 )
 
@@ -30,7 +32,12 @@ Accounts and access
   gramux import --account ID ...     copy an existing authorization (Telethon, Pyrogram, GramJS,
                                      gogram session string, or Telegram Desktop tdata)
 
+Agents
+  gramux mcp [--url URL] [--token-file FILE] [--account ID] [--tools LIST]
+                                     stdio MCP launcher that forwards to the running service
+
 More
+  gramux migrate                     upgrade the database offline
   gramux demo                        scripted walkthrough on the fixture; no network
   gramux token                       print a new caller token and its hash (manual configuration)
   gramux version
@@ -44,7 +51,8 @@ The live engine reads TELEGRAM_API_ID and TELEGRAM_API_HASH from serve's environ
 // help is the detail of each command, shown by "help CMD" and "CMD --help"
 // before the command's flags.
 var help = map[string]string{
-	"serve": "gramux serve [--config FILE]\n\nRuns the service in the foreground until interrupted.\nConfiguration changes take effect when serve restarts.",
+	"serve":   "gramux serve [--config FILE]\n\nRuns the service in the foreground until interrupted. It upgrades the database on start.\nConfiguration changes take effect when serve restarts.",
+	"migrate": "gramux migrate [--config FILE]\n\nUpgrades an existing database without starting the service.",
 	"login": `gramux login --account ID [--config FILE] [--url URL] [--token-file FILE]
 
 Connects a managed account through the running service: shows a QR code to scan
@@ -57,6 +65,11 @@ configuration, in that order.`,
 
 Copies an existing authorization into the account's own session file. Stop the
 service first. The credential is read from a file, never from the command line.`,
+	"mcp": `gramux mcp [--url URL] [--token-file FILE] [--account ID] [--tools LIST]
+
+The stdio launcher reads MCP messages on stdin and
+forwards each to the running service; stdout carries only the protocol. The
+token comes from --token-file, GRAMUX_TOKEN or TELEGRAM_SERVICE_TOKEN.`,
 	"demo":    "gramux demo\n\nRuns scripted jobs on the built-in fixture. No account or network is needed.",
 	"token":   "gramux token\n\nPrints a new caller token and the hash to put in a configuration by hand.\nsetup and access add do this for you.",
 	"version": "gramux version",
@@ -64,6 +77,7 @@ service first. The credential is read from a file, never from the command line.`
 
 // cli is what a command may use. Tests replace its parts.
 type cli struct {
+	in          io.Reader
 	out, errOut io.Writer
 	getenv      func(string) string
 }
@@ -72,7 +86,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	c := &cli{
-		out: os.Stdout, errOut: os.Stderr, getenv: os.Getenv,
+		in: os.Stdin, out: os.Stdout, errOut: os.Stderr, getenv: os.Getenv,
 	}
 	if err := c.run(ctx, os.Args[1:]); err != nil {
 		if !errors.Is(err, errQuiet) {
@@ -87,7 +101,7 @@ var errQuiet = errors.New("failed")
 
 // run is the command line with standard streams except stdin.
 func run(ctx context.Context, args []string, out io.Writer, getenv func(string) string) error {
-	c := &cli{out: out, errOut: out, getenv: getenv}
+	c := &cli{in: strings.NewReader(""), out: out, errOut: out, getenv: getenv}
 	return c.run(ctx, args)
 }
 
@@ -117,12 +131,24 @@ func (c *cli) dispatch(ctx context.Context, args []string) error {
 	case "version", "--version":
 		fmt.Fprintf(c.out, "%s %s\n", version.Name, version.Version)
 		return nil
-	case "serve":
+	case "serve", "migrate":
 		return c.serveCmd(ctx, args[0], args[1:])
 	case "login":
 		return c.loginCmd(ctx, args[1:])
 	case "import":
 		return c.importCmd(ctx, args[1:])
+	case "mcp":
+		if len(args) > 1 {
+			switch args[1] {
+			case "help":
+				fmt.Fprintln(c.errOut, help["mcp"])
+				return nil
+			}
+			if !strings.HasPrefix(args[1], "-") {
+				return fmt.Errorf("mcp %s: unknown; use mcp add, mcp remove, or flags for the launcher", args[1])
+			}
+		}
+		return c.bridgeCmd(ctx, args[1:])
 	case "demo":
 		if err := noArgs(c, "demo", args[1:]); err != nil {
 			return err
@@ -242,6 +268,20 @@ func (c *cli) serveCmd(ctx context.Context, name string, args []string) error {
 	if err != nil {
 		return err
 	}
+	if name == "migrate" {
+		if _, err := os.Stat(cfg.Database); err != nil {
+			return err
+		}
+		db, err := sqlite.OpenFor(cfg.Database, databaseFeatures(cfg, cfg.Light()))
+		if err != nil {
+			return err
+		}
+		return db.Close()
+	}
+	base := diag.BaseURL(cfg.Listen)
+	if r := diag.Probe(ctx, base, "/healthz", time.Second); r.Status == diag.OK {
+		return fmt.Errorf("a service already answers at %s; stop it first", base)
+	}
 	log := slog.New(slog.NewTextHandler(c.errOut, nil))
 	return serve(ctx, cfg, c.getenv, log, nil)
 }
@@ -314,4 +354,37 @@ func containsHelp(args []string) bool {
 		}
 	}
 	return false
+}
+
+func (c *cli) bridgeCmd(ctx context.Context, args []string) error {
+	fs := c.flags("mcp", c.errOut) // stdout carries the protocol
+	url := fs.String("url", "http://127.0.0.1:8787/mcp", "the running service's MCP endpoint")
+	tokenFile := fs.String("token-file", "", "file holding the caller token")
+	account := fs.String("account", "", "keep the agent to this account; otherwise multi-account calls must name one")
+	tools := fs.String("tools", "", "sets and names of the tools to offer, such as core,bots or all; the everyday ones by default")
+	if done, err := parse(fs, args); done {
+		return err
+	}
+	to, err := neturl.Parse(*url)
+	if err != nil {
+		return err
+	}
+	if to.Scheme != "http" && to.Scheme != "https" {
+		return fmt.Errorf("--url %q: want an http:// or https:// address", *url)
+	}
+	q := to.Query()
+	for name, v := range map[string]string{"tools": *tools, "account": *account} {
+		if v != "" {
+			q.Set(name, v)
+		}
+	}
+	to.RawQuery = q.Encode()
+	token, err := c.tokenFrom(*tokenFile)
+	if err != nil {
+		return err
+	}
+	if token == "" {
+		return errors.New("mcp needs a token: --token-file FILE, GRAMUX_TOKEN or TELEGRAM_SERVICE_TOKEN")
+	}
+	return bridge(ctx, c.in, c.out, to.String(), token)
 }

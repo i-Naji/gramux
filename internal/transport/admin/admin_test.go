@@ -57,9 +57,20 @@ func (r reply) code() string {
 func TestACallerWithoutAValidTokenGetsNothing(t *testing.T) {
 	w := New(t)
 	for _, token := range []string{"", "wrong"} {
+		for _, path := range []string{"/admin/accounts", "/admin/stats", "/mcp", "/admin/accounts/U1/login"} {
+			if r := do(t, w, token, "GET", path, nil); r.status != http.StatusUnauthorized {
+				t.Errorf("token %q GET %s = %d, want 401", token, path, r.status)
+			}
+		}
 		if r := do(t, w, token, "POST", "/admin/accounts/U1/login", w.Request()); r.status != http.StatusUnauthorized {
 			t.Errorf("token %q POST /admin/accounts/U1/login = %d, want 401", token, r.status)
 		}
+	}
+	if r := do(t, w, "", "GET", "/healthz", nil); r.status != http.StatusOK {
+		t.Errorf("health without a token = %d", r.status)
+	}
+	if r := do(t, w, "", "GET", "/readyz", nil); r.status != http.StatusOK {
+		t.Errorf("ready without a token = %d", r.status)
 	}
 }
 
@@ -115,5 +126,20 @@ func TestTheMCPEndpointAnswersBehindAProxyAndCapsItsBody(t *testing.T) {
 	big.Body.Close()
 	if big.StatusCode == http.StatusOK {
 		t.Errorf("an 8 MB MCP request was accepted: %s", raw[:min(len(raw), 200)])
+	}
+}
+
+func TestAdminScope(t *testing.T) {
+	w := New(t)
+	for _, path := range []string{"/admin/stats", "/admin/accounts", "/admin/accounts/U1"} {
+		if got := do(t, w, AgentToken, "GET", path, nil); got.status != 403 {
+			t.Fatal(path, got.status)
+		}
+		if got := do(t, w, OwnerToken, "GET", path, nil); got.status != 200 {
+			t.Fatal(path, got.status)
+		}
+	}
+	if got := do(t, w, OtherToken, "GET", "/admin/accounts/U1", nil); got.status != 403 {
+		t.Fatal(got.status)
 	}
 }

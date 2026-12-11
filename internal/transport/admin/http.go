@@ -4,6 +4,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -26,6 +27,11 @@ func long(w http.ResponseWriter) {
 // Auth maps a bearer token to what its holder may do.
 type Auth interface {
 	Grant(token string) (app.Grant, bool)
+}
+
+// Pinger reports whether the store answers.
+type Pinger interface {
+	PingContext(ctx context.Context) error
 }
 
 const (

@@ -237,7 +237,7 @@ func demo(ctx context.Context, out io.Writer) error {
 		"talker": {Name: "talker", Tenant: "T1", Accounts: []string{"U1"},
 			Scopes: []string{app.ScopeInteract}, Bots: []string{botscript.Username}},
 	}
-	w.handler = httpapi.New(w.svc, w.grants, mcpapi.New(w.svc))
+	w.handler = httpapi.New(w.svc, w.grants, mcpapi.New(w.svc), db)
 
 	p := func(format string, args ...any) { fmt.Fprintf(out, format+"\n", args...) }
 	p("gramux demonstration on the pinned fixture")
