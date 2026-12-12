@@ -36,11 +36,11 @@ func TestUploadsFollowTheAccountsLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.eng.Limits.Upload = 3
-	if _, err := w.svc.ChatSendFile(ctx, filer, "U1", "user:502", app.FileSendRequest{Path: "four.bin"}); app.Code(err) != "file_too_large" {
+	if _, err := w.svc.ChatSendFile(ctx, filer, "U1", "user:502", app.FileSendRequest{Path: "owner/four.bin"}); app.Code(err) != "file_too_large" {
 		t.Errorf("over the account's limit: %v", err)
 	}
 	w.eng.Limits.Upload = 4
-	if _, err := w.svc.ChatSendFile(ctx, filer, "U1", "user:502", app.FileSendRequest{Path: "four.bin"}); err != nil {
+	if _, err := w.svc.ChatSendFile(ctx, filer, "U1", "user:502", app.FileSendRequest{Path: "owner/four.bin"}); err != nil {
 		t.Errorf("at the account's limit: %v", err)
 	}
 }

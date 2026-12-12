@@ -17,7 +17,7 @@ import (
 type fileSendArgs struct {
 	Account        string `json:"account" jsonschema:"the Telegram account"`
 	Chat           string `json:"chat" jsonschema:"id, such as user:123"`
-	Path           string `json:"path,omitempty" jsonschema:"in the files folder"`
+	Path           string `json:"path,omitempty" jsonschema:"owner/… or managed/… in the files folder; send_path of a download"`
 	Data           string `json:"data,omitempty" jsonschema:"or base64, at most 5 MB"`
 	Name           string `json:"name,omitempty" jsonschema:"file name; required with data"`
 	As             string `json:"as,omitempty" jsonschema:"photo (JPEG, PNG, WebP), voice (OGG with Opus) or video_note (square MP4, 640 px, a minute); without it a file"`

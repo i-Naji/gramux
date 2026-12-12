@@ -65,7 +65,7 @@ const inboxReads = 3
 // wrote since the account last read each one. It reads each listed chat
 // from Telegram, marks nothing as read and keeps nothing.
 func (s *Service) Inbox(ctx context.Context, g Grant, account string, q InboxQuery) (view InboxView, err error) {
-	c, err := s.enter("inbox", g, account, need{scope: ScopeChats, chats: true})
+	c, err := s.enter("inbox", g, account, "")
 	g = c.g
 	a := c.a
 	defer func() {
@@ -147,15 +147,12 @@ type Marked struct {
 // does in their own app. Marking as read tells the other side its messages
 // were read.
 func (s *Service) ChatMark(ctx context.Context, g Grant, account, chat string, in MarkRequest) (res Marked, err error) {
-	c, err := s.enter("chat mark", g, account, reading(ScopeMark, chat))
+	c, err := s.enter("chat mark", g, account, chat)
 	a := c.a
 	defer func() {
 		c.done(err, "chat", chat, "as", in.As, "up_to", in.UpToID, "topic", in.TopicID)
 	}()
 	if err != nil {
-		return Marked{}, err
-	}
-	if err := s.reserved(ctx, a, chat, nil, 0); err != nil {
 		return Marked{}, err
 	}
 	switch {
@@ -171,6 +168,14 @@ func (s *Service) ChatMark(ctx context.Context, g Grant, account, chat string, i
 		return Marked{}, bad("topic_id", "goes with read only")
 	case in.TopicID != 0 && in.UpToID == 0:
 		return Marked{}, bad("up_to_id", "is required with topic_id: the topic's last_message_id, or an earlier one")
+	}
+	if in.As == "read" || in.As == "unread" {
+		if err := s.checkKinds(ctx, g, a, func(f engine.Folder) bool { return f.ExcludeRead }); err != nil {
+			return Marked{}, err
+		}
+	}
+	if _, err := s.gate(ctx, c, in, ""); err != nil {
+		return Marked{}, err
 	}
 	switch {
 	case in.TopicID != 0:

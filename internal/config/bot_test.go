@@ -64,7 +64,9 @@ func TestApprovalsNeedAPairedBotAccount(t *testing.T) {
 	for name, bad := range map[string]string{
 		"no approval bot":    conf("", `,"approve":["send"]`),
 		"not a bot":          conf(`"approvals":{"bot":"main"},`, `,"approve":["send"]`),
-		"unknown action":     conf(`"approvals":{"bot":"cards"},`, `,"approve":["join"]`),
+		"unknown action":     conf(`"approvals":{"bot":"cards"},`, `,"approve":["fly"]`),
+		"elicit as a switch": conf(`"approvals":{"bot":"cards","elicit":true},`, ""),
+		"elicit for nobody":  conf(`"approvals":{"bot":"cards","elicit":["nobody"]},`, ""),
 		"chats without what": conf(`"approvals":{"bot":"cards"},`, `,"approve_chats":["me"]`),
 	} {
 		if _, err := Parse([]byte(bad), "/c/config.json"); err == nil {
@@ -235,5 +237,22 @@ func TestOAuthOffersNamedAgentAccesses(t *testing.T) {
 		if _, err := Parse([]byte(conf(top[0], top[1])), "/c/config.json"); err == nil {
 			t.Errorf("%s accepted", name)
 		}
+	}
+}
+
+// Who may ask the person in its own client is named. A client that connected
+// with OAuth stands for an access without being it.
+func TestOnlyTheNamedAccessesAskInTheirClient(t *testing.T) {
+	c := &Config{Approvals: &Approvals{Elicit: Elicit{"claude", "B/codex"}}}
+	for _, x := range []struct {
+		tenant, access, credential string
+		want                       bool
+	}{{"A", "claude", "t:1", true}, {"B", "codex", "t:2", true}, {"A", "codex", "t:3", false}, {"A", "other", "t:4", false}, {"A", "claude", "o:family", false}, {"A", "claude", "", false}} {
+		if got := c.Elicits(app.Principal{Tenant: x.tenant, Access: x.access, Credential: x.credential}); got != x.want {
+			t.Errorf("%+v: %v", x, got)
+		}
+	}
+	if (&Config{}).Elicits(app.Principal{Tenant: "A", Access: "claude", Credential: "t:1"}) {
+		t.Error("asked without a list")
 	}
 }

@@ -31,6 +31,7 @@ import (
 	"github.com/i-Naji/gramux/internal/engine/fake"
 	"github.com/i-Naji/gramux/internal/engine/gotd"
 	"github.com/i-Naji/gramux/internal/engine/gotd/state"
+	"github.com/i-Naji/gramux/internal/files"
 	"github.com/i-Naji/gramux/internal/fixture"
 	"github.com/i-Naji/gramux/internal/identity"
 	"github.com/i-Naji/gramux/internal/jobs"
@@ -169,6 +170,7 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 		Wake: inst.runner.Wake, Login: login, Research: eng, Chats: chat,
 		FilesDir: cfg.FilesDir(), MaxFile: cfg.MaxFile(), ReadPDFs: cfg.ReadPDFs(),
 		Actions: actions.NewStoreWithRetention(db, time.Now, time.Duration(cfg.ActionDays)*24*time.Hour), Log: log,
+		Files: files.New(db, time.Now), Accesses: cfg.Grants,
 		Audit:     audit.New(db, time.Now, time.Duration(cfg.AuditDays)*24*time.Hour),
 		Authority: authority,
 	}
@@ -181,7 +183,7 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 		}
 		svc.Approvals = approval.New(db, time.Now)
 		svc.ApprovalsInSaved = cfg.ApprovalsInSaved()
-		svc.ApprovalsByClient = cfg.Approvals != nil && cfg.Approvals.Elicit
+		svc.ApprovalsByClient = cfg.Elicits
 		svc.ApprovalWindow = cfg.ApprovalWindow()
 		svc.OwnerBots, svc.ApprovalBots = cfg.BotsOf(cfg.OwnerBot), cfg.BotsOf(cfg.ApprovalBot)
 		svc.Identities, svc.BotID = identity.New(db), inst.live.BotID

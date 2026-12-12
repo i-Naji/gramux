@@ -72,7 +72,7 @@ func TestARevokedAccessCannotBeApproved(t *testing.T) {
 			w.eng.ChatMessages = map[string][]engine.ChatMessage{"user:500": {{ID: card + 1, Text: "ok", ReplyTo: card, Out: true}}}
 			w.svc.SweepApprovals(ctx)
 		}},
-		"in the client": {func(w *world) { w.svc.ApprovalsByClient = true }, func(_ *testing.T, w *world, _ *fakeBotWriter, g app.Grant, id string) {
+		"in the client": {func(w *world) { w.svc.ApprovalsByClient = anyone }, func(_ *testing.T, w *world, _ *fakeBotWriter, g app.Grant, id string) {
 			// The call that asked is still waiting for the answer.
 			caller := app.WithPrincipal(ctx, app.Principal{Tenant: g.Tenant, Access: g.Name, Credential: "t:" + token, Grant: g})
 			_, _ = w.svc.DecideAsClient(caller, g, id, true)
@@ -237,7 +237,7 @@ func (e *touches) Admin(ctx context.Context, a engine.Account, op engine.AdminOp
 // Two accesses that share a name, one after the other, share no approval.
 func TestAnApprovalBelongsToTheCredentialThatAsked(t *testing.T) {
 	w, f, g := approvalWorld(t)
-	w.svc.ApprovalsByClient = true
+	w.svc.ApprovalsByClient = anyone
 	req := app.ChatSendRequest{Text: "the deal is off", IdempotencyKey: "a1"}
 	first, err := w.svc.ChatSend(w.login("first", g), g, "U1", "user:502", req)
 	if err != nil {

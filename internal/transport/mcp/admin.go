@@ -2,6 +2,9 @@ package mcpapi
 
 import (
 	"context"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -90,23 +93,48 @@ func adminTools(s *toolbox, svc *app.Service, g app.Grant) {
 	run := func(ctx context.Context, account string, op engine.AdminOp) (any, error) {
 		return svc.Admin(ctx, g, account, op)
 	}
-	names := func(op string, m map[string]string) string {
-		if v, ok := m[op]; ok {
-			return v
+	// Each tool does its own operations and no others, by their short names.
+	names := func(op string, of map[string]string) (string, error) {
+		if v, ok := of[op]; ok {
+			return v, nil
 		}
-		return op
+		return "", &app.InputError{Field: "op", Problem: "is " + strings.Join(slices.Sorted(maps.Keys(of)), ", ")}
 	}
+	same := func(prefix string, ops ...string) map[string]string {
+		of := map[string]string{}
+		for _, op := range ops {
+			of[op] = prefix + op
+		}
+		return of
+	}
+	contacts := map[string]string{"add": "contact_add", "delete": "contact_delete", "block": "block", "unblock": "unblock", "blocked": "blocked"}
+	folders := map[string]string{"list": "folders", "create": "folder_create", "edit": "folder_edit", "delete": "folder_delete"}
+	groups := same("", "edit", "members", "invite_create", "invites", "invite_revoke", "join_requests", "join_approve", "join_decline", "ban", "unban",
+		"kick", "promote", "demote", "slow_mode", "admin_log")
+	groups["create"] = "group_create"
+	topics := same("topic_", "create", "edit", "close", "reopen")
+	extras := same("", "stories", "story_post", "stickers", "sticker_send", "stars", "gifts", "boosts")
+	profile := same("", "sessions", "session_end", "privacy", "privacy_set")
+	profile["set"] = "profile_set"
 	write := &mcp.ToolAnnotations{DestructiveHint: yes(), OpenWorldHint: yes()}
 	tool(s, &mcp.Tool{Name: "contacts_manage", Title: "Manage contacts",
 		Description: "Add (by user or phone), delete, block or unblock a person, or list the blocked. Each change is audited.", Annotations: write},
 		func(ctx context.Context, in contactsManageArgs) (any, error) {
-			return run(ctx, in.Account, engine.AdminOp{Op: names(in.Op, map[string]string{"add": "contact_add", "delete": "contact_delete"}),
+			op, err := names(in.Op, contacts)
+			if err != nil {
+				return nil, err
+			}
+			return run(ctx, in.Account, engine.AdminOp{Op: op,
 				User: in.User, Phone: in.Phone, FirstName: in.FirstName, LastName: in.LastName})
 		})
 	tool(s, &mcp.Tool{Name: "folders_manage", Title: "Manage chat folders",
 		Description: "List the account's chat folders, or create, edit (title, chats) or delete one.", Annotations: write},
 		func(ctx context.Context, in foldersManageArgs) (any, error) {
-			return run(ctx, in.Account, engine.AdminOp{Op: names(in.Op, map[string]string{"list": "folders", "create": "folder_create", "edit": "folder_edit", "delete": "folder_delete"}),
+			op, err := names(in.Op, folders)
+			if err != nil {
+				return nil, err
+			}
+			return run(ctx, in.Account, engine.AdminOp{Op: op,
 				FolderID: in.FolderID, Title: in.Title, Chats: in.Chats})
 		})
 	tool(s, &mcp.Tool{Name: "chat_manage", Title: "Manage groups and channels",
@@ -125,26 +153,42 @@ func adminTools(s *toolbox, svc *app.Service, g app.Grant) {
 				}
 				until = parsed
 			}
-			return run(ctx, in.Account, engine.AdminOp{Op: names(in.Op, map[string]string{"create": "group_create"}), Chat: in.Chat, User: in.User,
+			op, err := names(in.Op, groups)
+			if err != nil {
+				return nil, err
+			}
+			return run(ctx, in.Account, engine.AdminOp{Op: op, Chat: in.Chat, User: in.User,
 				Users: in.Users, Title: in.Title, About: in.About, Kind: in.Kind, Seconds: in.Seconds, Until: until, Link: in.Link,
 				Limit: in.Limit, Request: in.Request, Rank: in.Rank})
 		})
 	tool(s, &mcp.Tool{Name: "topic_manage", Title: "Manage forum topics",
 		Description: "Create, rename, close or reopen a topic of a forum group on the send list.", Annotations: write},
 		func(ctx context.Context, in topicManageArgs) (any, error) {
-			return run(ctx, in.Account, engine.AdminOp{Op: "topic_" + in.Op, Chat: in.Chat, TopicID: in.TopicID, Title: in.Title})
+			op, err := names(in.Op, topics)
+			if err != nil {
+				return nil, err
+			}
+			return run(ctx, in.Account, engine.AdminOp{Op: op, Chat: in.Chat, TopicID: in.TopicID, Title: in.Title})
 		})
 	tool(s, &mcp.Tool{Name: "extras_manage", Title: "Stories, stickers, stars, gifts, boosts",
 		Description: "Read a chat's stories, or post the account's own; list sticker sets or send a sticker to a chat on the send list; " +
 			"the stars balance and saved gifts; a channel's boost level.", Annotations: write},
 		func(ctx context.Context, in extrasArgs) (any, error) {
-			return run(ctx, in.Account, engine.AdminOp{Op: in.Op, Chat: in.Chat, Set: in.Set, Index: in.Index, Emoji: in.Emoji,
+			op, err := names(in.Op, extras)
+			if err != nil {
+				return nil, err
+			}
+			return run(ctx, in.Account, engine.AdminOp{Op: op, Chat: in.Chat, Set: in.Set, Index: in.Index, Emoji: in.Emoji,
 				Path: in.Path, Data: in.Data, Name: in.Name, Title: in.Caption, Value: in.Who, Limit: in.Limit})
 		})
 	tool(s, &mcp.Tool{Name: "profile_manage", Title: "Profile, privacy and sessions",
 		Description: "Set the account's name or bio; read privacy settings or change one as a diff (only what is named changes); list sessions or end one other than Gramux's own.", Annotations: write},
 		func(ctx context.Context, in profileManageArgs) (any, error) {
-			return run(ctx, in.Account, engine.AdminOp{Op: names(in.Op, map[string]string{"set": "profile_set"}), FirstName: in.FirstName,
+			op, err := names(in.Op, profile)
+			if err != nil {
+				return nil, err
+			}
+			return run(ctx, in.Account, engine.AdminOp{Op: op, FirstName: in.FirstName,
 				LastName: in.LastName, About: in.About, Session: in.Session, Key: in.Key, Value: in.Value, Allow: in.Allow, Disallow: in.Disallow, Clear: in.Clear})
 		})
 }

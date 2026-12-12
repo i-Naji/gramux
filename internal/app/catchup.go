@@ -55,7 +55,7 @@ const (
 // CatchUp reads every readable chat that had messages since a time,
 // private chats and mentions first.
 func (s *Service) CatchUp(ctx context.Context, g Grant, account string, q CatchUpQuery) (view CatchUpView, err error) {
-	c, err := s.enter("catch up", g, account, need{scope: ScopeRead, chats: true})
+	c, err := s.enter("catch up", g, account, "")
 	g, a := c.g, c.a
 	defer func() { c.done(err, "chats", len(view.Chats)) }()
 	if err != nil {
@@ -178,7 +178,7 @@ type PendingView struct {
 // else's in a private chat, or mentions or replies to the account in a
 // group, within the last Days, even when it was read.
 func (s *Service) PendingReplies(ctx context.Context, g Grant, account string, days, limit int) (view PendingView, err error) {
-	c, err := s.enter("pending replies", g, account, need{scope: ScopeRead, chats: true})
+	c, err := s.enter("pending replies", g, account, "")
 	g, a := c.g, c.a
 	defer func() { c.done(err, "chats", len(view.Chats)) }()
 	if err != nil {

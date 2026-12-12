@@ -42,14 +42,6 @@ var adminOps = map[string]adminOp{
 	"topic_close": {chat: true, write: true}, "topic_reopen": {chat: true, write: true},
 }
 
-func init() {
-	for name, op := range adminOps {
-		if op.write {
-			audited["admin "+name] = true
-		}
-	}
-}
-
 var sessionID = regexp.MustCompile(`^-?[0-9]{1,20}$`)
 
 var adminPhone = regexp.MustCompile(`^\+?[0-9]{6,16}$`)
@@ -65,51 +57,63 @@ type AdminResult struct {
 // Admin carries out one management operation.
 func (s *Service) Admin(ctx context.Context, g Grant, account string, op engine.AdminOp) (res AdminResult, err error) {
 	info, known := adminOps[op.Op]
-	n := need{scope: ScopeAdmin, chats: true}
-	if info.chat {
-		n = sending(ScopeAdmin, op.Chat)
+	if !known {
+		return AdminResult{}, bad("op", "is not an operation of this tool")
 	}
-	c, err := s.enter("admin "+op.Op, g, account, n)
+	target := ""
+	if info.chat {
+		target = op.Chat
+	}
+	c, err := s.enter("admin "+op.Op, g, account, target)
 	a := c.a
 	defer func() { c.done(err, "chat", op.Chat, "state", res.State) }()
 	if err != nil {
 		return AdminResult{}, err
 	}
+	named := g // with the folders it goes by, not the chats they stand for
 	g = c.g
-	if !known {
-		return AdminResult{}, bad("op", "is not an operation of this tool")
+	if !info.chat && op.Chat != "" {
+		// It would be shown to the owner, and looked at by nobody.
+		return AdminResult{}, bad("chat", "does not go with %s, which is about the account", op.Op)
 	}
 	if err := checkAdmin(g, op, info); err != nil {
 		return AdminResult{}, err
-	}
-	if info.write {
-		// The chat it acts in, and the person or bot it is about: blocking the
-		// bot that asks, or renaming it, hides its cards.
-		for _, chat := range []string{op.Chat, op.User} {
-			if err := s.reserved(ctx, a, chat, nil, 0); err != nil {
-				return AdminResult{}, err
-			}
-		}
 	}
 	admin, ok := s.Chats.(engine.Admin)
 	if !ok {
 		return AdminResult{}, ErrUnsupported
 	}
-	if info.write {
-		preview := describeAdmin(op)
-		if parked, err := s.park(ctx, g, a, "admin", op.Chat, op, preview); err != nil || parked != nil {
-			if parked == nil {
-				return AdminResult{}, err
-			}
-			return AdminResult{State: "pending_approval", ApprovalID: parked.ID, Expires: parked.Expires.UTC().Format("2006-01-02T15:04:05Z")}, err
+	if !info.write {
+		out, err := admin.Admin(ctx, a, op)
+		return AdminResult{AdminResult: out, State: "done"}, err
+	}
+	if strings.HasPrefix(op.Op, "folder_") {
+		if err := s.checkFolder(ctx, named, a, op); err != nil {
+			return AdminResult{}, err
 		}
 	}
+	fields := op
 	if op.Op == "story_post" {
-		f, _, err := s.outFile(ctx, g, a, FileSendRequest{Path: op.Path, Data: op.Data, Name: op.Name})
+		fs, _, err := s.outFiles(ctx, c, FileSendRequest{Path: op.Path, Data: op.Data, Name: op.Name})
 		if err != nil {
 			return AdminResult{}, err
 		}
-		op.File = &f
+		c.files, op.File, fields.Data = fs, &fs[0], ""
+	}
+	// The person or bot it is about counts as touched: blocking the bot that
+	// asks, or renaming it, hides its cards.
+	if info.chat {
+		c.on(nil, 0)
+	}
+	if op.User != "" {
+		c.touched = append(c.touched, touched{op.User, nil, 0})
+	}
+	parked, err := s.gate(ctx, c, fields, shown(fields))
+	if err != nil {
+		return AdminResult{}, err
+	}
+	if parked != nil {
+		return AdminResult{State: PendingApproval, ApprovalID: parked.ID, Expires: parked.Expires.UTC().Format("2006-01-02T15:04:05Z")}, nil
 	}
 	release := func() {}
 	if op.Op == "sticker_send" || op.Op == "story_post" {
@@ -123,8 +127,11 @@ func (s *Service) Admin(ctx context.Context, g Grant, account string, op engine.
 		release()
 		return AdminResult{}, err
 	}
-	out, err := admin.Admin(ctx, a, op)
-	if err != nil {
+	var out engine.AdminResult
+	if err := s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
+		out, err = admin.Admin(ctx, a, op)
+		return nil, err
+	}); err != nil {
 		if notApplied(err) {
 			release()
 		}
@@ -194,33 +201,4 @@ func checkAdmin(g Grant, op engine.AdminOp, info adminOp) error {
 		}
 	}
 	return nil
-}
-
-// describeAdmin is the line an approval card shows.
-func describeAdmin(op engine.AdminOp) string {
-	parts := []string{op.Op}
-	for _, kv := range [][2]string{{"key", op.Key}, {"value", op.Value}, {"session", op.Session}, {"chat", op.Chat}, {"user", op.User}, {"phone", op.Phone}, {"title", op.Title}, {"about", op.About},
-		{"name", strings.TrimSpace(op.FirstName + " " + op.LastName)}, {"link", op.Link}, {"kind", op.Kind}} {
-		if kv[1] != "" {
-			parts = append(parts, kv[0]+": "+kv[1])
-		}
-	}
-	if len(op.Users) > 0 {
-		parts = append(parts, "users: "+strings.Join(op.Users, ", "))
-	}
-	if len(op.Chats) > 0 {
-		parts = append(parts, "chats: "+strings.Join(op.Chats, ", "))
-	}
-	for _, kv := range []struct {
-		name string
-		ids  []string
-	}{{"allow", op.Allow}, {"disallow", op.Disallow}, {"clear", op.Clear}} {
-		if len(kv.ids) > 0 {
-			parts = append(parts, kv.name+": "+strings.Join(kv.ids, ", "))
-		}
-	}
-	if op.Seconds > 0 {
-		parts = append(parts, fmt.Sprintf("seconds: %d", op.Seconds))
-	}
-	return strings.Join(parts, " · ")
 }

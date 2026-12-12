@@ -17,3 +17,24 @@ func ChatAdminOpsForTest() []string {
 	}
 	return out
 }
+
+// WithoutOperation runs do while an operation is missing from the table.
+func WithoutOperation(name string, do func()) {
+	op := operations[name]
+	delete(operations, name)
+	defer func() { operations[name] = op }()
+	do()
+}
+
+// WritesForTest are the names of all writes, EffectsForTest those of a job.
+func WritesForTest() []string {
+	var out []string
+	for name, op := range operations {
+		if op.write() {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func EffectsForTest() []string { return effects }

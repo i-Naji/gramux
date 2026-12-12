@@ -507,7 +507,7 @@ func TestAChangedAccessAsksAnew(t *testing.T) {
 func TestDecisionsFromAllSidesGiveOneOutcome(t *testing.T) {
 	for round := range 15 {
 		w, _, card := savedWorld(t)
-		w.svc.ApprovalsByClient = true
+		w.svc.ApprovalsByClient = anyone
 		id := w.pending()[0].ID
 		g := sender
 		g.Approve = []string{"send"}

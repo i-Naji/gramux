@@ -71,6 +71,8 @@ type Engine struct {
 	LastTables []engine.Table
 	Doings     []string
 	DraftIn    string
+	// Offer is the text of the inline bot's result; "" is "meow".
+	Offer string
 	// LastOptions went with the last send to a chat.
 	LastOptions engine.SendOptions
 	// LastAsk is what a call of details.go was asked last.

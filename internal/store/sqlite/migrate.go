@@ -26,6 +26,7 @@ var migrations = []Migration{
 	{3, "every table in every database", everyTable},
 	{4, "credentials and account identities", credentials},
 	{5, "one waiting approval for each request", oneApproval},
+	{6, "where downloaded files came from", downloadedFiles},
 }
 
 // version is the schema version of this build.

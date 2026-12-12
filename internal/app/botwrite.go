@@ -107,7 +107,7 @@ type PressesView struct {
 // id, waiting up to seconds for one. Every press was answered when it
 // came: the agent replies by sending or editing a message.
 func (s *Service) BotPresses(ctx context.Context, g Grant, account, chat string, after, seconds int) (view PressesView, err error) {
-	c, err := s.enter("bot presses", g, account, reading(ScopeRead, chat))
+	c, err := s.enter("bot presses", g, account, chat)
 	defer func() { c.done(err, "chat", chat, "presses", len(view.Presses)) }()
 	if err != nil {
 		return PressesView{}, err
@@ -137,7 +137,7 @@ var commandName = regexp.MustCompile(`^[a-z0-9_]{1,32}$`)
 // BotCommandsSet replaces the bot's command menu, shown to everyone who
 // writes to it; an empty list clears it.
 func (s *Service) BotCommandsSet(ctx context.Context, g Grant, account string, cmds []engine.BotCommand) (res Changed, err error) {
-	c, err := s.enter("commands set", g, account, need{scope: ScopeSend, chats: true})
+	c, err := s.enter("commands set", g, account, "")
 	defer func() { c.done(err, "chat", "", "commands", len(cmds)) }()
 	if err != nil {
 		return Changed{}, err
@@ -156,7 +156,12 @@ func (s *Service) BotCommandsSet(ctx context.Context, g Grant, account string, c
 			return Changed{}, bad("commands", "each has a description of 1 to 256 characters")
 		}
 	}
-	if err := s.BotWriter.SetCommands(ctx, c.a, cmds); err != nil {
+	if _, err := s.gate(ctx, c, cmds, ""); err != nil {
+		return Changed{}, err
+	}
+	if err := s.perform(ctx, c, func(ctx context.Context) ([]int, error) {
+		return nil, s.BotWriter.SetCommands(ctx, c.a, cmds)
+	}); err != nil {
 		return Changed{}, err
 	}
 	done := "commands set"
@@ -210,7 +215,7 @@ type BotEventsView struct {
 // its groups, after a cursor, waiting up to seconds for one. Events of
 // chats off the read list are left out.
 func (s *Service) BotEvents(ctx context.Context, g Grant, account string, after, seconds int) (view BotEventsView, err error) {
-	c, err := s.enter("bot events", g, account, need{scope: ScopeRead, chats: true})
+	c, err := s.enter("bot events", g, account, "")
 	defer func() { c.done(err, "events", len(view.Events)) }()
 	if err != nil {
 		return BotEventsView{}, err
@@ -242,16 +247,13 @@ func (s *Service) BotEvents(ctx context.Context, g Grant, account string, after,
 
 // InlineAnswer answers an inline query of the bot's with up to 20 articles.
 func (s *Service) InlineAnswer(ctx context.Context, g Grant, account, queryID string, results []engine.InlineArticle, cache int) (res ActionResult, err error) {
-	c, err := s.enter("inline answer", g, account, need{scope: ScopeSend, chats: true})
+	c, err := s.enter("inline answer", g, account, "")
 	defer func() { c.done(err, "state", res.State) }()
 	if err != nil {
 		return ActionResult{}, err
 	}
 	if !s.Bots[c.a] || s.BotWriter == nil {
 		return ActionResult{}, fmt.Errorf("%w: inline answers are a bot account's", ErrUnsupported)
-	}
-	if err := s.reserved(ctx, c.a, "", nil, 0); err != nil {
-		return ActionResult{}, err
 	}
 	id, perr := strconv.ParseInt(queryID, 10, 64)
 	switch {
@@ -267,7 +269,12 @@ func (s *Service) InlineAnswer(ctx context.Context, g Grant, account, queryID st
 			return ActionResult{}, bad("results", "each has a title and a text of at most 4096 characters")
 		}
 	}
-	if err := s.BotWriter.AnswerInline(ctx, c.a, id, results, cache); err != nil {
+	if _, err := s.gate(ctx, c, results, ""); err != nil {
+		return ActionResult{}, err
+	}
+	if err := s.perform(ctx, c, func(ctx context.Context) ([]int, error) {
+		return nil, s.BotWriter.AnswerInline(ctx, c.a, id, results, cache)
+	}); err != nil {
 		return ActionResult{}, err
 	}
 	return ActionResult{State: ActionDone}, nil
@@ -276,7 +283,7 @@ func (s *Service) InlineAnswer(ctx context.Context, g Grant, account, queryID st
 // JoinDecide approves or declines a request to join a chat the bot
 // administers, on the send list.
 func (s *Service) JoinDecide(ctx context.Context, g Grant, account, chat, user string, approve bool) (res ActionResult, err error) {
-	c, err := s.enter("join decide", g, account, sending(ScopeSend, chat))
+	c, err := s.enter("join decide", g, account, chat)
 	defer func() { c.done(err, "chat", chat, "state", res.State) }()
 	if err != nil {
 		return ActionResult{}, err
@@ -284,13 +291,20 @@ func (s *Service) JoinDecide(ctx context.Context, g Grant, account, chat, user s
 	if !s.Bots[c.a] || s.BotWriter == nil {
 		return ActionResult{}, fmt.Errorf("%w: a user account decides join requests with chat_manage", ErrUnsupported)
 	}
-	if err := s.reserved(ctx, c.a, chat, nil, 0); err != nil {
-		return ActionResult{}, err
-	}
 	if !strings.HasPrefix(user, "user:") || !chatID.MatchString(user) {
 		return ActionResult{}, bad("user", "is a person, such as user:123")
 	}
-	if err := s.BotWriter.DecideJoin(ctx, c.a, chat, user, approve); err != nil {
+	verb := "decline"
+	if approve {
+		verb = "approve"
+	}
+	parked, err := s.gate(ctx, c, joinDecision{user, approve}, verb+" the request of "+user+" to join")
+	if err != nil || parked != nil {
+		return parkedAction(c, parked), err
+	}
+	if err := s.perform(ctx, c, func(ctx context.Context) ([]int, error) {
+		return nil, s.BotWriter.DecideJoin(ctx, c.a, chat, user, approve)
+	}); err != nil {
 		return ActionResult{}, err
 	}
 	return ActionResult{State: ActionDone, Chat: chat}, nil

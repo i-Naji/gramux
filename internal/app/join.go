@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
 )
@@ -20,13 +21,17 @@ type JoinResult struct {
 	// "+invitehash".
 	Source string `json:"source"`
 	State  string `json:"state"`
+	// ApprovalID, with State pending_approval, is the owner's approval that it
+	// waits for until Expires.
+	ApprovalID string    `json:"approval_id,omitempty"`
+	Expires    time.Time `json:"expires_at,omitzero"`
 }
 
 // Join makes the account join a channel, or ask to. It looks first: an
 // account that is a member, or whose request is waiting, sends nothing. That
 // also makes it safe to call again when an answer was lost.
 func (s *Service) Join(ctx context.Context, g Grant, account, source string) (res JoinResult, err error) {
-	c, err := s.enter("join", g, account, need{scope: ScopeJoin})
+	c, err := s.enter("join", g, account, "")
 	a := c.a
 	defer func() {
 		c.done(err, "source", named(res.Source, source), "state", res.State)
@@ -45,6 +50,14 @@ func (s *Service) Join(ctx context.Context, g Grant, account, source string) (re
 	if s.Research == nil {
 		return res, ErrUnsupported
 	}
+	fields := joinFields{ref}
+	parked, err := s.gate(ctx, c, fields, shown(fields))
+	if err != nil || parked != nil {
+		if parked != nil {
+			res.State, res.ApprovalID, res.Expires = PendingApproval, parked.ID, parked.Expires
+		}
+		return res, err
+	}
 	peer, err := s.Research.Resolve(ctx, a, ref)
 	if err != nil {
 		return res, err
@@ -61,8 +74,15 @@ func (s *Service) Join(ctx context.Context, g Grant, account, source string) (re
 		res.State = JoinPending
 		return res, nil
 	}
-	out, err := s.Research.Join(ctx, a, peer)
-	if err != nil {
+	// Looking can have taken long.
+	if err := s.stillAsked(ctx); err != nil {
+		return res, err
+	}
+	var out engine.JoinOutcome
+	if err := s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
+		out, err = s.Research.Join(ctx, a, peer)
+		return nil, err
+	}); err != nil {
 		return res, err
 	}
 	res.State = map[engine.JoinOutcome]string{

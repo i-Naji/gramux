@@ -108,7 +108,7 @@ func (s *Service) ResolveChat(ctx context.Context, g Grant, account, alias strin
 
 // lists reports whether an alias, in lower case, is on the grant's lists.
 func (g Grant) lists(name string) bool {
-	for _, c := range append(slices.Clone(g.ReadChats), g.SendTo...) {
+	for _, c := range append(append(slices.Clone(g.ReadChats), g.SendTo...), g.ApproveChats...) {
 		if aliasKeyOf(c) == name {
 			return true
 		}
@@ -130,9 +130,36 @@ func (g Grant) Aliases() []string {
 // NamesSelf reports whether the grant lists "me".
 func (g Grant) NamesSelf() bool { return slices.Contains(g.Aliases(), Me) }
 
+// ResolveLists finds out what the names on a grant's lists stand for on an
+// account: "me", usernames and folders. Call it before a use case. A name that
+// cannot be resolved allows nothing, and where the owner named it to be asked,
+// it stands for every chat.
+func (s *Service) ResolveLists(ctx context.Context, g Grant, account string) {
+	for _, alias := range g.Aliases() {
+		_, _ = s.ResolveChat(ctx, g, account, alias)
+	}
+	s.ResolveFolders(ctx, g, account)
+}
+
+// unresolved reports whether nobody can tell all the chats a list stands for.
+func (s *Service) unresolved(a engine.Account, list []string) bool {
+	return slices.ContainsFunc(list, func(c string) bool {
+		switch {
+		case IsFolder(c):
+			m, ok := s.folderChats(a, c)
+			return !ok || m.problem != ""
+		case IsAlias(c):
+			_, ok := s.aliases.Load(aliasKey{a, aliasKeyOf(c)})
+			return !ok
+		}
+		return false
+	})
+}
+
 // withAliases is the grant with each alias on its lists replaced by the
 // chat it resolved to for the account. An alias not resolved yet matches no
-// chat.
+// chat. On the list of chats where writes wait it may be any chat, so there
+// all of them do.
 func (s *Service) withAliases(g Grant, a engine.Account) Grant {
 	if len(g.Aliases()) == 0 && len(g.Folders()) == 0 {
 		return g
@@ -160,6 +187,9 @@ func (s *Service) withAliases(g Grant, a engine.Account) Grant {
 			}
 		}
 		return out
+	}
+	if s.unresolved(a, g.ApproveChats) {
+		g.ApproveChats = nil
 	}
 	g.ReadChats, g.SendTo, g.ApproveChats = swap(g.ReadChats), swap(g.SendTo), swap(g.ApproveChats)
 	return g

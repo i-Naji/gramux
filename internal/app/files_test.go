@@ -67,7 +67,7 @@ func TestDownloadsNeedTheScopeAndAReadableChat(t *testing.T) {
 	if _, err := w.svc.DownloadFile(ctx, fetcher, "U1", "user:501", 9); !errors.Is(err, engine.ErrTooLarge) {
 		t.Errorf("over the cap: %v", err)
 	}
-	if entries, _ := os.ReadDir(filepath.Join(w.svc.FilesDir, "T1", "U1")); len(entries) != 0 {
+	if entries, _ := os.ReadDir(filepath.Join(w.svc.FilesDir, "T1", "U1", app.ManagedFolder)); len(entries) != 0 {
 		t.Errorf("a refused download left %d files", len(entries))
 	}
 }

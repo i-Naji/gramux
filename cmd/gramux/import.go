@@ -15,6 +15,7 @@ import (
 	"github.com/gotd/td/session"
 	"github.com/gotd/td/session/tdesktop"
 
+	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/configfile"
 	"github.com/i-Naji/gramux/internal/engine"
@@ -245,8 +246,8 @@ func forget(ctx context.Context, out io.Writer, cfg *config.Config, account conf
 		fmt.Fprintln(out, "Not cleared: who the account was is not on record, so the old user's chat list, update positions and chat addresses could not be told from others'. They go by the Telegram user, and the new one does not see them.")
 	}
 	fmt.Fprintln(out, "The journal of sends and the audit log are kept.")
-	fmt.Fprintf(out, "Downloaded files are kept too, in %s. Accesses with the files scope can send them as the new user: move them away if they should not.\n",
-		filepath.Join(cfg.FilesDir(), a.Tenant, a.User))
+	fmt.Fprintf(out, "Files are kept too, in %s. Agents can no longer send what was downloaded. What you put in %s can be sent as the new user: move it away if it should not.\n",
+		filepath.Join(cfg.FilesDir(), a.Tenant, a.User), app.OwnerFolder)
 	return nil
 }
 

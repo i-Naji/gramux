@@ -101,6 +101,9 @@ type Button struct {
 	// Pressable is true for a callback button. Links, payments, logins
 	// and web apps are shown and cannot be activated from here.
 	Pressable bool `json:"pressable"`
+	// Digest tells what the button sends to the bot from anything else it
+	// could send. What it sends is not shown.
+	Digest string `json:"-"`
 }
 
 // Placed is rows of buttons with each one's row, column and whether it can
@@ -617,6 +620,8 @@ type InlineResult struct {
 	Description string `json:"description,omitempty"`
 	URL         string `json:"url,omitempty"`
 	Text        string `json:"text,omitempty"` // of the message it would send
+	// Digest stands for all that it would send.
+	Digest string `json:"-"`
 }
 
 // InlinePage is one page of them. Next is empty when there is nothing more.

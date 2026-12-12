@@ -24,7 +24,7 @@ func fileSendWorld(t *testing.T) (*world, string) {
 	w.svc.Chats = w.eng
 	w.svc.Actions = actions.NewStore(w.db, w.clk.Now)
 	w.svc.FilesDir = filepath.Join(t.TempDir(), "files")
-	folder := filepath.Join(w.svc.FilesDir, "T1", "U1")
+	folder := filepath.Join(w.svc.FilesDir, "T1", "U1", app.OwnerFolder)
 	if err := os.MkdirAll(folder, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +36,7 @@ func TestAFileFromTheFilesFolderIsSentOnce(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(folder, "report.pdf"), []byte("%PDF report"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	in := app.FileSendRequest{Path: "report.pdf", Caption: "the report", ReplyTo: 20, IdempotencyKey: "r"}
+	in := app.FileSendRequest{Path: "owner/report.pdf", Caption: "the report", ReplyTo: 20, IdempotencyKey: "r"}
 	res, err := w.svc.ChatSendFile(ctx, filer, "U1", "user:502", in)
 	if err != nil || res.State != app.ActionDone || res.MessageID == 0 {
 		t.Fatalf("send: %+v %v", res, err)
@@ -91,8 +91,18 @@ func TestAPathCannotLeaveTheFilesFolder(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(w.svc.FilesDir, "T1", "U2", "theirs.txt"), []byte("theirs"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// What lies about from before is nobody's to send, and neither is a file
+	// that is not on record.
+	for _, loose := range []string{"../loose.txt", "../other/loose.txt", "../managed/loose.txt"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(folder, loose)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(folder, loose), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var input *app.InputError
-	for _, path := range []string{"link.txt", "../U2/theirs.txt", outside, "missing.txt", "."} {
+	for _, path := range []string{"owner/link.txt", "../U2/theirs.txt", "owner/../../U2/theirs.txt", outside, "owner/missing.txt", ".", "owner", "owner/..", "loose.txt", "other/loose.txt", "managed/loose.txt", "Owner/../managed/loose.txt"} {
 		_, err := w.svc.ChatSendFile(ctx, filer, "U1", "user:502", app.FileSendRequest{Path: path, Name: "x"})
 		if !errors.As(err, &input) || input.Field != "path" {
 			t.Errorf("%q: %v", path, err)
@@ -106,7 +116,7 @@ func TestAPathCannotLeaveTheFilesFolder(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(folder, "ok.txt"), []byte("ok"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.svc.ChatSendFile(ctx, noFiles, "U1", "user:502", app.FileSendRequest{Path: "ok.txt"}); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.ChatSendFile(ctx, noFiles, "U1", "user:502", app.FileSendRequest{Path: "owner/ok.txt"}); !errors.Is(err, app.ErrForbidden) {
 		t.Errorf("a path without the files scope: %v", err)
 	}
 }
@@ -122,7 +132,7 @@ func TestASentFileIsChecked(t *testing.T) {
 		"path":     {},
 		"data":     {Data: "not base64!", Name: "a.txt"},
 		"name":     {Data: ok},
-		"as":       {Path: "report.pdf", As: "photo"},
+		"as":       {Path: "owner/report.pdf", As: "photo"},
 		"caption":  {Data: ok, Name: "a.txt", Caption: strings.Repeat("c", 1100)},
 		"reply_to": {Data: ok, Name: "a.txt", ReplyTo: -1},
 	} {
@@ -130,7 +140,7 @@ func TestASentFileIsChecked(t *testing.T) {
 			t.Errorf("%s: %v", field, err)
 		}
 	}
-	if _, err := w.svc.ChatSendFile(ctx, filer, "U1", "user:502", app.FileSendRequest{Path: "report.pdf", Data: ok, Name: "a"}); !errors.As(err, &input) || input.Field != "path" {
+	if _, err := w.svc.ChatSendFile(ctx, filer, "U1", "user:502", app.FileSendRequest{Path: "owner/report.pdf", Data: ok, Name: "a"}); !errors.As(err, &input) || input.Field != "path" {
 		t.Errorf("both a path and data: %v", err)
 	}
 	big := base64.StdEncoding.EncodeToString(make([]byte, app.MaxFileData+1))
@@ -138,7 +148,7 @@ func TestASentFileIsChecked(t *testing.T) {
 		t.Errorf("data over the limit: %v", err)
 	}
 	w.svc.MaxFile = 3
-	if _, err := w.svc.ChatSendFile(ctx, filer, "U1", "user:502", app.FileSendRequest{Path: "report.pdf"}); app.Code(err) != "file_too_large" {
+	if _, err := w.svc.ChatSendFile(ctx, filer, "U1", "user:502", app.FileSendRequest{Path: "owner/report.pdf"}); app.Code(err) != "file_too_large" {
 		t.Errorf("a file over the instance's limit: %v", err)
 	}
 	if _, err := w.svc.ChatSendFile(ctx, filer, "U1", "user:501", app.FileSendRequest{Data: ok, Name: "a.txt"}); !errors.Is(err, app.ErrForbidden) {
@@ -153,7 +163,7 @@ func TestARetriedFileIsNotUploadedAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.eng.LoseNextSendAnswer()
-	res, err := w.svc.ChatSendFile(ctx, filer, "U1", "user:502", app.FileSendRequest{Path: "report.pdf", IdempotencyKey: "r"})
+	res, err := w.svc.ChatSendFile(ctx, filer, "U1", "user:502", app.FileSendRequest{Path: "owner/report.pdf", IdempotencyKey: "r"})
 	if err != nil || res.State != app.ActionDone {
 		t.Fatalf("send: %+v %v", res, err)
 	}
@@ -171,18 +181,18 @@ func TestAFileThatChangedIsNotSent(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.eng.BeforeUpload = func() { _ = os.WriteFile(path, []byte("something else"), 0o600) }
-	if _, err := w.svc.ChatSendFile(ctx, filer, "U1", "user:502", app.FileSendRequest{Path: "notes.txt"}); app.Code(err) != "not_sent" {
+	if _, err := w.svc.ChatSendFile(ctx, filer, "U1", "user:502", app.FileSendRequest{Path: "owner/notes.txt"}); app.Code(err) != "not_sent" {
 		t.Errorf("a changed file: %v", err)
 	}
 	// Under the key of the first, a changed file is another request.
 	w.eng.BeforeUpload = nil
-	if _, err := w.svc.ChatSendFile(ctx, filer, "U1", "user:502", app.FileSendRequest{Path: "notes.txt", IdempotencyKey: "n"}); err != nil {
+	if _, err := w.svc.ChatSendFile(ctx, filer, "U1", "user:502", app.FileSendRequest{Path: "owner/notes.txt", IdempotencyKey: "n"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(path, []byte("a third text"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.svc.ChatSendFile(ctx, filer, "U1", "user:502", app.FileSendRequest{Path: "notes.txt", IdempotencyKey: "n"}); app.Code(err) != "key_reused" {
+	if _, err := w.svc.ChatSendFile(ctx, filer, "U1", "user:502", app.FileSendRequest{Path: "owner/notes.txt", IdempotencyKey: "n"}); app.Code(err) != "key_reused" {
 		t.Errorf("another text under the same key: %v", err)
 	}
 }

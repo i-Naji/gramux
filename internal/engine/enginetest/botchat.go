@@ -36,7 +36,7 @@ func RunBotChat(t *testing.T, e engine.BotChat, a, other engine.Account) {
 		return out
 	}
 	press := func(msg, row, col int, expect string) (engine.CallbackAnswer, error) {
-		return e.PressButton(ctx, a, bot, msg, row, col, expect)
+		return e.PressButton(ctx, a, bot, msg, row, col, expect, "")
 	}
 
 	info, err := e.ResolveBot(ctx, a, "@Shop_Bot")

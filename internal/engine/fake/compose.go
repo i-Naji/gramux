@@ -104,13 +104,23 @@ func (e *Engine) Ballots(_ context.Context, a engine.Account, chatID string, msg
 
 // InlineQuery implements engine.Inline.
 func (e *Engine) InlineQuery(_ context.Context, a engine.Account, chatID, bot, query, cursor string) (engine.InlinePage, error) {
-	return engine.InlinePage{Results: []engine.InlineResult{{ID: "a1", Type: "article", Title: "Cat", Text: "meow"}}},
+	return engine.InlinePage{Results: []engine.InlineResult{{ID: "a1", Type: "article", Title: "Cat", Text: e.offer(), Digest: e.offer()}}},
 		e.ask(a, "inline", chatID, "%s %q %q", bot, query, cursor)
 }
 
+// offer is what the bot's only result sends.
+func (e *Engine) offer() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.Offer == "" {
+		return "meow"
+	}
+	return e.Offer
+}
+
 // SendInline implements engine.Inline.
-func (e *Engine) SendInline(_ context.Context, a engine.Account, chatID string, id int64, bot, query, resultID, title string, o engine.SendOptions) (int, error) {
-	if resultID != "a1" || title != "Cat" {
+func (e *Engine) SendInline(_ context.Context, a engine.Account, chatID string, id int64, bot, query, resultID, title, digest string, o engine.SendOptions) (int, error) {
+	if resultID != "a1" || title != "Cat" || digest != "" && digest != e.offer() {
 		return 0, fmt.Errorf("%w: no such result", engine.ErrNotSent)
 	}
 	return e.put(a, "inline", chatID, id, o)

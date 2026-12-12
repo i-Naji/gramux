@@ -143,38 +143,6 @@ func (g Grant) bot(name string) bool {
 	return false
 }
 
-// botAccess checks that the grant may use the account to act on the bot. No
-// grant does for the service's own bots: see reserved.
-func (s *Service) botAccess(ctx context.Context, g Grant, account, bot string) (engine.Account, string, error) {
-	a, name, err := s.botListed(g, account, bot)
-	if err == nil {
-		err = s.reservedBot(ctx, a, name)
-	}
-	return a, name, err
-}
-
-// botListed checks that the grant may use the account with the bot.
-func (s *Service) botListed(g Grant, account, bot string) (engine.Account, string, error) {
-	a := engine.Account{Tenant: g.Tenant, User: account}
-	if !g.Can(ScopeInteract) || !g.account(account) || !s.Accounts[a] {
-		return a, "", ErrForbidden
-	}
-	name := strings.ToLower(strings.TrimSpace(bot))
-	if !strings.HasPrefix(name, "@") {
-		name = "@" + name
-	}
-	if !botUsername.MatchString(name) {
-		return a, "", bad("bot", "%q is not a bot username", bot)
-	}
-	if !g.bot(name) {
-		return a, "", ErrForbidden
-	}
-	if s.Chats == nil || s.Actions == nil {
-		return a, "", ErrUnsupported
-	}
-	return a, name, nil
-}
-
 func checkKey(key string) error {
 	if n := len([]rune(key)); n > 128 {
 		return bad("idempotency_key", "is %d characters; the limit is 128", n)
@@ -377,11 +345,9 @@ func diff(before, after []engine.ChatMessage) (changed []engine.ChatMessage, del
 
 // BotRead returns the chat with a bot.
 func (s *Service) BotRead(ctx context.Context, g Grant, account, bot string, o BotReadOptions) (view BotView, err error) {
-	began := time.Now()
-	a, name, err := s.botListed(g, account, bot)
-	defer func() {
-		s.record("bot read", g, a, began, err, "bot", named(name, bot), "messages", len(view.Messages))
-	}()
+	c, err := s.enter("bot read", g, account, bot)
+	a, name := c.a, c.target
+	defer func() { c.done(err, "bot", named(c.bot, bot), "messages", len(view.Messages)) }()
 	if err != nil {
 		return BotView{}, err
 	}
@@ -480,14 +446,14 @@ func (s *Service) note(what string, err error, attrs ...any) {
 // BotSend sends text to a bot, or starts it, and returns what the bot said
 // back within the wait.
 func (s *Service) BotSend(ctx context.Context, g Grant, account, bot string, in BotSend) (res ActionResult, err error) {
-	began := time.Now()
-	a, name, err := s.botAccess(ctx, g, account, bot)
 	what := "bot send"
 	if in.Start {
 		what = "bot start"
 	}
+	c, err := s.enter(what, g, account, bot)
+	a, name := c.a, c.target
 	defer func() {
-		s.record(what, g, a, began, err, "bot", named(name, bot), "action", res.ActionID,
+		c.done(err, "bot", named(c.bot, bot), "action", res.ActionID,
 			"sent", res.MessageID, "repeated", res.Repeated, "state", res.State)
 	}()
 	if err != nil {
@@ -508,6 +474,12 @@ func (s *Service) BotSend(ctx context.Context, g Grant, account, bot string, in 
 	if err := checkKey(in.IdempotencyKey); err != nil {
 		return ActionResult{}, err
 	}
+	fields := in
+	fields.WaitSeconds = 0 // how long the caller listens is no part of it
+	parked, err := s.gate(ctx, c, fields, shown(fields))
+	if err != nil || parked != nil {
+		return parkedAction(c, parked), err
+	}
 	// The end of the chat as it is before the send: what differs afterwards
 	// is the bot's doing. A failed look only means nothing is compared.
 	var before []engine.ChatMessage
@@ -522,7 +494,7 @@ func (s *Service) BotSend(ctx context.Context, g Grant, account, bot string, in 
 		Text, Param string
 		Start       bool
 	}{in.Text, in.StartParam, in.Start}
-	act, done, o, err := s.deliver(ctx, g, a, "send", name, in.IdempotencyKey, request, func(id int64) (err error) {
+	act, done, o, err := s.deliver(ctx, c, "send", in.IdempotencyKey, request, func(id int64) (err error) {
 		if w == nil {
 			if w, err = s.watchBot(ctx, a, name); err != nil {
 				return fmt.Errorf("%w: %w", engine.ErrNotSent, err)
@@ -600,6 +572,28 @@ func (s *Service) BotSend(ctx context.Context, g Grant, account, bot string, in 
 	return res, nil
 }
 
+// buttonChoice finds out what a button sends to the bot, for a press that the
+// owner decides on: a bot can put another meaning under the same words. The
+// owner is shown the words and not what the button carries.
+func (s *Service) buttonChoice(ctx context.Context, c *call, in BotPress) (pressFields, string, error) {
+	in.WaitSeconds = 0 // how long the caller listens is no part of it
+	fields := pressFields{BotPress: in}
+	_, carrying := approvedFrom(ctx)
+	bot, err := s.untouchable(ctx, c)
+	if err != nil || !carrying && !s.waits(c, bot) {
+		return fields, "", err
+	}
+	b, err := s.Chats.FindButton(ctx, c.a, c.target, in.MessageID, in.Row, in.Column, in.Expect)
+	if err != nil {
+		if !notApplied(err) {
+			err = fmt.Errorf("%w: %w", engine.ErrNotSent, err)
+		}
+		return fields, "", err
+	}
+	fields.Carries = b.Digest
+	return fields, fmt.Sprintf("press %q under message %d", cut(b.Text, 200), in.MessageID), nil
+}
+
 // pressed is what Telegram said to a press.
 type pressed struct {
 	ans engine.CallbackAnswer
@@ -609,10 +603,10 @@ type pressed struct {
 // BotPress presses one callback button and returns the bot's answer with
 // the messages that changed, arrived or were deleted.
 func (s *Service) BotPress(ctx context.Context, g Grant, account, bot string, in BotPress) (res ActionResult, err error) {
-	began := time.Now()
-	a, name, err := s.botAccess(ctx, g, account, bot)
+	c, err := s.enter("bot press", g, account, bot)
+	a, name := c.a, c.target
 	defer func() {
-		s.record("bot press", g, a, began, err, "bot", named(name, bot), "action", res.ActionID,
+		c.done(err, "bot", named(c.bot, bot), "action", res.ActionID,
 			"message", in.MessageID, "row", in.Row, "column", in.Column, "repeated", res.Repeated, "state", res.State)
 	}()
 	if err != nil {
@@ -630,6 +624,14 @@ func (s *Service) BotPress(ctx context.Context, g Grant, account, bot string, in
 	}
 	if err := checkKey(in.IdempotencyKey); err != nil {
 		return ActionResult{}, err
+	}
+	fields, text, err := s.buttonChoice(ctx, c, in)
+	if err != nil {
+		return ActionResult{}, err
+	}
+	parked, err := s.gate(ctx, c, fields, text)
+	if err != nil || parked != nil {
+		return parkedAction(c, parked), err
 	}
 	act, done, err := s.begin(ctx, g, a, "press", name, in.IdempotencyKey, struct {
 		Msg, Row, Col int
@@ -664,6 +666,9 @@ func (s *Service) BotPress(ctx context.Context, g Grant, account, bot string, in
 		}
 		return ActionResult{}, s.refuse(ctx, act, err)
 	}
+	if err := s.stillAsked(ctx); err != nil {
+		return ActionResult{}, s.refuse(ctx, act, err)
+	}
 	// Of the calls that hold this key, one gets to press.
 	mine, err := s.Actions.Claim(ctx, act.ID)
 	if err != nil {
@@ -696,8 +701,10 @@ func (s *Service) BotPress(ctx context.Context, g Grant, account, bot string, in
 		var ans engine.CallbackAnswer
 		// A panic counts as an unknown outcome, like a lost answer.
 		err := recovery.Do(s.Log, "bot press", func() (err error) {
-			ans, err = s.Chats.PressButton(pctx, a, name, in.MessageID, in.Row, in.Column, in.Expect)
-			return err
+			return s.perform(pctx, c, func(ctx context.Context) (_ []int, err error) {
+				ans, err = s.Chats.PressButton(ctx, a, name, in.MessageID, in.Row, in.Column, in.Expect, fields.Carries)
+				return nil, err
+			})
 		})
 		mu.Lock()
 		if left != "" && err != nil {

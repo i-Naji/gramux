@@ -51,14 +51,11 @@ func checkTables(tables []engine.Table) error {
 // TablesSend sends tables to a chat of the send list as one message,
 // journaled like any send.
 func (s *Service) TablesSend(ctx context.Context, g Grant, account, chat string, in TablesRequest) (res ActionResult, err error) {
-	c, err := s.enter("table send", g, account, sending(ScopeSend, chat))
+	c, err := s.enter("table send", g, account, chat)
 	defer func() {
 		c.done(err, "chat", chat, "tables", len(in.Tables), "action", res.ActionID, "sent", res.MessageID, "repeated", res.Repeated, "state", res.State)
 	}()
 	if err != nil {
-		return ActionResult{}, err
-	}
-	if err := s.reserved(ctx, c.a, chat, nil, in.ReplyTo); err != nil {
 		return ActionResult{}, err
 	}
 	if err := checkTables(in.Tables); err != nil {
@@ -71,11 +68,16 @@ func (s *Service) TablesSend(ctx context.Context, g Grant, account, chat string,
 	if err != nil {
 		return ActionResult{}, err
 	}
+	c.on(nil, in.ReplyTo)
+	parked, err := s.gate(ctx, c, in, shown(in))
+	if err != nil || parked != nil {
+		return parkedAction(c, parked), err
+	}
 	request := in
 	request.IdempotencyKey = ""
-	return s.journaled(ctx, g, c.a, "table", chat, in.IdempotencyKey, request, func(id int64) (ActionResult, error) {
+	return s.journaled(ctx, c, "table", in.IdempotencyKey, request, func(id int64) (ActionResult, error) {
 		sent := ActionResult{ScheduledFor: in.SendAt}
-		err := s.inChat(ctx, c.a, chat, nil, in.ReplyTo, func(ctx context.Context) (_ []int, err error) {
+		err := s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
 			sent.MessageID, err = s.Chats.SendTables(ctx, c.a, chat, id, in.Tables, o)
 			return sentNow(in.SendAt, sent.MessageID), err
 		})

@@ -27,7 +27,7 @@
 
 ## Files
 
-- `download` saves an attachment on the machine where the Gramux service runs and returns the path. It needs the files permission and a readable chat.
+- `download` saves an attachment on the machine where the Gramux service runs and returns the path, and a `send_path` for `file_send`. Files the user put there for you are under `owner/`. It needs the files permission and a readable chat.
 - `inline: true` also returns a small image you can look at. Use it only when the user wants the picture described.
 
 ## Errors

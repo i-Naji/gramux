@@ -28,8 +28,8 @@ var errReserved = fmt.Errorf("%w: %w", ErrForbidden, engine.ErrReserved)
 var everyMessage = []int{0}
 
 // reserved refuses a write that touches the approval channel: the chat with one of the service's own bots,
-// from either side, or a card in Saved Messages and the replies to it. Every
-// write asks it first, with the messages it names and the one it answers.
+// from either side, or a card in Saved Messages and the replies to it. The gate
+// asks it for every write, with the messages it names and the one it answers.
 // People and bots are compared by their Telegram id: names, usernames and
 // accounts can be several for one.
 func (s *Service) reserved(ctx context.Context, a engine.Account, chat string, messages []int, replyTo int) error {
@@ -142,22 +142,20 @@ func userID(chat string) (int64, bool) {
 	return id, ok && err == nil && id > 0
 }
 
-// reservedBot is reserved for a bot that is named by its username.
-func (s *Service) reservedBot(ctx context.Context, a engine.Account, name string) error {
-	if len(s.OwnerBots)+len(s.ApprovalBots) == 0 {
-		return nil
-	}
+// reservedBot is reserved for a bot that is named by its username, and returns
+// the chat with it.
+func (s *Service) reservedBot(ctx context.Context, a engine.Account, name string) (string, error) {
 	info, err := s.Chats.ResolveBot(ctx, a, name)
 	if err != nil {
 		if !notApplied(err) {
 			err = fmt.Errorf("%w: %w", engine.ErrNotSent, err)
 		}
-		return err
+		return "", err
 	}
 	if _, ok := userID(info.ID); !ok {
-		return errReserved
+		return "", errReserved
 	}
-	return s.reserved(ctx, a, info.ID, nil, 0)
+	return info.ID, s.reserved(ctx, a, info.ID, nil, 0)
 }
 
 // savedCards are the requests whose cards wait in Saved Messages, by the
@@ -209,13 +207,13 @@ func (t *turns) take(ctx context.Context, user int64) (release func(), err error
 // turnTime bounds one change that holds a person's turn.
 const turnTime = 30 * time.Second
 
-// inChat makes the request of a write that reserved let through. Posting a
+// inTurn makes the request of a write that the gate let through. Posting a
 // card, an agent's change and reading the owner's answers take turns in a
 // person's Saved Messages: a card that was sent since is seen here, before the
 // request, and what is sent is on record before anyone takes it for an answer.
-// do returns the numbers of the messages it sent. Other chats need no turn.
-func (s *Service) inChat(ctx context.Context, a engine.Account, chat string, messages []int, replyTo int, do func(ctx context.Context) (sent []int, err error)) error {
-	self, own, err := s.ownSaved(ctx, a, chat)
+// Other chats need no turn.
+func (s *Service) inTurn(ctx context.Context, c *call, do func(ctx context.Context) (sent []int, err error)) error {
+	self, own, err := s.ownSaved(ctx, c.a, c.target)
 	if err != nil {
 		return err
 	}
@@ -230,7 +228,10 @@ func (s *Service) inChat(ctx context.Context, a engine.Account, chat string, mes
 		return fmt.Errorf("%w: Saved Messages are busy: %w", engine.ErrNotSent, err)
 	}
 	defer release()
-	if err := s.reserved(turn, a, chat, messages, replyTo); err != nil {
+	if _, err := s.untouchable(turn, c); err != nil {
+		return err
+	}
+	if err := s.stillAsked(turn); err != nil { // the turn can have taken long
 		return err
 	}
 	sent, err := do(turn)

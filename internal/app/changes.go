@@ -45,7 +45,7 @@ const (
 // read list after a cursor, waiting up to WaitSeconds for one. An empty
 // cursor gives the cursor of now.
 func (s *Service) Changes(ctx context.Context, g Grant, account string, q ChangesQuery) (view ChangesView, err error) {
-	c, err := s.enter("changes", g, account, need{scope: ScopeRead, chats: true})
+	c, err := s.enter("changes", g, account, "")
 	g = c.g
 	a := c.a
 	defer func() {

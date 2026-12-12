@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -43,15 +44,12 @@ func (g Grant) sendable(chat string) bool {
 // it goes out and goes out under the journal's identifier, so a repeated
 // key, or a retry after a lost answer, never sends a second copy.
 func (s *Service) ChatSend(ctx context.Context, g Grant, account, chat string, in ChatSendRequest) (res ActionResult, err error) {
-	c, err := s.enter("chat send", g, account, sending(ScopeSend, chat))
+	c, err := s.enter("chat send", g, account, chat)
 	defer func() {
 		c.done(err, "chat", chat, "reply_to", in.ReplyTo, "action", res.ActionID, "sent", res.MessageID,
 			"repeated", res.Repeated, "state", res.State)
 	}()
 	if err != nil {
-		return ActionResult{}, err
-	}
-	if err := s.reserved(ctx, c.a, chat, nil, in.ReplyTo); err != nil {
 		return ActionResult{}, err
 	}
 	if strings.TrimSpace(in.Text) == "" {
@@ -80,18 +78,17 @@ func (s *Service) ChatSend(ctx context.Context, g Grant, account, chat string, i
 		}
 		o.SendAs = in.SendAs
 	}
-	preview := messageFacts(in.SendAs, in.Buttons) + strings.Join(func() []string {
+	preview := messageFacts(in) + strings.Join(func() []string {
 		var out []string
 		for _, p := range parts {
 			out = append(out, p.Text)
 		}
 		return out
 	}(), "\n\n")
-	if parked, err := s.park(ctx, c.g, c.a, "send", chat, in, preview); err != nil || parked != nil {
-		if parked != nil {
-			res = ActionResult{State: PendingApproval, Chat: chat, ApprovalID: parked.ID, Expires: parked.Expires}
-		}
-		return res, err
+	c.on(nil, in.ReplyTo)
+	parked, err := s.gate(ctx, c, in, preview)
+	if err != nil || parked != nil {
+		return parkedAction(c, parked), err
 	}
 	request := struct {
 		Text    string
@@ -101,7 +98,7 @@ func (s *Service) ChatSend(ctx context.Context, g Grant, account, chat string, i
 		Format  string               `json:",omitempty"`
 		SendAs  string               `json:",omitempty"`
 	}{in.Text, in.ReplyTo, in.SendAt, in.Buttons, in.Format, in.SendAs}
-	return s.journaled(ctx, g, c.a, "message", chat, in.IdempotencyKey, request, func(id int64) (ActionResult, error) {
+	return s.journaled(ctx, c, "message", in.IdempotencyKey, request, func(id int64) (ActionResult, error) {
 		// The parts go out one after another under identifiers derived from
 		// the journal's, so a retry finds the parts already sent.
 		var ids []int
@@ -120,7 +117,7 @@ func (s *Service) ChatSend(ctx context.Context, g Grant, account, chat string, i
 				return partial(ids, len(parts)), err
 			}
 			msgID := 0
-			err := s.inChat(ctx, c.a, chat, nil, po.ReplyTo, func(ctx context.Context) (_ []int, err error) {
+			err := s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
 				msgID, err = s.writer(c.a).SendTo(ctx, c.a, chat, id+int64(i), part.Text, po)
 				return sentNow(in.SendAt, msgID), err
 			})
@@ -138,13 +135,27 @@ func (s *Service) ChatSend(ctx context.Context, g Grant, account, chat string, i
 
 // messageFacts says, a line each, what the owner has to know of a message
 // besides its text. They go before the text: a long one is cut off.
-func messageFacts(sendAs string, buttons [][]engine.OutButton) string {
+func messageFacts(in ChatSendRequest) string {
 	facts := ""
-	if sendAs != "" {
-		facts += "[as " + sendAs + "]\n"
+	add := func(format string, args ...any) { facts += "[" + fmt.Sprintf(format, args...) + "]\n" }
+	if in.ReplyTo != 0 {
+		add("answers message %d", in.ReplyTo)
 	}
-	if len(buttons) > 0 {
-		facts += "[with buttons]\n"
+	if !in.SendAt.IsZero() {
+		add("to be sent %s", showValue(in.SendAt))
+	}
+	for _, row := range in.Buttons {
+		for _, b := range row {
+			if b.URL != "" {
+				add("the button %q opens %s", cut(b.Text, maxButtonText), cut(b.URL, 200))
+			}
+		}
+	}
+	if in.SendAs != "" {
+		add("as %s", in.SendAs)
+	}
+	if len(in.Buttons) > 0 {
+		add("with buttons")
 	}
 	return facts
 }

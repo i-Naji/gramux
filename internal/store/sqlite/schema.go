@@ -89,6 +89,13 @@ CREATE TRIGGER chat_changed AFTER UPDATE OF kind,unread,marked,folder ON chat
  ON CONFLICT(user_id,kind) DO UPDATE SET total=total+1,unread=unread+excluded.unread,archived=archived+excluded.archived;
 END;
 
+-- Which chat each file came from that the service saved.
+CREATE TABLE file (
+	tenant TEXT NOT NULL, account TEXT NOT NULL, name TEXT NOT NULL, chat TEXT NOT NULL,
+	bytes INTEGER NOT NULL, created INTEGER NOT NULL,
+	PRIMARY KEY (tenant, account, name)
+);
+
 -- What agents did, what was refused, and what counts against their limits.
 CREATE TABLE bot_action (
 	id TEXT PRIMARY KEY, tenant TEXT NOT NULL, account TEXT NOT NULL, caller TEXT NOT NULL,

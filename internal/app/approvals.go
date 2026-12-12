@@ -6,12 +6,10 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 
@@ -22,115 +20,6 @@ import (
 
 // PendingApproval is the state of a write that waits for the owner.
 const PendingApproval = "pending_approval"
-
-type approvedKey struct{}
-
-// approved marks a call carried out after the owner approved it: its
-// payload must hash as the approved one did.
-type approved struct{ approval.Request }
-
-func payloadHash(action string, a engine.Account, chat string, payload any) (string, error) {
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256([]byte(action + "\x00" + a.String() + "\x00" + chat + "\x00" + string(raw)))
-	return hex.EncodeToString(sum[:]), nil
-}
-
-// gated reports whether the grant makes a write wait for approval.
-func gated(g Grant, action, chat string) bool {
-	if !slices.Contains(g.Approve, action) {
-		return false
-	}
-	// Managing the account itself (contacts, folders, profile) names no
-	// chat, and always waits.
-	return len(g.ApproveChats) == 0 || chat == "" || slices.Contains(g.ApproveChats, chat)
-}
-
-// Parked is what a gated write answers: its approval and until when the
-// owner may decide.
-type Parked struct {
-	ID      string
-	Expires time.Time
-}
-
-// park holds a gated write for the owner's approval and posts its card. It
-// returns nil when the write may go ahead: it is not gated, or it is the
-// approved write itself.
-func (s *Service) park(ctx context.Context, g Grant, a engine.Account, action, chat string, payload any, preview string) (*Parked, error) {
-	if !gated(g, action, chat) {
-		return nil, nil
-	}
-	hash, err := payloadHash(action, a, chat, payload)
-	if err != nil {
-		return nil, err
-	}
-	if m, ok := ctx.Value(approvedKey{}).(approved); ok && subtle.ConstantTimeCompare([]byte(m.PayloadHash), []byte(hash)) == 1 {
-		return nil, nil
-	}
-	// The approval belongs to the caller's credential and to all that its
-	// access allows, also when this request works with less of it.
-	p, _ := PrincipalFrom(ctx)
-	if p.Credential == "" {
-		return nil, ErrForbidden
-	}
-	digest := GrantDigest(p.Grant)
-	saved := s.ApprovalsInSaved && !s.Bots[a]
-	owner := ""
-	bot, hasBot := s.ApprovalBots[a.Tenant]
-	switch {
-	case s.Approvals == nil:
-		return nil, fmt.Errorf("%w: this write needs the owner's approval, and approvals are not set up", ErrUnsupported)
-	case saved:
-		if owner = s.ownChat(ctx, a); owner == "" {
-			return nil, fmt.Errorf("%w: this write needs approval in Saved Messages, which cannot be reached now", engine.ErrUnavailable)
-		}
-	case !hasBot || s.BotWriter == nil || s.BotStore == nil:
-		return nil, fmt.Errorf("%w: this write needs the owner's approval, and no approval bot is running", ErrUnsupported)
-	default:
-		var ok bool
-		if owner, ok, err = s.BotStore.Owner(ctx, bot); err != nil {
-			return nil, err
-		} else if !ok {
-			return nil, fmt.Errorf("%w: this write needs approval, but the approval bot %s has no paired owner", ErrUnsupported, bot.User)
-		}
-	}
-	rawPayload, err := json.Marshal(payload)
-	if err != nil {
-		return nil, err
-	}
-	rawGrant, err := json.Marshal(g)
-	if err != nil {
-		return nil, err
-	}
-	window := s.ApprovalWindow
-	if window <= 0 {
-		window = 10 * time.Minute
-	}
-	// The same write asked again while it waits waits for the same card.
-	r, made, ended, err := s.Approvals.Ask(ctx, approval.Request{Tenant: a.Tenant, Account: a.User, Caller: g.Name, Action: action, Chat: chat,
-		Payload: string(rawPayload), PayloadHash: hash, Grant: string(rawGrant), Expires: s.Now().Add(window).UTC().Truncate(time.Second),
-		Credential: p.Credential, GrantDigest: digest})
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", engine.ErrNotSent, err)
-	}
-	if ended != nil {
-		s.closeUnanswered(ctx, *ended)
-	}
-	if !made {
-		return &Parked{ID: r.ID, Expires: r.Expires}, nil
-	}
-	cardAccount := bot
-	if saved {
-		cardAccount = a
-	}
-	if err := s.postCard(ctx, r, cardAccount, owner, approvalCard(r, preview)); err != nil {
-		return nil, err
-	}
-	s.audit("approval requested", g, a, nil, "chat", chat, "action", r.ID)
-	return &Parked{ID: r.ID, Expires: r.Expires}, nil
-}
 
 // cardTime bounds posting a card, the wait for its turn included.
 const cardTime = 20 * time.Second
@@ -196,15 +85,6 @@ func (s *Service) postCard(ctx context.Context, r approval.Request, card engine.
 func cardRandomID(id string) int64 {
 	sum := sha256.Sum256([]byte("card:" + id))
 	return int64(binary.BigEndian.Uint64(sum[:8]) &^ (1 << 63))
-}
-
-func approvalCard(r approval.Request, preview string) string {
-	verb := map[string]string{"send": "send to", "edit": "edit a message in", "delete": "delete messages in", "react": "react in"}[r.Action]
-	if r := []rune(preview); len(r) > 600 {
-		preview = string(r[:600]) + "…"
-	}
-	return fmt.Sprintf("🔐 Approval needed\nAccess: %s · account %s\nAction: %s %s\n\n%s\n\nExpires %s UTC · id %s",
-		r.Caller, r.Account, verb, r.Chat, preview, r.Expires.UTC().Format("15:04"), r.ID)
 }
 
 // HandlePress takes a press of a button on one of the service's own cards: an
@@ -288,6 +168,7 @@ func (s *Service) decide(ctx context.Context, r approval.Request, yes bool) erro
 			return s.expire(ctx, r) // decided by another answer, or too late
 		}
 		s.audit("approval denied", g, a, ErrForbidden, "chat", r.Chat, "action", r.ID)
+		s.unstage(r.ID)
 		s.editCard(ctx, r, "❌ Denied. Nothing was done.")
 		return nil
 	}
@@ -307,13 +188,18 @@ func (s *Service) decide(ctx context.Context, r approval.Request, yes bool) erro
 
 // carryOutApproved does what was approved and tells the owner what came of it.
 func (s *Service) carryOutApproved(ctx context.Context, g Grant, a engine.Account, r approval.Request) {
+	defer s.unstage(r.ID)
 	// Carried out within a call's time, like any agent's call: a flood
 	// wait longer than that comes back as an error instead of a silent
 	// wait.
-	run, cancel := context.WithTimeout(context.WithValue(ctx, approvedKey{}, approved{r}), carryOutTime)
+	h, unread := heldOf(r)
+	run, cancel := context.WithTimeout(context.WithValue(ctx, approvedKey{}, approved{r, h}), carryOutTime)
 	defer cancel()
 	var result any
 	err := s.stillAsked(run)
+	if err == nil {
+		err = unread
+	}
 	if err == nil {
 		// Sending can wait for the account to connect: say so at once.
 		s.editCard(ctx, r, "⏳ Approved, sending…")
@@ -336,6 +222,8 @@ func (s *Service) carryOutApproved(ctx context.Context, g Grant, a engine.Accoun
 		finish(err, approval.Failed, string(raw), ActionPartly, "⚠️ Stopped: "+part.count()+", because "+part.why()+".")
 	case errors.Is(err, ErrAccessEnded):
 		finish(err, approval.Failed, "", approval.AccessEnded, "🚫 Nothing was done: "+whyEnded(r.Credential)+".")
+	case isChanged(err):
+		finish(err, approval.Failed, "", approval.Changed, "🚫 Nothing was done: what was approved is not what would be done now. The agent can ask again.")
 	case errors.Is(err, errUnchecked):
 		finish(err, approval.Failed, "", Code(err), "⚠️ Approved, but nothing was sent: whether the access still stands could not be checked. The agent can ask again.")
 	case err != nil:
@@ -374,49 +262,6 @@ func (s *Service) stillAsked(ctx context.Context) (err error) {
 	return err
 }
 
-// carryOut runs the approved request as its caller asked for it.
-func (s *Service) carryOut(ctx context.Context, g Grant, r approval.Request) (any, error) {
-	switch r.Action {
-	case "send":
-		var in ChatSendRequest
-		if err := json.Unmarshal([]byte(r.Payload), &in); err != nil {
-			return nil, err
-		}
-		return s.ChatSend(ctx, g, r.Account, r.Chat, in)
-	case "edit":
-		var in struct {
-			Message int
-			Edit    EditRequest
-		}
-		if err := json.Unmarshal([]byte(r.Payload), &in); err != nil {
-			return nil, err
-		}
-		return s.ChatEdit(ctx, g, r.Account, r.Chat, in.Message, in.Edit)
-	case "delete":
-		var in DeleteRequest
-		if err := json.Unmarshal([]byte(r.Payload), &in); err != nil {
-			return nil, err
-		}
-		return s.ChatDelete(ctx, g, r.Account, r.Chat, in)
-	case "react":
-		var in struct {
-			Message int
-			React   ReactRequest
-		}
-		if err := json.Unmarshal([]byte(r.Payload), &in); err != nil {
-			return nil, err
-		}
-		return s.ChatReact(ctx, g, r.Account, r.Chat, in.Message, in.React)
-	case "admin":
-		var op engine.AdminOp
-		if err := json.Unmarshal([]byte(r.Payload), &op); err != nil {
-			return nil, err
-		}
-		return s.Admin(ctx, g, r.Account, op)
-	}
-	return nil, fmt.Errorf("unknown approval action %q", r.Action)
-}
-
 func (s *Service) editCard(ctx context.Context, r approval.Request, outcome string) {
 	if r.CardMessage == 0 {
 		return
@@ -449,6 +294,7 @@ func (s *Service) expire(ctx context.Context, r approval.Request) error {
 // closeUnanswered records that a request ended before the owner answered, and
 // says so on its card.
 func (s *Service) closeUnanswered(ctx context.Context, r approval.Request) {
+	s.unstage(r.ID)
 	var g Grant
 	_ = json.Unmarshal([]byte(r.Grant), &g)
 	cause := ErrForbidden
@@ -499,6 +345,7 @@ func (s *Service) SweepApprovals(ctx context.Context) {
 	if s.ApprovalsInSaved {
 		s.readAnswers(ctx)
 	}
+	defer s.sweepStaging(ctx)
 	late, err := s.Approvals.Overdue(ctx)
 	if err != nil {
 		s.logWarn("expired approvals not read", "err", err)
@@ -692,7 +539,7 @@ func (s *Service) logInfo(msg string, args ...any) {
 // clientRequest is a pending request of the caller's, for its own client
 // to ask the person about.
 func (s *Service) clientRequest(ctx context.Context, g Grant, id string) (approval.Request, error) {
-	if !s.ApprovalsByClient || s.Approvals == nil {
+	if p, _ := PrincipalFrom(ctx); s.Approvals == nil || s.ApprovalsByClient == nil || !s.ApprovalsByClient(p) {
 		return approval.Request{}, ErrUnsupported
 	}
 	r, err := s.Approvals.Get(ctx, id)
@@ -715,19 +562,15 @@ func (s *Service) ApprovalPrompt(ctx context.Context, g Grant, id string) (strin
 	if err != nil {
 		return "", err
 	}
-	what := r.Payload
-	var p struct {
-		Text, Caption string
-		SendAs        string `json:"send_as"`
-		Buttons       [][]engine.OutButton
+	h, err := heldOf(r)
+	if err != nil {
+		return "", err
 	}
-	if json.Unmarshal([]byte(r.Payload), &p) == nil && (p.Text != "" || p.Caption != "") {
-		what = messageFacts(p.SendAs, p.Buttons) + p.Text + p.Caption
+	where := ""
+	if r.Chat != "" {
+		where = ", in " + r.Chat
 	}
-	if rs := []rune(what); len(rs) > 600 {
-		what = string(rs[:600]) + "…"
-	}
-	return fmt.Sprintf("Gramux: %s wants to %s on account %s, in %s:\n\n%s\n\nApprove it?", r.Caller, r.Action, r.Account, r.Chat, what), nil
+	return fmt.Sprintf("Gramux: %s wants this on account %s%s: %s\n\n%s\n\nApprove it?", r.Caller, r.Account, where, r.Action, cut(h.Shown, maxShown)), nil
 }
 
 // DecideAsClient takes the person's answer given in the caller's own

@@ -40,7 +40,7 @@ type FoundView struct {
 
 // ContactList returns the account's contacts.
 func (s *Service) ContactList(ctx context.Context, g Grant, account string) (view ContactsView, err error) {
-	c, err := s.enter("contacts", g, account, need{scope: ScopeContacts, chats: true})
+	c, err := s.enter("contacts", g, account, "")
 	a := c.a
 	defer func() { c.done(err, "contacts", len(view.Contacts)) }()
 	if err != nil {
@@ -55,7 +55,7 @@ func (s *Service) ContactList(ctx context.Context, g Grant, account string) (vie
 
 // FindChats finds people, groups and channels by name, on Telegram.
 func (s *Service) FindChats(ctx context.Context, g Grant, account string, q FindQuery) (view FoundView, err error) {
-	c, err := s.enter("find chats", g, account, need{scope: ScopeChats, chats: true})
+	c, err := s.enter("find chats", g, account, "")
 	a := c.a
 	defer func() { c.done(err, "found", len(view.Chats)) }()
 	if err != nil {
@@ -81,7 +81,7 @@ func (s *Service) FindChats(ctx context.Context, g Grant, account string, q Find
 
 // ResolveName looks up a public username.
 func (s *Service) ResolveName(ctx context.Context, g Grant, account, name string) (found engine.Found, err error) {
-	c, err := s.enter("resolve name", g, account, need{scope: ScopeChats, chats: true})
+	c, err := s.enter("resolve name", g, account, "")
 	a := c.a
 	defer func() { c.done(err, "found", found.ID) }()
 	if err != nil {

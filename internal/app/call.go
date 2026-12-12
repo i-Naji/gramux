@@ -1,17 +1,13 @@
 package app
 
 import (
+	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
 )
-
-// botTools are the use cases a bot account supports so far. Reading from
-// the bot's own store and writing as the bot come next.
-var botTools = map[string]bool{"chat read": true, "chat list": true, "chat wait": true,
-	"chat send": true, "chat edit": true, "chat delete": true, "chat react": true, "bot presses": true, "commands set": true,
-	"chat send file": true, "poll send": true, "bot events": true, "inline answer": true, "join decide": true}
 
 // list names which of a grant's chat lists a call's chat must be on.
 type list int
@@ -22,61 +18,107 @@ const (
 	sendList      // SendTo
 )
 
-// need is what a call needs from its grant and from the service.
-type need struct {
-	scope string
-	chat  string
-	on    list
-	// chats is true for a call that uses the engine's chats.
-	chats bool
-}
-
-// reading is a call on a chat of the read list.
-func reading(scope, chat string) need {
-	return need{scope: scope, chat: chat, on: readList, chats: true}
-}
-
-// sending is a call on a chat of the send list.
-func sending(scope, chat string) need {
-	return need{scope: scope, chat: chat, on: sendList, chats: true}
-}
-
 // call is one use case under way.
 type call struct {
-	s     *Service
-	what  string
-	g     Grant
-	a     engine.Account
-	began time.Time
+	s    *Service
+	what string
+	op   operation
+	g    Grant // with the chats that its names stand for
+	a    engine.Account
+	// target is the chat or the bot's name, as it was checked.
+	target string
+	began  time.Time
+
+	// What a write touches besides its target: see gate.
+	touched []touched
+	bot     string           // a bot that takes part, by name
+	files   []engine.OutFile // what it sends
+	passed  bool             // the gate let it through
 }
 
-// enter starts a use case. It checks, in this order, the grant's scope and
-// account, the chat's form and its place on the grant's list, and that the
-// engine is there. The call it returns writes the log line on done,
-// whatever the outcome.
-func (s *Service) enter(what string, g Grant, account string, n need) (*call, error) {
-	c := &call{s: s, what: what, g: g, a: engine.Account{Tenant: g.Tenant, User: account}, began: time.Now()}
-	if !g.Can(n.scope) || !g.account(account) || !s.Accounts[c.a] {
+// touched are messages of a chat that a write names or answers.
+type touched struct {
+	chat     string
+	messages []int
+	replyTo  int
+}
+
+// on says which messages of its chat a write names, and which it answers.
+func (c *call) on(messages []int, replyTo int) {
+	c.touched = append(c.touched, touched{c.target, messages, replyTo})
+}
+
+// enter starts a use case by its name in operations, on a chat or with a bot
+// where it has one. It checks, in this order, that there is such an operation,
+// the grant's scope and account, the target's form and its place on the
+// grant's list, and that the engine is there. The call it returns writes the
+// log line on done, whatever the outcome.
+func (s *Service) enter(what string, g Grant, account, target string) (*call, error) {
+	op, err := lookup(what)
+	c := &call{s: s, what: what, op: op, g: g, a: engine.Account{Tenant: g.Tenant, User: account}, target: target, began: time.Now()}
+	if err != nil {
+		return c, err
+	}
+	if !g.Can(op.Scope) || !g.account(account) || !s.Accounts[c.a] {
 		return c, ErrForbidden
 	}
-	if s.Bots[c.a] && (!botTools[what] || s.BotStore == nil) {
+	if s.Bots[c.a] && op.Target != botTarget && (!op.bot || s.BotStore == nil) {
 		return c, fmt.Errorf("%w: %s is a bot account, and bots cannot use %s yet", ErrUnsupported, account, what)
 	}
 	// Aliases on the grant's lists, "me" and "@username", stand for the chats they resolved to.
 	c.g = s.withAliases(g, c.a)
 	g = c.g
-	if n.on != noChat {
-		if !chatID.MatchString(n.chat) {
+	switch op.Target {
+	case chatTarget:
+		if !chatID.MatchString(target) {
 			return c, bad("chat", "is an id from the chat list, such as user:123")
 		}
-		if (n.on == readList && !g.readable(n.chat)) || (n.on == sendList && !g.sendable(n.chat)) {
+		if (op.list == readList && !g.readable(target)) || (op.list == sendList && !g.sendable(target)) {
 			return c, ErrForbidden
 		}
+	case botTarget:
+		name, err := botNamed(g, target)
+		if name != "" {
+			c.target, c.bot = name, name
+		}
+		if err != nil {
+			return c, err
+		}
 	}
-	if n.chats && s.Chats == nil {
+	if !op.bare && s.Chats == nil || op.Target == botTarget && s.Actions == nil {
 		return c, ErrUnsupported
 	}
 	return c, nil
+}
+
+// botNamed is the name of a bot that the grant lists, as it is compared.
+func botNamed(g Grant, bot string) (string, error) {
+	name := strings.ToLower(strings.TrimSpace(bot))
+	if !strings.HasPrefix(name, "@") {
+		name = "@" + name
+	}
+	if !botUsername.MatchString(name) {
+		return "", bad("bot", "%q is not a bot username", bot)
+	}
+	if !g.bot(name) {
+		return name, ErrForbidden
+	}
+	return name, nil
+}
+
+// perform makes the request of a write to Telegram. It is refused unless the
+// gate let the call through. In the person's own Saved Messages it waits for
+// its turn and looks again what it touches: see inTurn. do returns the numbers
+// of the messages it sent.
+func (s *Service) perform(ctx context.Context, c *call, do func(ctx context.Context) (sent []int, err error)) error {
+	if !c.passed {
+		return fmt.Errorf("%w: %w: %s", engine.ErrNotSent, errOperation, c.what)
+	}
+	if c.op.Target != chatTarget {
+		_, err := do(ctx)
+		return err
+	}
+	return s.inTurn(ctx, c, do)
 }
 
 // done writes the call's log line: its outcome, how long it took, and the

@@ -21,6 +21,10 @@ const folderPrefix = "folder:"
 // folderTTL is how long a folder's chats are taken as known.
 const folderTTL = time.Minute
 
+// folderGrace is how long what a folder stood for counts while it cannot be read
+// again. What the owner changed in it meanwhile is not known.
+const folderGrace = 5 * time.Minute
+
 // IsFolder reports whether a list entry names a folder by its title.
 func IsFolder(c string) bool {
 	name, ok := strings.CutPrefix(c, folderPrefix)
@@ -54,10 +58,7 @@ func (s *Service) ResolveFolders(ctx context.Context, g Grant, account string) {
 	if len(names) == 0 || !g.account(account) || !s.Accounts[a] {
 		return
 	}
-	now := time.Now()
-	if s.Now != nil {
-		now = s.Now()
-	}
+	now := s.now()
 	var stale []string
 	for _, name := range names {
 		if v, ok := s.folders.Load(aliasKey{a, name}); !ok || now.Sub(v.(folderMembers).at) >= folderTTL {
@@ -91,9 +92,7 @@ func (s *Service) ResolveFolders(ctx context.Context, g Grant, account string) {
 	}
 	for _, name := range stale {
 		title := strings.TrimPrefix(name, folderPrefix)
-		i := slices.IndexFunc(list, func(f engine.Folder) bool {
-			return strings.ToLower(strings.TrimSpace(f.Title)) == strings.TrimSpace(title)
-		})
+		i := slices.IndexFunc(list, func(f engine.Folder) bool { return folderTitle(f.Title) == folderTitle(title) })
 		if i < 0 {
 			var titles []string
 			for _, f := range list {
@@ -148,11 +147,108 @@ func (s *Service) expandFolder(ctx context.Context, a engine.Account, f engine.F
 	return out, problem
 }
 
+// now is the service's time.
+func (s *Service) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+// foldersInUse are the titles of the folders that any access goes by on an
+// account, as they are compared: who can change one of them decides what those
+// accesses may do.
+func (s *Service) foldersInUse(g Grant, a engine.Account) map[string]bool {
+	grants := []Grant{g}
+	if s.Accesses != nil {
+		grants = append(grants, s.Accesses()...)
+	}
+	titles := map[string]bool{}
+	for _, g := range grants {
+		if g.Tenant == a.Tenant && g.account(a.User) {
+			for _, name := range g.Folders() {
+				titles[folderTitle(strings.TrimPrefix(name, folderPrefix))] = true
+			}
+		}
+	}
+	return titles
+}
+
+// folderTitle is a title as it is compared.
+func folderTitle(title string) string { return strings.ToLower(strings.TrimSpace(title)) }
+
+// checkFolder refuses a change to a folder that an access goes by, and one that
+// gives a folder such a title.
+func (s *Service) checkFolder(ctx context.Context, g Grant, a engine.Account, op engine.AdminOp) error {
+	inUse := s.foldersInUse(g, a)
+	if len(inUse) == 0 {
+		return nil
+	}
+	if inUse[folderTitle(op.Title)] {
+		return errFolder
+	}
+	if op.Op == "folder_create" {
+		return nil
+	}
+	reader, ok := s.Chats.(engine.Folders)
+	if !ok {
+		return ErrUnsupported
+	}
+	list, err := reader.Folders(ctx, a)
+	if err != nil {
+		if !notApplied(err) {
+			err = fmt.Errorf("%w: %w", engine.ErrNotSent, err)
+		}
+		return err
+	}
+	i := slices.IndexFunc(list, func(f engine.Folder) bool { return f.ID == op.FolderID })
+	if i < 0 {
+		return fmt.Errorf("%w: the account has no folder %d", engine.ErrNotFound, op.FolderID)
+	}
+	if inUse[folderTitle(list[i].Title)] {
+		return errFolder
+	}
+	return nil
+}
+
+// checkKinds refuses a step that moves chats into or out of a folder that an
+// access goes by: one that takes in chats by kind, and leaves out those that by
+// tells, such as the muted ones.
+func (s *Service) checkKinds(ctx context.Context, g Grant, a engine.Account, by func(engine.Folder) bool) error {
+	inUse := s.foldersInUse(g, a)
+	reader, ok := s.Chats.(engine.Folders)
+	if len(inUse) == 0 || !ok {
+		return nil
+	}
+	list, err := reader.Folders(ctx, a)
+	if err != nil {
+		if !notApplied(err) {
+			err = fmt.Errorf("%w: %w", engine.ErrNotSent, err)
+		}
+		return err
+	}
+	for _, f := range list {
+		if f.ByKind() && by(f) && inUse[folderTitle(f.Title)] {
+			return errFolder
+		}
+	}
+	return nil
+}
+
+var errFolder = fmt.Errorf("%w: an access goes by that folder", ErrForbidden)
+
 // folderChats is what a folder on the grant's lists stands for now.
 func (s *Service) folderChats(a engine.Account, entry string) (folderMembers, bool) {
 	v, ok := s.folders.Load(aliasKey{a, aliasKeyOf(entry)})
 	if !ok {
 		return folderMembers{}, false
 	}
-	return v.(folderMembers), true
+	m := v.(folderMembers)
+	if s.now().Sub(m.at) > folderGrace {
+		m.chats = nil
+		if m.problem == "" {
+			m.problem = "the folder was not read for some time"
+		}
+	}
+	return m, true
 }

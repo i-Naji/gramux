@@ -2,6 +2,9 @@ package gotd
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -341,7 +344,30 @@ func inlineResult(rc tg.BotInlineResultClass) engine.InlineResult {
 	if m, ok := rc.GetSendMessage().(interface{ GetMessage() string }); ok {
 		out.Text = m.GetMessage()
 	}
+	out.Digest = digestOf(rc, out)
 	return out
+}
+
+// digestOf stands for what a result would send: its words, buttons and links,
+// and which photo or file it carries. References that Telegram renews between
+// two queries are left out.
+func digestOf(rc tg.BotInlineResultClass, shown engine.InlineResult) string {
+	sum := sha256.New()
+	enc := json.NewEncoder(sum)
+	_ = enc.Encode(shown)
+	_ = enc.Encode(rc.GetSendMessage())
+	switch v := rc.(type) {
+	case *tg.BotInlineResult:
+		_ = enc.Encode([]any{v.URL, v.Thumb, v.Content})
+	case *tg.BotInlineMediaResult:
+		if p, ok := v.Photo.(*tg.Photo); ok {
+			_ = enc.Encode(p.ID)
+		}
+		if d, ok := v.Document.(*tg.Document); ok {
+			_ = enc.Encode(d.ID)
+		}
+	}
+	return hex.EncodeToString(sum.Sum(nil))
 }
 
 // InlineQuery implements engine.Inline with messages.getInlineBotResults.
@@ -362,7 +388,7 @@ func (e *Engine) InlineQuery(ctx context.Context, a engine.Account, chatID, bot,
 }
 
 // SendInline implements engine.Inline with messages.sendInlineBotResult.
-func (e *Engine) SendInline(ctx context.Context, a engine.Account, chatID string, id int64, bot, query, resultID, title string, o engine.SendOptions) (int, error) {
+func (e *Engine) SendInline(ctx context.Context, a engine.Account, chatID string, id int64, bot, query, resultID, title, digest string, o engine.SendOptions) (int, error) {
 	_, in, err := e.sendTarget(ctx, a, chatID)
 	if err != nil {
 		return 0, err
@@ -373,7 +399,7 @@ func (e *Engine) SendInline(ctx context.Context, a engine.Account, chatID string
 	}
 	offered := slices.ContainsFunc(res.Results, func(rc tg.BotInlineResultClass) bool {
 		r := inlineResult(rc)
-		return r.ID == resultID && r.Title == title
+		return r.ID == resultID && r.Title == title && (digest == "" || digest == r.Digest)
 	})
 	if !offered {
 		return 0, fmt.Errorf("%w: %s no longer offers the result %q titled %q", engine.ErrNotSent, bot, resultID, title)

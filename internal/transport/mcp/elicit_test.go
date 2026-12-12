@@ -17,7 +17,8 @@ func gatedWorld(t *testing.T, byClient bool) *World {
 	t.Helper()
 	w := New(t)
 	w.Service.Approvals = approval.New(w.DB, w.Service.Now)
-	w.Service.ApprovalsInSaved, w.Service.ApprovalsByClient = true, byClient
+	w.Service.ApprovalsInSaved = true
+	w.Service.ApprovalsByClient = func(app.Principal) bool { return byClient }
 	w.Engine.ExtraChats = append(w.Engine.ExtraChats, engine.Chat{ID: "user:500", Kind: "user", Title: "Saved Messages"})
 	w.Grants["gated-token"] = app.Grant{Name: "gated", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats, app.ScopeSend},
 		SendTo: []string{"user:502", "user:500"}, Approve: []string{"send"}}

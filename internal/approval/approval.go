@@ -29,6 +29,8 @@ const (
 const (
 	// AccessEnded: the access that asked is no longer what it was.
 	AccessEnded = "access_ended"
+	// Changed: what would have been done was not what was approved.
+	Changed = "changed"
 	// AskedAgain: an equal, newer request took its place in an upgrade. Its
 	// card does not say so yet.
 	AskedAgain = "asked_again"
@@ -59,6 +61,11 @@ type Request struct {
 	// Both are empty in a request from before they were kept.
 	Credential  string `json:"-"`
 	GrantDigest string `json:"-"`
+}
+
+// Open reports whether something is still to come of the request.
+func (r Request) Open() bool {
+	return r.State == Pending || r.State == Approved && r.Result == "" && r.Reason == ""
 }
 
 // Store keeps requests in the service database.

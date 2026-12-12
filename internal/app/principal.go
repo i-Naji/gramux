@@ -117,18 +117,24 @@ func GrantDigest(g Grant) string {
 // error is ErrAccessEnded only when the access did end; any other says that it
 // is not known.
 func stands(ctx context.Context, auth Authority, tenant, credential, digest string) error {
+	_, err := standing(ctx, auth, tenant, credential, digest)
+	return err
+}
+
+// standing is stands that also returns what the access allows now.
+func standing(ctx context.Context, auth Authority, tenant, credential, digest string) (Grant, error) {
 	if auth == nil || credential == "" {
-		return ErrAccessEnded
+		return Grant{}, ErrAccessEnded
 	}
 	g, err := auth.Current(ctx, tenant, credential)
 	var expired *ExpiredError
 	switch {
 	case err == nil && GrantDigest(g) == digest:
-		return nil
+		return g, nil
 	case err == nil, errors.Is(err, ErrUnknownToken), errors.As(err, &expired):
-		return ErrAccessEnded
+		return Grant{}, ErrAccessEnded
 	}
-	return fmt.Errorf("%w: %w", errUnchecked, err)
+	return Grant{}, fmt.Errorf("%w: %w", errUnchecked, err)
 }
 
 // whyEnded tells a person why nothing more is done for an access.

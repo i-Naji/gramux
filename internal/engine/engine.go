@@ -68,12 +68,16 @@ type BotChat interface {
 	SendToBot(ctx context.Context, a Account, bot string, id int64, text string) (msgID int, err error)
 	// StartBot sends /start, with a start parameter when param is set.
 	StartBot(ctx context.Context, a Account, bot string, id int64, param string) (msgID int, err error)
+	// FindButton looks at the button that PressButton would press, without
+	// pressing it. Its errors are those of PressButton.
+	FindButton(ctx context.Context, a Account, bot string, msgID, row, col int, expect string) (Button, error)
 	// PressButton presses the callback button at row and col of a message,
-	// if its text is still expect. ErrNotFound: no such message or button.
+	// if its text is still expect and, when digest is set, if it still has
+	// the digest that FindButton gave. ErrNotFound: no such message or button.
 	// ErrRejected: the button changed, or it is not a callback button.
 	// ErrReserved: it is a button of one of the service's approval cards,
 	// whichever bot shows it.
-	PressButton(ctx context.Context, a Account, bot string, msgID, row, col int, expect string) (CallbackAnswer, error)
+	PressButton(ctx context.Context, a Account, bot string, msgID, row, col int, expect, digest string) (CallbackAnswer, error)
 }
 
 // ChatList is the account's list of chats, kept locally as TDLib keeps it.
@@ -296,9 +300,10 @@ type Polls interface {
 type Inline interface {
 	// InlineQuery asks a bot what it offers for a query in a chat.
 	InlineQuery(ctx context.Context, a Account, chatID, bot, query, cursor string) (InlinePage, error)
-	// SendInline asks again and sends the result with that ID and title.
-	// When the bot no longer offers it, it is ErrNotSent.
-	SendInline(ctx context.Context, a Account, chatID string, id int64, bot, query, resultID, title string, o SendOptions) (msgID int, err error)
+	// SendInline asks again and sends the result with that ID and title, and
+	// with that digest when one is given. When the bot no longer offers it,
+	// it is ErrNotSent.
+	SendInline(ctx context.Context, a Account, chatID string, id int64, bot, query, resultID, title, digest string, o SendOptions) (msgID int, err error)
 }
 
 // Language is what Telegram does with text.

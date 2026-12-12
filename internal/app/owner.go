@@ -20,9 +20,12 @@ import (
 // ownerLine is the owner bot and the owner's chat with it.
 func (s *Service) ownerLine(ctx context.Context, g Grant, what string) (*call, string, error) {
 	bot, has := s.OwnerBots[g.Tenant]
-	c := &call{s: s, what: what, g: g, a: bot, began: time.Now()}
+	op, err := lookup(what)
+	c := &call{s: s, what: what, op: op, g: g, a: bot, began: time.Now()}
 	switch {
-	case !g.Can(ScopeOwner):
+	case err != nil:
+		return c, "", err
+	case !g.Can(op.Scope):
 		return c, "", ErrForbidden
 	case len(s.OwnerBots) == 0 || s.BotWriter == nil || s.BotStore == nil:
 		return c, "", fmt.Errorf("%w: no owner bot is running", ErrUnsupported)
@@ -37,7 +40,11 @@ func (s *Service) ownerLine(ctx context.Context, g Grant, what string) (*call, s
 		return c, "", fmt.Errorf("%w: the owner bot %s has no paired owner yet; the owner runs gramux login --account %s",
 			ErrUnsupported, bot.User, bot.User)
 	}
-	return c, owner, nil
+	c.target = owner
+	if op.write() {
+		_, err = s.gate(ctx, c, nil, "")
+	}
+	return c, owner, err
 }
 
 // OwnerMessage is a message to the owner.
@@ -65,7 +72,7 @@ func (s *Service) sendOwner(ctx context.Context, c *call, owner string, kind str
 		Text, Format string
 		Buttons      [][]engine.OutButton `json:",omitempty"`
 	}{in.Text, in.Format, in.Buttons}
-	return s.journaled(ctx, c.g, c.a, kind, owner, in.IdempotencyKey, request, func(id int64) (ActionResult, error) {
+	return s.journaled(ctx, c, kind, in.IdempotencyKey, request, func(id int64) (ActionResult, error) {
 		var ids []int
 		for i, part := range parts {
 			o := engine.SendOptions{Entities: part.Entities}

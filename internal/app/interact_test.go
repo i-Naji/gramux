@@ -228,12 +228,12 @@ func (l *losing) BotMessages(ctx context.Context, a engine.Account, bot string, 
 	return l.inner.BotMessages(ctx, a, bot, after, limit)
 }
 
-func (l *losing) PressButton(ctx context.Context, a engine.Account, bot string, msg, row, col int, expect string) (engine.CallbackAnswer, error) {
+func (l *losing) PressButton(ctx context.Context, a engine.Account, bot string, msg, row, col int, expect, digest string) (engine.CallbackAnswer, error) {
 	if l.notSent {
 		l.notSent = false
 		return engine.CallbackAnswer{}, fmt.Errorf("%w: connection reset", engine.ErrNotSent)
 	}
-	ans, err := l.inner.PressButton(ctx, a, bot, msg, row, col, expect)
+	ans, err := l.inner.PressButton(ctx, a, bot, msg, row, col, expect, digest)
 	if l.lose > 0 && err == nil {
 		l.lose--
 		return engine.CallbackAnswer{}, errors.New("connection reset")

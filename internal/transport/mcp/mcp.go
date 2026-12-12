@@ -409,7 +409,7 @@ func newHandler(svc *app.Service, idle time.Duration) *Handler {
 			key := p.Credential + "\x00" + grantKey(g) + choice + fmt.Sprint(sessions)
 			return h.servers.get(key, func() *mcp.Server {
 				s := server(svc, g, choice)
-				if sessions && svc.ApprovalsByClient {
+				if sessions && svc.ApprovalsByClient != nil && svc.ApprovalsByClient(p) {
 					s.elicit = elicitApproval(svc, g)
 				}
 				allLight := len(g.Accounts) > 0
@@ -516,7 +516,7 @@ func elicitApproval(svc *app.Service, g app.Grant) func(ctx context.Context, req
 			State string `json:"state"`
 			ID    string `json:"approval_id"`
 		}
-		if json.Unmarshal(raw, &st) != nil || st.State != "pending_approval" || st.ID == "" {
+		if json.Unmarshal(raw, &st) != nil || st.State != app.PendingApproval || st.ID == "" {
 			return v
 		}
 		ip := req.Session.InitializeParams()

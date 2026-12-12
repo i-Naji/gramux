@@ -4,6 +4,7 @@ import (
 	"context"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,7 +31,7 @@ func (h *stepped) ResolveBot(context.Context, engine.Account, string) (engine.Bo
 func (h *stepped) WatchBot(context.Context, engine.Account, string) (<-chan struct{}, func(), error) {
 	return make(chan struct{}), func() {}, nil
 }
-func (h *stepped) PressButton(context.Context, engine.Account, string, int, int, int, string) (engine.CallbackAnswer, error) {
+func (h *stepped) PressButton(context.Context, engine.Account, string, int, int, int, string, string) (engine.CallbackAnswer, error) {
 	return h.press()
 }
 
@@ -101,119 +102,130 @@ const cardBotID = 900
 // guarded counts the calls that would change something at Telegram.
 type guarded struct {
 	*fake.Engine
-	n int
+	mu sync.Mutex
+	n  int
+}
+
+func (e *guarded) count() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.n++
 }
 
 func (e *guarded) SendTo(ctx context.Context, a engine.Account, chat string, id int64, text string, o engine.SendOptions) (int, error) {
-	e.n++
+	e.count()
 	return e.Engine.SendTo(ctx, a, chat, id, text, o)
 }
 func (e *guarded) EditMessage(ctx context.Context, a engine.Account, chat string, id int, text string) error {
-	e.n++
+	e.count()
 	return e.Engine.EditMessage(ctx, a, chat, id, text)
 }
 func (e *guarded) EditFormatted(ctx context.Context, a engine.Account, chat string, id int, text string, ents []format.Entity) error {
-	e.n++
+	e.count()
 	return e.Engine.EditFormatted(ctx, a, chat, id, text, ents)
 }
 func (e *guarded) DeleteMessages(ctx context.Context, a engine.Account, chat string, ids []int) error {
-	e.n++
+	e.count()
 	return e.Engine.DeleteMessages(ctx, a, chat, ids)
 }
 func (e *guarded) Forward(ctx context.Context, a engine.Account, from string, ids []int, to string, first int64) ([]int, error) {
-	e.n++
+	e.count()
 	return e.Engine.Forward(ctx, a, from, ids, to, first)
 }
 func (e *guarded) Copy(ctx context.Context, a engine.Account, from string, ids []int, to string, first int64) ([]int, error) {
-	e.n++
+	e.count()
 	return e.Engine.Copy(ctx, a, from, ids, to, first)
 }
 func (e *guarded) React(ctx context.Context, a engine.Account, chat string, id int, emoji string) error {
-	e.n++
+	e.count()
 	return e.Engine.React(ctx, a, chat, id, emoji)
 }
 func (e *guarded) Upload(ctx context.Context, a engine.Account, chat string, f engine.OutFile) (engine.Upload, error) {
-	e.n++
+	e.count()
 	return e.Engine.Upload(ctx, a, chat, f)
 }
 func (e *guarded) SendFile(ctx context.Context, a engine.Account, chat string, id int64, up engine.Upload, caption string, o engine.SendOptions) (int, error) {
-	e.n++
+	e.count()
 	return e.Engine.SendFile(ctx, a, chat, id, up, caption, o)
 }
 func (e *guarded) SendAlbum(ctx context.Context, a engine.Account, chat string, id int64, ups []engine.Upload, caption string, o engine.SendOptions) ([]int, error) {
-	e.n++
+	e.count()
 	return e.Engine.SendAlbum(ctx, a, chat, id, ups, caption, o)
 }
 func (e *guarded) SendPoll(ctx context.Context, a engine.Account, chat string, id int64, p engine.OutPoll, o engine.SendOptions) (int, error) {
-	e.n++
+	e.count()
 	return e.Engine.SendPoll(ctx, a, chat, id, p, o)
 }
 func (e *guarded) SendCard(ctx context.Context, a engine.Account, chat string, id int64, c engine.Card, o engine.SendOptions) (int, int, error) {
-	e.n++
+	e.count()
 	return e.Engine.SendCard(ctx, a, chat, id, c, o)
 }
 func (e *guarded) SendTables(ctx context.Context, a engine.Account, chat string, id int64, ts []engine.Table, o engine.SendOptions) (int, error) {
-	e.n++
+	e.count()
 	return e.Engine.SendTables(ctx, a, chat, id, ts, o)
 }
-func (e *guarded) SendInline(ctx context.Context, a engine.Account, chat string, id int64, bot, query, result, title string, o engine.SendOptions) (int, error) {
-	e.n++
-	return e.Engine.SendInline(ctx, a, chat, id, bot, query, result, title, o)
+func (e *guarded) SendInline(ctx context.Context, a engine.Account, chat string, id int64, bot, query, result, title, digest string, o engine.SendOptions) (int, error) {
+	e.count()
+	return e.Engine.SendInline(ctx, a, chat, id, bot, query, result, title, digest, o)
 }
 func (e *guarded) SendScheduled(ctx context.Context, a engine.Account, chat string, ids []int) ([]int, error) {
-	e.n++
+	e.count()
 	return e.Engine.SendScheduled(ctx, a, chat, ids)
 }
 func (e *guarded) DropScheduled(ctx context.Context, a engine.Account, chat string, ids []int) error {
-	e.n++
+	e.count()
 	return e.Engine.DropScheduled(ctx, a, chat, ids)
 }
 func (e *guarded) SaveDraft(ctx context.Context, a engine.Account, chat, text string, replyTo int) error {
-	e.n++
+	e.count()
 	return e.Engine.SaveDraft(ctx, a, chat, text, replyTo)
 }
 func (e *guarded) ShowDoing(ctx context.Context, a engine.Account, chat, what string) error {
-	e.n++
+	e.count()
 	return e.Engine.ShowDoing(ctx, a, chat, what)
 }
 func (e *guarded) UnpinAll(ctx context.Context, a engine.Account, chat string) error {
-	e.n++
+	e.count()
 	return e.Engine.UnpinAll(ctx, a, chat)
 }
 func (e *guarded) ClosePoll(ctx context.Context, a engine.Account, chat string, id int) error {
-	e.n++
+	e.count()
 	return e.Engine.ClosePoll(ctx, a, chat, id)
 }
 func (e *guarded) Vote(ctx context.Context, a engine.Account, chat string, id int, options []int) error {
-	e.n++
+	e.count()
 	return e.Engine.Vote(ctx, a, chat, id, options)
 }
 func (e *guarded) Pin(ctx context.Context, a engine.Account, chat string, id int, unpin bool) error {
-	e.n++
+	e.count()
 	return e.Engine.Pin(ctx, a, chat, id, unpin)
 }
 func (e *guarded) Organize(ctx context.Context, a engine.Account, chat, op string, until time.Time) error {
-	e.n++
+	e.count()
 	return e.Engine.Organize(ctx, a, chat, op, until)
 }
 func (e *guarded) MarkRead(ctx context.Context, a engine.Account, chat string, upTo int) error {
-	e.n++
+	e.count()
 	return e.Engine.MarkRead(ctx, a, chat, upTo)
 }
 func (e *guarded) MarkUnread(ctx context.Context, a engine.Account, chat string) error {
-	e.n++
+	e.count()
 	return e.Engine.MarkUnread(ctx, a, chat)
 }
 func (e *guarded) Admin(ctx context.Context, a engine.Account, op engine.AdminOp) (engine.AdminResult, error) {
-	e.n++
+	e.count()
 	return e.Engine.Admin(ctx, a, op)
 }
 func (e *guarded) SendToBot(ctx context.Context, a engine.Account, bot string, id int64, text string) (int, error) {
-	e.n++
+	e.count()
 	return e.Engine.SendToBot(ctx, a, bot, id, text)
 }
+func (e *guarded) PressButton(ctx context.Context, a engine.Account, bot string, msg, row, col int, expect, digest string) (engine.CallbackAnswer, error) {
+	e.count()
+	return e.Engine.PressButton(ctx, a, bot, msg, row, col, expect, digest)
+}
 func (e *guarded) StartBot(ctx context.Context, a engine.Account, bot string, id int64, param string) (int, error) {
-	e.n++
+	e.count()
 	return e.Engine.StartBot(ctx, a, bot, id, param)
 }
 

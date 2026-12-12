@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/files"
 )
 
 // ScopeFiles allows downloading the files of messages in the chats on the
@@ -39,6 +40,8 @@ func (s *Service) fileLimit(ctx context.Context, a engine.Account, upload bool) 
 type SavedFile struct {
 	engine.FileInfo
 	Path string `json:"path"`
+	// SendPath names it for sending: "managed/…".
+	SendPath string `json:"send_path"`
 }
 
 // cleanName keeps a file name from Telegram to plain letters, digits and
@@ -76,7 +79,7 @@ func (s *Service) ViewFile(ctx context.Context, g Grant, account, chat string, m
 }
 
 func (s *Service) downloadFile(ctx context.Context, g Grant, account, chat string, msgID int, most int64) (saved SavedFile, err error) {
-	c, err := s.enter("file download", g, account, reading(ScopeFiles, chat))
+	c, err := s.enter("file download", g, account, chat)
 	a := c.a
 	defer func() {
 		c.done(err, "chat", chat, "message", msgID, "bytes", saved.Size)
@@ -98,16 +101,18 @@ func (s *Service) downloadFile(ctx context.Context, g Grant, account, chat strin
 	if most > 0 {
 		max = min(max, most)
 	}
-	info := engine.FileInfo{}
-	path, size, err := s.saveAs(a, func(w *os.File) (string, error) {
-		info, err = s.Chats.DownloadFile(ctx, a, chat, msgID, max, w)
+	if _, err := s.gate(ctx, c, nil, ""); err != nil {
+		return SavedFile{}, err
+	}
+	saved.Path, saved.SendPath, saved.Size, err = s.saveAs(ctx, a, chat, func(w *os.File) (string, error) {
+		info, err := s.Chats.DownloadFile(ctx, a, chat, msgID, max, w)
+		saved.FileInfo = info
 		return fileName(chat, strconv.Itoa(msgID), info.Name), err
 	})
 	if err != nil {
 		return SavedFile{}, err
 	}
-	info.Size = size
-	return SavedFile{FileInfo: info, Path: path}, nil
+	return saved, nil
 }
 
 // fileName names a file after the chat and what of it is in the file.
@@ -115,17 +120,18 @@ func fileName(chat, part, name string) string {
 	return strings.ReplaceAll(chat, ":", "_") + "-" + part + "-" + cleanName(name)
 }
 
-// saveAs writes a file into the account's folder, readable only by the
-// service's user. It appears there whole, under the name write returns, or
-// not at all; with no name it is dropped.
-func (s *Service) saveAs(a engine.Account, write func(w *os.File) (name string, err error)) (path string, size int64, err error) {
-	dir := filepath.Join(s.FilesDir, a.Tenant, a.User)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", 0, err
+// saveAs writes a file of a chat into the managed part of the account's folder,
+// readable only by the service's user, and on record as that chat's. It appears
+// there whole, under the name write returns, or not at all; with no name it is
+// dropped. sendPath is how a caller names it to send it on.
+func (s *Service) saveAs(ctx context.Context, a engine.Account, chat string, write func(w *os.File) (name string, err error)) (path, sendPath string, size int64, err error) {
+	dir := filepath.Join(s.FilesDir, a.Tenant, a.User, ManagedFolder)
+	if err := privateDir(dir); err != nil {
+		return "", "", 0, err
 	}
 	tmp, err := os.CreateTemp(dir, ".download-*") // mode 0600
 	if err != nil {
-		return "", 0, err
+		return "", "", 0, err
 	}
 	defer os.Remove(tmp.Name())
 	name, err := write(tmp)
@@ -133,12 +139,18 @@ func (s *Service) saveAs(a engine.Account, write func(w *os.File) (name string, 
 		err = cerr
 	}
 	if err != nil || name == "" {
-		return "", 0, err
+		return "", "", 0, err
 	}
 	stat, err := os.Stat(tmp.Name())
 	if err != nil {
-		return "", 0, err
+		return "", "", 0, err
+	}
+	// On record first: a file that is not can be sent by nobody.
+	if s.Files != nil {
+		if err := s.Files.Add(ctx, a, files.File{Name: name, Chat: chat, Bytes: stat.Size()}); err != nil {
+			return "", "", 0, err
+		}
 	}
 	path = filepath.Join(dir, name)
-	return path, stat.Size(), os.Rename(tmp.Name(), path)
+	return path, ManagedFolder + "/" + name, stat.Size(), os.Rename(tmp.Name(), path)
 }

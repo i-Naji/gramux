@@ -32,6 +32,7 @@ type ExportRequest struct {
 type Exported struct {
 	Chat     string `json:"chat"`
 	Path     string `json:"path,omitempty"`
+	SendPath string `json:"send_path,omitempty"` // as file_send takes it
 	Messages int    `json:"messages"`
 	Size     int64  `json:"size"`
 	NewestID int    `json:"newest_id,omitempty"`
@@ -46,7 +47,7 @@ type Exported struct {
 // ChatExport writes messages of a chat of the read list to a file in the
 // files folder, page by page, so a long chat is never whole in memory.
 func (s *Service) ChatExport(ctx context.Context, g Grant, account, chat string, in ExportRequest) (out Exported, err error) {
-	c, err := s.enter("chat export", g, account, reading(ScopeFiles, chat))
+	c, err := s.enter("chat export", g, account, chat)
 	defer func() {
 		c.done(err, "chat", chat, "messages", out.Messages, "complete", out.Complete, "stopped", out.Stopped)
 	}()
@@ -72,7 +73,10 @@ func (s *Service) ChatExport(ctx context.Context, g Grant, account, chat string,
 		limit = exportTime
 	}
 	out.Chat = chat
-	out.Path, out.Size, err = s.saveAs(c.a, func(f *os.File) (string, error) {
+	if _, err := s.gate(ctx, c, nil, ""); err != nil {
+		return Exported{}, err
+	}
+	out.Path, out.SendPath, out.Size, err = s.saveAs(ctx, c.a, chat, func(f *os.File) (string, error) {
 		w := bufio.NewWriter(f)
 		lines := json.NewEncoder(w)
 		lines.SetEscapeHTML(false) // a file, not a page

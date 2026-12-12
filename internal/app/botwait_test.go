@@ -49,8 +49,8 @@ type hooked struct {
 	after func()
 }
 
-func (h *hooked) PressButton(ctx context.Context, a engine.Account, bot string, msg, row, col int, expect string) (engine.CallbackAnswer, error) {
-	ans, err := h.inner.PressButton(ctx, a, bot, msg, row, col, expect)
+func (h *hooked) PressButton(ctx context.Context, a engine.Account, bot string, msg, row, col int, expect, digest string) (engine.CallbackAnswer, error) {
+	ans, err := h.inner.PressButton(ctx, a, bot, msg, row, col, expect, digest)
 	if run := h.after; run != nil {
 		h.after = nil
 		run()
@@ -155,9 +155,9 @@ func newSilent(t *testing.T, inner engine.Chats) *silent {
 // giveUp is Telegram ending its wait for the bot.
 func (s *silent) giveUp() { s.once.Do(func() { close(s.release) }) }
 
-func (s *silent) PressButton(ctx context.Context, a engine.Account, bot string, msg, row, col int, expect string) (engine.CallbackAnswer, error) {
+func (s *silent) PressButton(ctx context.Context, a engine.Account, bot string, msg, row, col int, expect, digest string) (engine.CallbackAnswer, error) {
 	defer close(s.ended)
-	ans, err := s.inner.PressButton(ctx, a, bot, msg, row, col, expect)
+	ans, err := s.inner.PressButton(ctx, a, bot, msg, row, col, expect, digest)
 	if err != nil {
 		return ans, err
 	}

@@ -263,6 +263,16 @@ func TestAnInlineResultIsSent(t *testing.T) {
 		return res, nil
 	})
 	page, err := l.Engine.InlineQuery(ctx, t1, "chat:601", "@shop_bot", "cats", "")
+	digest := ""
+	for i := range page.Results {
+		if page.Results[i].Digest == "" {
+			t.Errorf("result %d has no digest", i)
+		}
+		if i == 0 {
+			digest = page.Results[i].Digest
+		}
+		page.Results[i].Digest = ""
+	}
 	want := engine.InlinePage{Next: "more", Results: []engine.InlineResult{
 		{ID: "a1", Type: "article", Title: "Cat", Description: "A cat", URL: "https://example.org/cat", Text: "meow"}, {ID: "p1", Type: "photo", Text: "look"}}}
 	if err != nil || !reflect.DeepEqual(page, want) {
@@ -273,13 +283,21 @@ func TestAnInlineResultIsSent(t *testing.T) {
 		sent = req
 		return delivers(req.RandomID, 71), nil
 	})
-	id, err := l.Engine.SendInline(ctx, t1, "chat:601", 50, "@shop_bot", "cats", "a1", "Cat", engine.SendOptions{ReplyTo: 9})
+	id, err := l.Engine.SendInline(ctx, t1, "chat:601", 50, "@shop_bot", "cats", "a1", "Cat", "", engine.SendOptions{ReplyTo: 9})
 	if err != nil || id != 71 || sent.QueryID != 321 || sent.ID != "a1" || sent.RandomID != 50 || sent.ReplyTo == nil {
 		t.Errorf("sent %+v as %d: %v", sent, id, err)
 	}
+	// The same words with another message behind them is not what was chosen.
+	sent = nil
+	if _, err := l.Engine.SendInline(ctx, t1, "chat:601", 53, "@shop_bot", "cats", "a1", "Cat", "0"+digest[1:]+"x", engine.SendOptions{}); !errors.Is(err, engine.ErrNotSent) || sent != nil {
+		t.Errorf("a result with another content was sent: %+v %v", sent, err)
+	}
+	if _, err := l.Engine.SendInline(ctx, t1, "chat:601", 54, "@shop_bot", "cats", "a1", "Cat", digest, engine.SendOptions{}); err != nil || sent == nil {
+		t.Errorf("the result that was chosen: %v", err)
+	}
 	// The bot now offers something else under that id.
 	sent, title = nil, "Dog"
-	if _, err := l.Engine.SendInline(ctx, t1, "chat:601", 51, "@shop_bot", "cats", "a1", "Cat", engine.SendOptions{}); !errors.Is(err, engine.ErrNotSent) || sent != nil {
+	if _, err := l.Engine.SendInline(ctx, t1, "chat:601", 51, "@shop_bot", "cats", "a1", "Cat", "", engine.SendOptions{}); !errors.Is(err, engine.ErrNotSent) || sent != nil {
 		t.Errorf("another result was sent: %+v %v", sent, err)
 	}
 	// Asked twice a bot can count twice, so a query is not repeated.
@@ -291,7 +309,7 @@ func TestAnInlineResultIsSent(t *testing.T) {
 	if _, err := l.Engine.InlineQuery(ctx, t1, "chat:601", "@shop_bot", "cats", ""); !errors.Is(err, engine.ErrUnavailable) || asked != 1 {
 		t.Errorf("asked %d times: %v", asked, err)
 	}
-	if _, err := l.Engine.SendInline(ctx, t1, "chat:601", 52, "@shop_bot", "cats", "a1", "Dog", engine.SendOptions{}); !errors.Is(err, engine.ErrNotSent) {
+	if _, err := l.Engine.SendInline(ctx, t1, "chat:601", 52, "@shop_bot", "cats", "a1", "Dog", "", engine.SendOptions{}); !errors.Is(err, engine.ErrNotSent) {
 		t.Errorf("a send whose query got no answer: %v", err)
 	}
 }

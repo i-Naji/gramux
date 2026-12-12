@@ -94,7 +94,7 @@ func searchText(text string) error {
 // ChatSearch searches one chat of the list on Telegram's servers. Nothing
 // found is kept and nothing is marked as read.
 func (s *Service) ChatSearch(ctx context.Context, g Grant, account, chat string, q SearchQuery) (view SearchView, err error) {
-	c, err := s.enter("chat search", g, account, reading(ScopeRead, chat))
+	c, err := s.enter("chat search", g, account, chat)
 	a := c.a
 	defer func() {
 		c.done(err, "chat", chat, "found", len(view.Messages))
@@ -146,7 +146,7 @@ func (s *Service) ChatSearch(ctx context.Context, g Grant, account, chat string,
 // other chat is left out without a trace, so a page can come back shorter
 // than its limit, or empty, with a cursor for more.
 func (s *Service) SearchAll(ctx context.Context, g Grant, account string, q GlobalSearch) (view GlobalView, err error) {
-	c, err := s.enter("search all", g, account, need{scope: ScopeRead, chats: true})
+	c, err := s.enter("search all", g, account, "")
 	g = c.g
 	a := c.a
 	found := 0

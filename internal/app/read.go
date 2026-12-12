@@ -58,7 +58,7 @@ func (g Grant) readable(chat string) bool {
 
 // ChatRead reads a page of one chat of the account's list.
 func (s *Service) ChatRead(ctx context.Context, g Grant, account, chat string, q HistoryQuery) (view ChatView, err error) {
-	c, err := s.enter("chat read", g, account, reading(ScopeRead, chat))
+	c, err := s.enter("chat read", g, account, chat)
 	a := c.a
 	defer func() {
 		c.done(err, "chat", chat, "messages", len(view.Messages))

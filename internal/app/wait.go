@@ -32,7 +32,7 @@ type WaitView struct {
 // AfterID, or the wait is over. It ends as soon as the account's updates
 // bring one; it sends nothing and marks nothing as read.
 func (s *Service) ChatWait(ctx context.Context, g Grant, account, chat string, q WaitQuery) (view WaitView, err error) {
-	c, err := s.enter("chat wait", g, account, reading(ScopeRead, chat))
+	c, err := s.enter("chat wait", g, account, chat)
 	a := c.a
 	defer func() {
 		c.done(err, "chat", chat, "messages", len(view.Messages), "timed_out", view.TimedOut)

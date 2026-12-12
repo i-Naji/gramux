@@ -68,11 +68,12 @@ func (a Account) IsBot() bool { return a.Kind == KindBot }
 type Approvals struct {
 	// Bot is the bot account that posts the cards, or one for each tenant.
 	Bot TenantBots `json:"bot,omitempty"`
-	// Elicit lets a client connected at /mcp/session ask the person to
-	// approve in the client itself, besides the card. Only for clients a
-	// person answers: an agent harness that accepts by itself would
-	// approve everything.
-	Elicit bool `json:"elicit,omitempty"`
+	// Elicit lists accesses, as name or tenant/name, whose client at
+	// /mcp/session may ask the person to approve in the client itself,
+	// besides the card. Only for clients a person answers: an agent harness
+	// that accepts by itself would approve everything. A remote client that
+	// connected with OAuth never may, whatever access it was given.
+	Elicit Elicit `json:"elicit,omitempty"`
 	// Via "saved_messages" posts the cards of user accounts to their own
 	// Saved Messages, answered by replying ok or no, with no bot needed.
 	Via string `json:"via,omitempty"`
@@ -80,8 +81,61 @@ type Approvals struct {
 	Minutes int `json:"minutes,omitempty"`
 }
 
+// Elicit is a list of accesses.
+type Elicit []string
+
+// UnmarshalJSON says what became of the switch that this used to be.
+func (e *Elicit) UnmarshalJSON(raw []byte) error {
+	var on bool
+	if json.Unmarshal(raw, &on) == nil {
+		return errors.New(`approvals.elicit is a list of accesses now, such as ["claude"]: name those whose client a person sits at, or leave it out`)
+	}
+	return json.Unmarshal(raw, (*[]string)(e))
+}
+
+// Elicits reports whether the client of a caller may ask the person to approve.
+func (c *Config) Elicits(p app.Principal) bool {
+	if c.Approvals == nil || !strings.HasPrefix(p.Credential, StaticCredential) {
+		return false
+	}
+	return slices.ContainsFunc(c.Approvals.Elicit, func(name string) bool {
+		return name == p.Access || name == p.Tenant+"/"+p.Access
+	})
+}
+
+// checkElicit checks that each entry names one access.
+func (c *Config) checkElicit() error {
+	for _, name := range c.Approvals.Elicit {
+		var full []string
+		for _, t := range c.Tokens {
+			if t.Name == name || t.Tenant+"/"+t.Name == name {
+				full = append(full, strconv.Quote(t.Tenant+"/"+t.Name))
+			}
+		}
+		switch len(full) {
+		case 0:
+			return fmt.Errorf("approvals.elicit: there is no access called %s", name)
+		case 1:
+		default:
+			return fmt.Errorf("approvals.elicit: %q fits several accesses; write the one you mean: %s", name, strings.Join(full, " or "))
+		}
+	}
+	return nil
+}
+
+// Grants are the grants of all accesses.
+func (c *Config) Grants() []app.Grant {
+	var out []app.Grant
+	for _, t := range c.Tokens {
+		if p, ok := c.holder(t.SHA256); ok {
+			out = append(out, p.Grant)
+		}
+	}
+	return out
+}
+
 // ApprovalActions are the writes approval can gate.
-var ApprovalActions = []string{"send", "edit", "delete", "react", "admin"}
+var ApprovalActions = app.Classes
 
 // Caps limit an account's writes. JitterSeconds, when set, waits a random
 // time up to it before each message the account sends.
@@ -733,6 +787,9 @@ func (c *Config) check() error {
 		if err := c.checkBots("approvals.bot", c.Approvals.Bot); err != nil {
 			return err
 		}
+		if err := c.checkElicit(); err != nil {
+			return err
+		}
 	}
 	if c.OAuth != nil {
 		if err := c.checkOAuth(); err != nil {
@@ -908,7 +965,7 @@ func (c *Config) check() error {
 		g.SendTo = t.SendTo
 		for _, act := range t.Approve {
 			if !slices.Contains(ApprovalActions, act) {
-				return fmt.Errorf("token %s: approve %q: approval gates send, edit, delete or react", t.Name, act)
+				return fmt.Errorf("token %s: approve %q: approval gates %s", t.Name, act, strings.Join(ApprovalActions, ", "))
 			}
 		}
 		for _, ch := range t.ApproveChats {

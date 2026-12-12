@@ -3,6 +3,8 @@ package gotd
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
@@ -107,6 +109,8 @@ func button(b tg.KeyboardInlineButton) (out engine.Button, data []byte) {
 		// something of value; it is not pressed from here.
 		if !v.RequiresPassword {
 			out.Kind, data = engine.ButtonCallback, v.Data
+			sum := sha256.Sum256(data)
+			out.Digest = hex.EncodeToString(sum[:])
 		}
 	case *tg.InlineButtonTypeURL:
 		out.Kind, out.URL = engine.ButtonURL, v.URL
@@ -221,16 +225,23 @@ func (e *Engine) StartBot(ctx context.Context, a engine.Account, bot string, id 
 	return sent(res, id)
 }
 
-// PressButton implements engine.BotChat. The message is read again first, so
-// the button pressed is the one that is there now and not one the caller saw
-// earlier.
-func (e *Engine) PressButton(ctx context.Context, a engine.Account, bot string, msgID, row, col int, expect string) (engine.CallbackAnswer, error) {
-	// Until the callback request itself, nothing has been pressed.
-	unsent := func(err error) (engine.CallbackAnswer, error) {
+// found is a button as it is in its message now.
+type found struct {
+	c     *Client
+	peer  *tg.InputPeerUser
+	shown engine.Button
+	data  []byte
+}
+
+// callback finds the callback button at a place of a bot's message. The message
+// is read anew, so it is the button that is there now and not one that the
+// caller saw earlier. Nothing is pressed by it, which its errors say.
+func (e *Engine) callback(ctx context.Context, a engine.Account, bot string, msgID, row, col int, expect string) (found, error) {
+	unsent := func(err error) (found, error) {
 		if err = classify(err); notApplied(err) {
-			return engine.CallbackAnswer{}, err
+			return found{}, err
 		}
-		return engine.CallbackAnswer{}, fmt.Errorf("%w: %w", engine.ErrNotSent, err)
+		return found{}, fmt.Errorf("%w: %w", engine.ErrNotSent, err)
 	}
 	c, b, peer, err := e.botPeer(ctx, a, bot)
 	if err != nil {
@@ -256,31 +267,49 @@ func (e *Engine) PressButton(ctx context.Context, a engine.Account, bot string, 
 		}
 	}
 	if msg == nil {
-		return engine.CallbackAnswer{}, none
+		return found{}, none
 	}
 	markup, ok := msg.ReplyMarkup.(*tg.ReplyInlineMarkup)
 	if !ok || row < 0 || row >= len(markup.Rows) || col < 0 || col >= len(markup.Rows[row].Buttons) {
-		return engine.CallbackAnswer{}, none
+		return found{}, none
 	}
 	shown, data := button(markup.Rows[row].Buttons[col])
 	switch {
 	case shown.Text != expect:
-		return engine.CallbackAnswer{}, fmt.Errorf("%w: the button there now reads %q", engine.ErrRejected, shown.Text)
+		return found{}, fmt.Errorf("%w: the button there now reads %q", engine.ErrRejected, shown.Text)
 	case shown.Kind != engine.ButtonCallback:
-		return engine.CallbackAnswer{}, fmt.Errorf("%w: %q is not a plain callback button", engine.ErrRejected, shown.Text)
+		return found{}, fmt.Errorf("%w: %q is not a plain callback button", engine.ErrRejected, shown.Text)
 	case bytes.HasPrefix(data, []byte(engine.ApprovalPrefix)):
-		return engine.CallbackAnswer{}, fmt.Errorf("%w: %q is a button of an approval card", engine.ErrReserved, shown.Text)
+		return found{}, fmt.Errorf("%w: %q is a button of an approval card", engine.ErrReserved, shown.Text)
 	}
-	req := &tg.MessagesGetBotCallbackAnswerRequest{Peer: peer, MsgID: msgID}
-	req.SetData(data)
+	return found{c, peer, shown, data}, nil
+}
+
+// FindButton implements engine.BotChat.
+func (e *Engine) FindButton(ctx context.Context, a engine.Account, bot string, msgID, row, col int, expect string) (engine.Button, error) {
+	f, err := e.callback(ctx, a, bot, msgID, row, col, expect)
+	return f.shown, err
+}
+
+// PressButton implements engine.BotChat.
+func (e *Engine) PressButton(ctx context.Context, a engine.Account, bot string, msgID, row, col int, expect, digest string) (engine.CallbackAnswer, error) {
+	f, err := e.callback(ctx, a, bot, msgID, row, col, expect)
+	if err != nil {
+		return engine.CallbackAnswer{}, err
+	}
+	if digest != "" && digest != f.shown.Digest {
+		return engine.CallbackAnswer{}, fmt.Errorf("%w: %q does something else now", engine.ErrRejected, f.shown.Text)
+	}
+	req := &tg.MessagesGetBotCallbackAnswerRequest{Peer: f.peer, MsgID: msgID}
+	req.SetData(f.data)
 	// A press is never sent twice: Telegram cannot tell it from its repeat.
-	ans, err := c.API.MessagesGetBotCallbackAnswer(once(ctx), req)
+	ans, err := f.c.API.MessagesGetBotCallbackAnswer(once(ctx), req)
 	switch {
 	case tgerr.Is(err, "BOT_RESPONSE_TIMEOUT"):
 		// Telegram passed the press on; the bot did not answer in time.
 		return engine.CallbackAnswer{NoAnswer: true}, nil
 	case tgerr.Is(err, "DATA_INVALID"):
-		return engine.CallbackAnswer{}, none
+		return engine.CallbackAnswer{}, fmt.Errorf("%w: no such button on message %d of %s", engine.ErrNotFound, msgID, bot)
 	case err != nil:
 		// Telegram's "-503 Timeout" and any failure without a clear
 		// refusal end here: the bot may have been told.

@@ -249,14 +249,14 @@ func TestAnExportThatIsStoppedKeepsWhatItHas(t *testing.T) {
 	if _, err := w.svc.ChatExport(ctx, scholar, "U1", "user:501", app.ExportRequest{}); !errors.Is(err, engine.ErrUnavailable) {
 		t.Errorf("stopped before anything was read: %v", err)
 	}
-	if left := files(t, w); left != 1 {
+	if left := savedFiles(t, w); left != 1 {
 		t.Errorf("%d files in the folder, want the one part", left)
 	}
 }
 
-func files(t *testing.T, w *world) int {
+func savedFiles(t *testing.T, w *world) int {
 	t.Helper()
-	dir, err := os.ReadDir(fmt.Sprintf("%s/T1/U1", w.svc.FilesDir))
+	dir, err := os.ReadDir(fmt.Sprintf("%s/T1/U1/managed", w.svc.FilesDir))
 	if err != nil {
 		t.Fatal(err)
 	}

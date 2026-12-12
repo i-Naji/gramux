@@ -371,6 +371,19 @@ CREATE INDEX oauth_choice_request ON oauth_choice (request);
 	return err
 }
 
+// downloadedFiles records the chat of each file the service saves. What is in
+// the files folder from before is on no record.
+func downloadedFiles(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+CREATE TABLE file (
+	tenant TEXT NOT NULL, account TEXT NOT NULL, name TEXT NOT NULL, chat TEXT NOT NULL,
+	bytes INTEGER NOT NULL, created INTEGER NOT NULL,
+	PRIMARY KEY (tenant, account, name)
+);
+`)
+	return err
+}
+
 func hasTable(tx *sql.Tx, table string) (has bool, err error) {
 	err = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)`, table).Scan(&has)
 	return has, err

@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,19 +35,22 @@ type PinRequest struct {
 // MessagePin pins a message for everyone in a chat of the send list, or
 // unpins it.
 func (s *Service) MessagePin(ctx context.Context, g Grant, account, chat string, msgID int, in PinRequest) (res Changed, err error) {
-	c, err := s.enter("message pin", g, account, sending(ScopeSend, chat))
+	c, err := s.enter("message pin", g, account, chat)
 	a := c.a
 	defer func() { c.done(err, "chat", chat, "message", msgID, "unpin", in.Unpin) }()
 	if err != nil {
 		return Changed{}, err
 	}
-	if err := s.reserved(ctx, a, chat, []int{msgID}, 0); err != nil {
-		return Changed{}, err
-	}
 	if msgID <= 0 {
 		return Changed{}, bad("message_id", "is required")
 	}
-	if err := s.inChat(ctx, a, chat, []int{msgID}, 0, func(ctx context.Context) ([]int, error) {
+	c.on([]int{msgID}, 0)
+	fields := pinFields{msgID, in}
+	parked, err := s.gate(ctx, c, fields, shown(fields))
+	if err != nil || parked != nil {
+		return parkedChange(c, []int{msgID}, parked), err
+	}
+	if err := s.perform(ctx, c, func(ctx context.Context) ([]int, error) {
 		return nil, s.Chats.Pin(ctx, a, chat, msgID, in.Unpin)
 	}); err != nil {
 		return Changed{}, err
@@ -60,7 +65,7 @@ func (s *Service) MessagePin(ctx context.Context, g Grant, account, chat string,
 // PinnedList returns the pinned messages of a chat of the read list,
 // newest first.
 func (s *Service) PinnedList(ctx context.Context, g Grant, account, chat string) (view ChatView, err error) {
-	c, err := s.enter("pinned", g, account, reading(ScopeRead, chat))
+	c, err := s.enter("pinned", g, account, chat)
 	a := c.a
 	defer func() { c.done(err, "chat", chat, "messages", len(view.Messages)) }()
 	if err != nil {
@@ -89,7 +94,7 @@ type ContextView struct {
 // MessageContext returns a message of a chat of the read list with the
 // messages around it.
 func (s *Service) MessageContext(ctx context.Context, g Grant, account, chat string, msgID int, q ContextQuery) (view ContextView, err error) {
-	c, err := s.enter("message context", g, account, reading(ScopeRead, chat))
+	c, err := s.enter("message context", g, account, chat)
 	a := c.a
 	defer func() { c.done(err, "chat", chat, "message", msgID) }()
 	switch {
@@ -122,7 +127,7 @@ type WaitAllView struct {
 // WaitAll waits until someone writes in a chat of the read list, or the
 // wait is over. Messages in other chats do not end it.
 func (s *Service) WaitAll(ctx context.Context, g Grant, account string, q WaitAllQuery) (view WaitAllView, err error) {
-	c, err := s.enter("wait all", g, account, need{scope: ScopeRead, chats: true})
+	c, err := s.enter("wait all", g, account, "")
 	g = c.g
 	a := c.a
 	defer func() {
@@ -165,15 +170,12 @@ type PollRequest struct {
 
 // PollSend sends a poll to a chat of the send list, journaled like a send.
 func (s *Service) PollSend(ctx context.Context, g Grant, account, chat string, in PollRequest) (res ActionResult, err error) {
-	c, err := s.enter("poll send", g, account, sending(ScopeSend, chat))
+	c, err := s.enter("poll send", g, account, chat)
 	a := c.a
 	defer func() {
 		c.done(err, "chat", chat, "action", res.ActionID, "sent", res.MessageID, "repeated", res.Repeated, "state", res.State)
 	}()
 	if err != nil {
-		return ActionResult{}, err
-	}
-	if err := s.reserved(ctx, a, chat, nil, 0); err != nil {
 		return ActionResult{}, err
 	}
 	switch q := strings.TrimSpace(in.Question); {
@@ -198,14 +200,19 @@ func (s *Service) PollSend(ctx context.Context, g Grant, account, chat string, i
 	if err != nil {
 		return ActionResult{}, err
 	}
+	c.on(nil, 0)
+	parked, err := s.gate(ctx, c, in, shown(in))
+	if err != nil || parked != nil {
+		return parkedAction(c, parked), err
+	}
 	p := engine.OutPoll{Question: in.Question, Options: in.Options, Multiple: in.Multiple, Quiz: in.Quiz, Correct: in.Correct, Public: in.Public}
 	request := struct {
 		engine.OutPoll
 		SendAt time.Time `json:",omitzero"`
 	}{p, in.SendAt}
-	return s.journaled(ctx, g, a, "poll", chat, in.IdempotencyKey, request, func(id int64) (ActionResult, error) {
+	return s.journaled(ctx, c, "poll", in.IdempotencyKey, request, func(id int64) (ActionResult, error) {
 		sent := ActionResult{ScheduledFor: in.SendAt}
-		err := s.inChat(ctx, a, chat, nil, 0, func(ctx context.Context) (_ []int, err error) {
+		err := s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
 			sent.MessageID, err = s.writer(a).SendPoll(ctx, a, chat, id, p, o)
 			return sentNow(in.SendAt, sent.MessageID), err
 		})
@@ -220,13 +227,10 @@ type VoteRequest struct {
 
 // PollVote votes in a poll of a chat of the send list.
 func (s *Service) PollVote(ctx context.Context, g Grant, account, chat string, msgID int, in VoteRequest) (res Changed, err error) {
-	c, err := s.enter("poll vote", g, account, sending(ScopeSend, chat))
+	c, err := s.enter("poll vote", g, account, chat)
 	a := c.a
 	defer func() { c.done(err, "chat", chat, "message", msgID, "options", in.Options) }()
 	if err != nil {
-		return Changed{}, err
-	}
-	if err := s.reserved(ctx, a, chat, []int{msgID}, 0); err != nil {
 		return Changed{}, err
 	}
 	if msgID <= 0 {
@@ -239,7 +243,13 @@ func (s *Service) PollVote(ctx context.Context, g Grant, account, chat string, m
 		}
 		seen[o] = true
 	}
-	if err := s.inChat(ctx, a, chat, []int{msgID}, 0, func(ctx context.Context) ([]int, error) {
+	c.on([]int{msgID}, 0)
+	fields := voteFields{msgID, in}
+	parked, err := s.gate(ctx, c, fields, shown(fields)+fmt.Sprintf("\noptions: %v", in.Options))
+	if err != nil || parked != nil {
+		return parkedChange(c, []int{msgID}, parked), err
+	}
+	if err := s.perform(ctx, c, func(ctx context.Context) ([]int, error) {
 		return nil, s.Chats.Vote(ctx, a, chat, msgID, in.Options)
 	}); err != nil {
 		return Changed{}, err
@@ -264,24 +274,39 @@ var steps = map[string]bool{engine.Archive: true, engine.Unarchive: true, engine
 // ChatOrganize archives, mutes, pins in the list or leaves a chat of the
 // read list.
 func (s *Service) ChatOrganize(ctx context.Context, g Grant, account, chat string, in OrganizeRequest) (res Changed, err error) {
-	c, err := s.enter("chat organize", g, account, reading(ScopeOrganize, chat))
+	if !steps[in.Do] {
+		return Changed{}, bad("do", "is archive, unarchive, mute, unmute, pin, unpin or leave")
+	}
+	c, err := s.enter("chat "+in.Do, g, account, chat)
 	a := c.a
 	defer func() { c.done(err, "chat", chat, "do", in.Do) }()
 	if err != nil {
 		return Changed{}, err
 	}
-	if err := s.reserved(ctx, a, chat, everyMessage, 0); err != nil {
-		return Changed{}, err
-	}
 	switch {
-	case !steps[in.Do]:
-		return Changed{}, bad("do", "is archive, unarchive, mute, unmute, pin, unpin or leave")
 	case !in.Until.IsZero() && in.Do != engine.Mute:
 		return Changed{}, bad("until", "goes with mute only")
 	case !in.Until.IsZero() && !in.Until.After(s.Now()):
 		return Changed{}, bad("until", "is in the future; leave it out to mute for ever")
 	}
-	if err := s.inChat(ctx, a, chat, everyMessage, 0, func(ctx context.Context) ([]int, error) {
+	var by func(f engine.Folder) bool
+	switch in.Do {
+	case engine.Mute, engine.Unmute:
+		by = func(f engine.Folder) bool { return f.ExcludeMuted }
+	case engine.Archive, engine.Unarchive:
+		by = func(f engine.Folder) bool { return f.ExcludeArchived }
+	}
+	if by != nil {
+		if err := s.checkKinds(ctx, g, a, by); err != nil {
+			return Changed{}, err
+		}
+	}
+	c.on(everyMessage, 0)
+	parked, err := s.gate(ctx, c, struct{}{}, "")
+	if err != nil || parked != nil {
+		return parkedChange(c, []int{}, parked), err
+	}
+	if err := s.perform(ctx, c, func(ctx context.Context) ([]int, error) {
 		return nil, s.Chats.Organize(ctx, a, chat, in.Do, in.Until)
 	}); err != nil {
 		return Changed{}, err
@@ -301,7 +326,7 @@ type Transcript struct {
 // Transcribe asks Telegram for the words of a voice or video note in a chat
 // of the read list, and waits for them up to TranscribeWait seconds.
 func (s *Service) Transcribe(ctx context.Context, g Grant, account, chat string, msgID int) (res Transcript, err error) {
-	c, err := s.enter("transcribe", g, account, reading(ScopeRead, chat))
+	c, err := s.enter("transcribe", g, account, chat)
 	a := c.a
 	defer func() {
 		c.done(err, "chat", chat, "message", msgID, "pending", res.Pending)
@@ -337,15 +362,12 @@ type AlbumRequest struct {
 // AlbumSend sends an album to a chat of the send list, journaled like a
 // send, one identifier per file.
 func (s *Service) AlbumSend(ctx context.Context, g Grant, account, chat string, in AlbumRequest) (res ActionResult, err error) {
-	c, err := s.enter("album send", g, account, sending(ScopeSend, chat))
+	c, err := s.enter("album send", g, account, chat)
 	a := c.a
 	defer func() {
 		c.done(err, "chat", chat, "files", len(in.Files), "action", res.ActionID, "repeated", res.Repeated, "state", res.State)
 	}()
 	if err != nil {
-		return ActionResult{}, err
-	}
-	if err := s.reserved(ctx, a, chat, nil, in.ReplyTo); err != nil {
 		return ActionResult{}, err
 	}
 	switch {
@@ -361,10 +383,8 @@ func (s *Service) AlbumSend(ctx context.Context, g Grant, account, chat string, 
 	if err != nil {
 		return ActionResult{}, err
 	}
-	files := make([]engine.OutFile, len(in.Files))
-	marks := make([]string, len(in.Files))
 	total := 0
-	for i, f := range in.Files {
+	for _, f := range in.Files {
 		if f.Caption != "" || f.ReplyTo != 0 || f.IdempotencyKey != "" || !f.SendAt.IsZero() {
 			return ActionResult{}, bad("files", "take the caption, reply_to, send_at and key once, for the album")
 		}
@@ -375,13 +395,27 @@ func (s *Service) AlbumSend(ctx context.Context, g Grant, account, chat string, 
 		if total > MaxFileData*4/3 {
 			return ActionResult{}, bad("files", "carry at most %d bytes as data together", MaxFileData)
 		}
-		if files[i], marks[i], err = s.outFile(ctx, g, a, f); err != nil {
-			var input *InputError
-			if errors.As(err, &input) {
-				input.Field = "files." + input.Field
-			}
-			return ActionResult{}, err
+	}
+	files, marks, err := s.outFiles(ctx, c, in.Files...)
+	if err != nil {
+		var input *InputError
+		if errors.As(err, &input) {
+			err = &InputError{Field: "files." + input.Field, Problem: input.Problem}
 		}
+		return ActionResult{}, err
+	}
+	c.files = files
+	c.on(nil, in.ReplyTo)
+	fields := in
+	fields.Files = slices.Clone(in.Files)
+	for i := range fields.Files {
+		fields.Files[i].Data = "" // its digest stands for it
+	}
+	facts := fields
+	facts.Files = nil // each is shown with its digest
+	parked, err := s.gate(ctx, c, fields, shown(facts))
+	if err != nil || parked != nil {
+		return parkedAction(c, parked), err
 	}
 	request := struct {
 		Files   []string
@@ -390,7 +424,7 @@ func (s *Service) AlbumSend(ctx context.Context, g Grant, account, chat string, 
 		SendAt  time.Time `json:",omitzero"`
 	}{marks, in.Caption, in.ReplyTo, in.SendAt}
 	ups := s.uploads(a, chat, files...)
-	return s.journaled(ctx, g, a, "album", chat, in.IdempotencyKey, request, func(id int64) (ActionResult, error) {
+	return s.journaled(ctx, c, "album", in.IdempotencyKey, request, func(id int64) (ActionResult, error) {
 		up, err := ups(ctx)
 		if err == nil {
 			err = s.stillAsked(ctx) // the uploads can have taken long
@@ -399,7 +433,7 @@ func (s *Service) AlbumSend(ctx context.Context, g Grant, account, chat string, 
 			return ActionResult{}, err
 		}
 		sent := ActionResult{ScheduledFor: in.SendAt}
-		err = s.inChat(ctx, a, chat, nil, in.ReplyTo, func(ctx context.Context) (_ []int, err error) {
+		err = s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
 			sent.MessageIDs, err = s.Chats.SendAlbum(ctx, a, chat, id, up, in.Caption, o)
 			return sentNow(in.SendAt, sent.MessageIDs...), err
 		})

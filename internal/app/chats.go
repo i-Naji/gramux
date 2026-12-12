@@ -31,7 +31,7 @@ type ChatQuery struct {
 // ChatList returns chats of the account's list with the counts of the
 // whole list.
 func (s *Service) ChatList(ctx context.Context, g Grant, account string, q ChatQuery) (page engine.ChatPage, err error) {
-	c, err := s.enter("chat list", g, account, need{scope: ScopeChats, chats: true})
+	c, err := s.enter("chat list", g, account, "")
 	a := c.a
 	defer func() {
 		c.done(err, "kind", q.Kind, "refresh", q.Refresh, "chats", len(page.Chats))

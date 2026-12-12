@@ -111,8 +111,26 @@ func (e *Engine) StartBot(_ context.Context, a engine.Account, bot string, id in
 	return msgID, nil
 }
 
+// FindButton implements engine.BotChat.
+func (e *Engine) FindButton(_ context.Context, a engine.Account, bot string, msgID, row, col int, expect string) (engine.Button, error) {
+	c, err := e.bot(a, "bot_button", bot)
+	if err != nil {
+		return engine.Button{}, err
+	}
+	for _, m := range c.Messages() {
+		if m.ID != msgID || row < 0 || row >= len(m.Inline) || col < 0 || col >= len(m.Inline[row]) {
+			continue
+		}
+		if b := m.Inline[row][col]; b.Text == expect && b.Data != "" {
+			return engine.Button{Text: b.Text, Kind: engine.ButtonCallback, Digest: b.Data}, nil
+		}
+		return engine.Button{}, fmt.Errorf("%w: the button there is another", engine.ErrRejected)
+	}
+	return engine.Button{}, fmt.Errorf("%w: no such button on message %d", engine.ErrNotFound, msgID)
+}
+
 // PressButton implements engine.BotChat.
-func (e *Engine) PressButton(_ context.Context, a engine.Account, bot string, msgID, row, col int, expect string) (engine.CallbackAnswer, error) {
+func (e *Engine) PressButton(_ context.Context, a engine.Account, bot string, msgID, row, col int, expect, digest string) (engine.CallbackAnswer, error) {
 	c, err := e.bot(a, "bot_press", bot)
 	if err != nil {
 		return engine.CallbackAnswer{}, err
@@ -130,6 +148,8 @@ func (e *Engine) PressButton(_ context.Context, a engine.Account, bot string, ms
 			return engine.CallbackAnswer{}, fmt.Errorf("%w: the button there now reads %q", engine.ErrRejected, b.Text)
 		case strings.HasPrefix(b.Data, engine.ApprovalPrefix):
 			return engine.CallbackAnswer{}, engine.ErrReserved
+		case digest != "" && digest != b.Data:
+			return engine.CallbackAnswer{}, fmt.Errorf("%w: the button does something else now", engine.ErrRejected)
 		case b.Data == "":
 			return engine.CallbackAnswer{}, fmt.Errorf("%w: %q is not a callback button", engine.ErrRejected, b.Text)
 		}

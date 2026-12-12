@@ -14,6 +14,7 @@ import (
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/fake"
+	"github.com/i-Naji/gramux/internal/files"
 	"github.com/i-Naji/gramux/internal/fixture"
 	"github.com/i-Naji/gramux/internal/jobs"
 	"github.com/i-Naji/gramux/internal/outbox"
@@ -31,6 +32,9 @@ var (
 	other = app.Grant{Name: "other", Tenant: "T2", Accounts: []string{"U2"},
 		Scopes: []string{app.ScopeResearch, app.ScopeJoin, app.ScopeDeliver, app.ScopeEvidence}}
 )
+
+// anyone lets every caller's client ask the person.
+func anyone(app.Principal) bool { return true }
 
 const lease = time.Minute
 
@@ -74,7 +78,7 @@ func worldAt(t *testing.T, path string) *world {
 	w := &world{t: t, f: f, db: db, clk: clockAt(f.Now), eng: fake.New(f), auth: &accesses{}}
 	store := jobs.NewStore(db, w.clk.Now)
 	limits := app.DefaultLimits()
-	w.svc = &app.Service{Jobs: store, Accounts: map[engine.Account]bool{u1: true, u2: true}, Limits: limits, Now: w.clk.Now, Authority: w.auth}
+	w.svc = &app.Service{Jobs: store, Accounts: map[engine.Account]bool{u1: true, u2: true}, Limits: limits, Now: w.clk.Now, Authority: w.auth, Files: files.New(db, w.clk.Now)}
 	w.worker = &app.Worker{Research: w.eng, Authority: w.auth, Outbox: outbox.New(db, w.clk.Now, 2*time.Minute), Limits: limits, Now: w.clk.Now}
 	w.runner = &jobs.Runner{Store: store, Handler: w.worker, Owner: "w1", Lease: lease, Retry: time.Second, MaxFailures: 5}
 	return w

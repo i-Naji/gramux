@@ -168,7 +168,7 @@ func TestEveryPartOfAMessageGoesOutAsTheChannelAskedFor(t *testing.T) {
 func TestWhatGoesWithAMessageIsAskedAboutBeforeItsText(t *testing.T) {
 	long := strings.Repeat("a long text. ", 100)
 	w, f, g := approvalWorld(t)
-	w.svc.ApprovalsByClient = true
+	w.svc.ApprovalsByClient = anyone
 	res, err := w.svc.ChatSend(w.as(g), g, "U1", "user:502", app.ChatSendRequest{Text: long, SendAs: "channel:9", IdempotencyKey: "k"})
 	if err != nil {
 		t.Fatal(err)
@@ -181,7 +181,7 @@ func TestWhatGoesWithAMessageIsAskedAboutBeforeItsText(t *testing.T) {
 	}
 
 	w, f, g = approvalWorld(t)
-	w.svc.ApprovalsByClient, w.svc.Bots = true, map[engine.Account]bool{{Tenant: "T1", User: "U1"}: true}
+	w.svc.ApprovalsByClient, w.svc.Bots = anyone, map[engine.Account]bool{{Tenant: "T1", User: "U1"}: true}
 	w.isUser(u1, 700)
 	res, err = w.svc.ChatSend(w.as(g), g, "U1", "user:502", app.ChatSendRequest{Text: long, IdempotencyKey: "k", Buttons: [][]engine.OutButton{{{Text: "Go", Data: "go"}}}})
 	if err != nil {

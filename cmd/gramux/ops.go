@@ -42,7 +42,7 @@ func (f *accessFlags) register(fs *flag.FlagSet) {
 	fs.BoolVar(&f.files, "allow-files", false, "may download attachments of readable chats to the service host")
 	fs.BoolVar(&f.admin, "allow-admin", false, "may manage contacts, folders, groups and channels on the send list, topics and the profile; pair with --approve admin")
 	fs.BoolVar(&f.owner, "allow-owner", false, "may message you, ask you and wait for your messages through your owner bot")
-	fs.StringVar(&f.approve, "approve", "", "writes that wait for your approval on Telegram: send, edit, delete, react")
+	fs.StringVar(&f.approve, "approve", "", "writes that wait for your approval on Telegram: send, edit, delete, react, press, join, admin")
 	fs.StringVar(&f.approveChats, "approve-chats", "", "with --approve: only these chats wait; default every chat")
 	fs.IntVar(&f.caps.PerHour, "max-per-hour", 0, "caps this access's messages per hour (0: no cap of its own)")
 	fs.IntVar(&f.caps.PerDay, "max-per-day", 0, "caps this access's messages per day")

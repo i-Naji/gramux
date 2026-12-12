@@ -137,7 +137,7 @@ func Token(r Request, hash string) (config.Token, error) {
 	t.Scopes = scopes
 	for _, act := range r.Approve {
 		if !slices.Contains(config.ApprovalActions, act) {
-			return t, fmt.Errorf("approve %q: approval gates send, edit, delete or react", act)
+			return t, fmt.Errorf("approve %q: approval gates %s", act, strings.Join(config.ApprovalActions, ", "))
 		}
 	}
 	if len(r.ApproveChats) > 0 && len(r.Approve) == 0 {

@@ -17,6 +17,7 @@ import (
 	"github.com/i-Naji/gramux/internal/botstore"
 	"github.com/i-Naji/gramux/internal/caps"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/files"
 	"github.com/i-Naji/gramux/internal/identity"
 	"github.com/i-Naji/gramux/internal/jobs"
 	"github.com/i-Naji/gramux/internal/marks"
@@ -45,6 +46,12 @@ type Service struct {
 	// bytes when that is set.
 	FilesDir string
 	MaxFile  int64
+	// Files knows which chat each downloaded file came from. Without it none
+	// can be sent.
+	Files *files.Store
+	// Accesses are the grants of all accesses as configured now: what one of
+	// them goes by, another does not change. Nil knows only the caller's.
+	Accesses func() []Grant
 	// ReadPDFs lets callers see the text of PDFs.
 	ReadPDFs bool
 	// Research joins channels on request. It is nil when joining is left to
@@ -83,9 +90,9 @@ type Service struct {
 	// The accesses offered are all of OAuthTenant, whose owner bot asks.
 	OAuth       OAuthDecider
 	OAuthTenant string
-	// ApprovalsByClient lets a caller's own MCP client ask the person to
-	// approve, where the client can; the card waits as well.
-	ApprovalsByClient bool
+	// ApprovalsByClient says whose own MCP client may ask the person to
+	// approve, where the client can; the card waits as well. Nil is nobody.
+	ApprovalsByClient func(Principal) bool
 	// ApprovalsInSaved posts approval cards of user accounts to the
 	// account's own Saved Messages, answered by a reply, instead of
 	// through the approval bot.
@@ -202,6 +209,9 @@ func (s *Service) Start(ctx context.Context, g Grant, r Request) (job Job, creat
 		s.audit("research start", g, engine.Account{Tenant: g.Tenant, User: r.Account}, err,
 			"source", strings.Join(r.Sources, ","), "action", job.ID)
 	}()
+	if _, err := lookup("research start"); err != nil {
+		return Job{}, false, err
+	}
 	if s.Bots[engine.Account{Tenant: g.Tenant, User: r.Account}] {
 		return Job{}, false, fmt.Errorf("%w: %s is a bot account; bots cannot search channels", ErrUnsupported, r.Account)
 	}
@@ -368,6 +378,9 @@ func (s *Service) Cancel(ctx context.Context, g Grant, id string) (job Job, err 
 		}
 		s.audit("research cancel", g, engine.Account{Tenant: g.Tenant, User: account}, err, "action", id)
 	}()
+	if _, err := lookup("research cancel"); err != nil {
+		return Job{}, err
+	}
 	if _, err := s.find(ctx, g, id); err != nil {
 		return Job{}, err
 	}

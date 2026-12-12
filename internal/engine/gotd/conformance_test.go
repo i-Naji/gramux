@@ -47,11 +47,11 @@ func TestAPressTheBotDoesNotAnswerIsReportedAsDelivered(t *testing.T) {
 	if err != nil || len(ms) != 2 {
 		t.Fatalf("messages: %+v %v", ms, err)
 	}
-	if _, err := l.Engine.PressButton(ctx, t1, bot, ms[1].ID, 0, 0, "Plans"); err != nil {
+	if _, err := l.Engine.PressButton(ctx, t1, bot, ms[1].ID, 0, 0, "Plans", ""); err != nil {
 		t.Fatal(err)
 	}
 	l.Servers[t1].SilenceNextCallback()
-	ans, err := l.Engine.PressButton(ctx, t1, bot, ms[1].ID, 0, 0, "1 month")
+	ans, err := l.Engine.PressButton(ctx, t1, bot, ms[1].ID, 0, 0, "1 month", "")
 	if err != nil || !ans.NoAnswer {
 		t.Fatalf("a press with no answer: %+v %v, want delivered with no answer", ans, err)
 	}
@@ -77,7 +77,7 @@ func TestButtonsThatAreNotPlainCallbacksCannotBePressed(t *testing.T) {
 		if b.Kind != engine.ButtonOther {
 			t.Errorf("button %q is %q, want other", b.Text, b.Kind)
 		}
-		if _, err := l.Engine.PressButton(ctx, t1, bot, id, 0, col, b.Text); !errors.Is(err, engine.ErrRejected) {
+		if _, err := l.Engine.PressButton(ctx, t1, bot, id, 0, col, b.Text, ""); !errors.Is(err, engine.ErrRejected) {
 			t.Errorf("pressing %q: %v, want ErrRejected", b.Text, err)
 		}
 	}
@@ -91,7 +91,7 @@ func TestButtonsThatAreNotPlainCallbacksCannotBePressed(t *testing.T) {
 func TestAMessageOfAnotherChatCannotBePressedThroughABot(t *testing.T) {
 	l := lane(t, filepath.Join(t.TempDir(), "svc.db"))
 	id := l.Servers[t1].PersonSays("Confirm the transfer?", "Yes")
-	if _, err := l.Engine.PressButton(ctx, t1, "@shop_bot", id, 0, 0, "Yes"); !errors.Is(err, engine.ErrNotFound) {
+	if _, err := l.Engine.PressButton(ctx, t1, "@shop_bot", id, 0, 0, "Yes", ""); !errors.Is(err, engine.ErrNotFound) {
 		t.Errorf("pressing a button in another chat: %v, want ErrNotFound", err)
 	}
 	if n := l.Servers[t1].Calls()["bot_callback"]; n != 0 {
@@ -109,7 +109,7 @@ func TestAPressThatFailsBeforeItIsSentSaysSo(t *testing.T) {
 	}
 	ms, _ := l.Engine.BotMessages(ctx, t1, bot, 0, 10)
 	l.Servers[t1].FailNextGetMessages()
-	if _, err := l.Engine.PressButton(ctx, t1, bot, ms[1].ID, 0, 0, "Plans"); !errors.Is(err, engine.ErrNotSent) {
+	if _, err := l.Engine.PressButton(ctx, t1, bot, ms[1].ID, 0, 0, "Plans", ""); !errors.Is(err, engine.ErrNotSent) {
 		t.Errorf("a press whose check failed: %v, want ErrNotSent", err)
 	}
 	if n := l.Servers[t1].Calls()["bot_callback"]; n != 0 {
@@ -117,7 +117,7 @@ func TestAPressThatFailsBeforeItIsSentSaysSo(t *testing.T) {
 	}
 	// A failure of the press itself promises nothing either way.
 	l.Servers[t1].FailNextCallback()
-	if _, err := l.Engine.PressButton(ctx, t1, bot, ms[1].ID, 0, 0, "Plans"); err == nil || errors.Is(err, engine.ErrNotSent) || errors.Is(err, engine.ErrRejected) {
+	if _, err := l.Engine.PressButton(ctx, t1, bot, ms[1].ID, 0, 0, "Plans", ""); err == nil || errors.Is(err, engine.ErrNotSent) || errors.Is(err, engine.ErrRejected) {
 		t.Errorf("a press Telegram failed to answer: %v, want an error that is neither not-sent nor rejected", err)
 	}
 }
@@ -157,7 +157,7 @@ func TestAButtonOfAnApprovalCardIsNotPressed(t *testing.T) {
 	if info, err := l.Engine.ResolveBot(ctx, t1, "@shop_bot"); err != nil || info.ID != "user:7777" {
 		t.Errorf("the bot: %+v %v", info, err)
 	}
-	if _, err := l.Engine.PressButton(ctx, t1, "@shop_bot", id, 0, 0, "✅ Approve"); !errors.Is(err, engine.ErrReserved) {
+	if _, err := l.Engine.PressButton(ctx, t1, "@shop_bot", id, 0, 0, "✅ Approve", ""); !errors.Is(err, engine.ErrReserved) {
 		t.Errorf("the press: %v", err)
 	}
 	if n := srv.Calls()["bot_callback"]; n != 0 {

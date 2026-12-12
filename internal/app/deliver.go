@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/i-Naji/gramux/internal/actions"
 	"github.com/i-Naji/gramux/internal/caps"
@@ -31,8 +32,12 @@ const (
 // outcome when the key was used before; nothing is sent then. A refusal is
 // recorded and returned as err. After delivered, duplicate or partly the caller
 // stores the result with s.finish.
-func (s *Service) deliver(ctx context.Context, g Grant, a engine.Account, kind, target, key string, request any,
+func (s *Service) deliver(ctx context.Context, c *call, kind, key string, request any,
 	send func(id int64) error) (act actions.Action, done *ActionResult, o outcome, err error) {
+	g, a, target := c.g, c.a, c.target
+	if !c.passed {
+		return act, nil, delivered, fmt.Errorf("%w: %w: %s", engine.ErrNotSent, errOperation, c.what)
+	}
 	if s.Actions == nil {
 		return act, nil, delivered, ErrUnsupported
 	}
@@ -79,10 +84,11 @@ func (s *Service) deliver(ctx context.Context, g Grant, a engine.Account, kind, 
 
 // journaled is deliver for a send whose result is whole once it is sent:
 // a message, a file, an album, a forward, a poll.
-func (s *Service) journaled(ctx context.Context, g Grant, a engine.Account, kind, target, key string, request any,
+func (s *Service) journaled(ctx context.Context, c *call, kind, key string, request any,
 	send func(id int64) (ActionResult, error)) (ActionResult, error) {
+	target := c.target
 	var res ActionResult
-	act, done, o, err := s.deliver(ctx, g, a, kind, target, key, request, func(id int64) error {
+	act, done, o, err := s.deliver(ctx, c, kind, key, request, func(id int64) error {
 		r, err := send(id)
 		var part *PartlySent
 		if err == nil || errors.As(err, &part) {

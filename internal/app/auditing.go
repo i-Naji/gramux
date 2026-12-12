@@ -12,23 +12,6 @@ import (
 	"github.com/i-Naji/gramux/internal/engine"
 )
 
-// audited are the use cases that change something on Telegram or write on
-// the service host. Every call of one is audited; any other call is
-// audited only when it is refused.
-var audited = map[string]bool{
-	"album send": true, "card send": true, "chat delete": true, "chat edit": true, "chat forward": true,
-	"chat mark": true, "chat organize": true, "chat react": true, "chat send file": true, "chat send": true,
-	"draft clear": true, "draft save": true, "inline send": true, "join": true, "message pin": true,
-	"poll close": true, "poll send": true, "poll vote": true, "scheduled change": true, "table send": true,
-	"unpin all": true, "file download": true, "profile photo download": true, "chat export": true,
-	"bot send": true, "bot start": true, "bot press": true, "research start": true, "research cancel": true,
-	"commands set": true, "approval requested": true, "approval approved": true, "approval denied": true,
-	"approval expired": true, "owner notify": true, "owner ask": true, "owner status": true, "inline answer": true, "join decide": true,
-}
-
-// Audited reports whether every call of a use case is audited.
-func Audited(what string) bool { return audited[what] }
-
 // audit records a call when it is a write or was refused. A failure to
 // record is logged: the call itself has already happened.
 func (s *Service) audit(what string, g Grant, a engine.Account, err error, attrs ...any) {
@@ -37,7 +20,7 @@ func (s *Service) audit(what string, g Grant, a engine.Account, err error, attrs
 	}
 	err = orPanic(err) // research is audited without a log line of record
 	outcome := Code(err)
-	if !audited[what] && outcome != "forbidden" {
+	if !Audited(what) && outcome != "forbidden" {
 		return
 	}
 	e := audit.Entry{Tenant: g.Tenant, Account: a.User, Caller: g.Name, Action: what, Outcome: outcome}

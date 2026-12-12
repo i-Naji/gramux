@@ -55,12 +55,7 @@ func aliases(svc *app.Service, g app.Grant) mcp.Middleware {
 			}
 			// The grant's own aliases first: an alias that does not
 			// resolve then matches nothing.
-			for _, alias := range listed {
-				_, _ = svc.ResolveChat(ctx, g, account, alias)
-			}
-			if len(folders) > 0 {
-				svc.ResolveFolders(ctx, g, account)
-			}
+			svc.ResolveLists(ctx, g, account)
 			for f, alias := range named {
 				id, err := svc.ResolveChat(ctx, g, account, alias)
 				if err != nil {

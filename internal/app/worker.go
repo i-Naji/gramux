@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
@@ -29,6 +30,10 @@ const (
 	srcPending = "pending" // not opened yet
 	srcOpen    = "open"    // may be read
 )
+
+// needsJoin is the state and the reason of a source that the account is not in,
+// when the owner wants to be asked before it joins.
+const needsJoin = "needs_join"
 
 // Delivery states of a job, beyond the outbox's own.
 const (
@@ -154,6 +159,32 @@ func (w *Worker) pause(c *jobs.Claim, err error, capAtDeadline bool) (jobs.Outco
 // at the start of each step, and again directly before one joins or sends.
 func (w *Worker) allowed(ctx context.Context, j jobs.Job) error {
 	return stands(ctx, w.Authority, j.Tenant, j.Credential, j.GrantDigest)
+}
+
+// What a job does at Telegram, by the names in operations.
+const (
+	effectJoin    = "research join"
+	effectDeliver = "research deliver"
+)
+
+// effects are all of them.
+var effects = []string{effectJoin, effectDeliver}
+
+// effect checks a job's access directly before one of its effects, and returns
+// what it allows now. An effect that is not in operations does nothing.
+func (w *Worker) effect(ctx context.Context, j jobs.Job, what string) (Grant, error) {
+	op, err := lookup(what)
+	if err != nil {
+		return Grant{}, err
+	}
+	g, err := standing(ctx, w.Authority, j.Tenant, j.Credential, j.GrantDigest)
+	if err != nil {
+		return Grant{}, err
+	}
+	if !op.write() || !g.Can(op.Scope) || !g.account(j.Account) {
+		return Grant{}, ErrAccessEnded
+	}
+	return g, nil
 }
 
 // Step does the next piece of work of a held job. A job whose access ended
@@ -292,8 +323,15 @@ func (w *Worker) openOne(ctx context.Context, j jobs.Job, a engine.Account, req 
 			s.state, s.join = srcOpen, "not_joined"
 			return nil
 		}
-		if err := w.allowed(ctx, j); err != nil {
+		g, err := w.effect(ctx, j, effectJoin)
+		if err != nil {
 			return err
+		}
+		if slices.Contains(g.Approve, classJoin) {
+			// A job cannot wait for the owner. What can be read without joining
+			// is read, and the rest is said to need it.
+			s.state, s.join = srcOpen, needsJoin
+			return nil
 		}
 		out, err := w.Research.Join(ctx, a, peer)
 		switch {
@@ -319,8 +357,11 @@ func (w *Worker) read(ctx context.Context, c *jobs.Claim, a engine.Account, req 
 		switch {
 		case errors.Is(err, engine.ErrDenied):
 			s.state, s.reason = Missing, "denied"
-			if s.join == "not_joined" {
+			switch s.join {
+			case "not_joined":
 				s.reason = "not_a_member"
+			case needsJoin:
+				s.reason = needsJoin
 			}
 			if s.searched || s.pages > 0 {
 				// What was read before access ended still counts.
@@ -529,7 +570,7 @@ func (w *Worker) deliver(ctx context.Context, c *jobs.Claim, a engine.Account) (
 			return jobs.Outcome{}, fmt.Errorf("delivery part %d of job %s is not stored", n, c.Job.ID)
 		}
 		if out.State == outbox.Reserved {
-			if err := w.allowed(ctx, c.Job); err != nil {
+			if _, err := w.effect(ctx, c.Job, effectDeliver); err != nil {
 				return jobs.Outcome{}, err
 			}
 			if out, err = w.Outbox.Deliver(ctx, w.Research, a, key, ""); err != nil {
