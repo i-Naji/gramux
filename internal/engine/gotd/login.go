@@ -26,6 +26,9 @@ type Login struct {
 	// CheckPassword completes two-step verification.
 	CheckPassword func(ctx context.Context, password string) (*tg.AuthAuthorization, error)
 	Now           func() time.Time
+	// Check, when set, refuses a user who may not be this account. The login
+	// is not done then.
+	Check func(ctx context.Context, user *tg.User) error
 	// OnAuthorized is called once, when the account is connected.
 	OnAuthorized func(user *tg.User)
 
@@ -51,12 +54,18 @@ func (l *Login) status() engine.LoginState {
 }
 
 // done records the authorization. Callers hold l.mu.
-func (l *Login) done(a *tg.AuthAuthorization) error {
+func (l *Login) done(ctx context.Context, a *tg.AuthAuthorization) error {
 	user, ok := a.User.(*tg.User)
 	if !ok {
 		return fmt.Errorf("gotd: authorization carries %T, not a user", a.User)
 	}
 	first := l.st.State != engine.LoginDone
+	if first && l.Check != nil {
+		if err := l.Check(ctx, user); err != nil {
+			l.st = engine.LoginState{State: engine.LoginNone, Reason: "refused"}
+			return err
+		}
+	}
 	l.st = engine.LoginState{State: engine.LoginDone}
 	if first && l.OnAuthorized != nil {
 		l.OnAuthorized(user)
@@ -76,15 +85,16 @@ func (l *Login) Start(ctx context.Context) (engine.LoginState, error) {
 	}
 	res, err := l.QR.ExportResult(ctx)
 	if err != nil {
-		return l.fromImport(nil, err)
+		return l.fromImport(ctx, nil, err)
 	}
 	switch {
 	case res.Authorization != nil:
-		return l.fromImport(res.Authorization, nil)
+		return l.fromImport(ctx, res.Authorization, nil)
 	case res.MigrateTo != nil:
 		// The account lives in another data centre. Import moves there
 		// and finishes the login.
-		return l.fromImport(l.QR.Import(ctx))
+		a, err := l.QR.Import(ctx)
+		return l.fromImport(ctx, a, err)
 	}
 	l.st = engine.LoginState{State: engine.LoginScan, URL: res.Token.URL(), Expires: res.Token.Expires().UTC()}
 	return l.st, nil
@@ -92,10 +102,10 @@ func (l *Login) Start(ctx context.Context) (engine.LoginState, error) {
 
 // fromImport turns the answer to an export or import into a state. Callers
 // hold l.mu.
-func (l *Login) fromImport(a *tg.AuthAuthorization, err error) (engine.LoginState, error) {
+func (l *Login) fromImport(ctx context.Context, a *tg.AuthAuthorization, err error) (engine.LoginState, error) {
 	switch {
 	case err == nil:
-		if err := l.done(a); err != nil {
+		if err := l.done(ctx, a); err != nil {
 			return l.status(), err
 		}
 		return l.st, nil
@@ -115,7 +125,8 @@ func (l *Login) Accepted(ctx context.Context) error {
 		// Nothing was shown to scan, so the notice is not about this login.
 		return nil
 	}
-	_, err := l.fromImport(l.QR.Import(ctx))
+	a, err := l.QR.Import(ctx)
+	_, err = l.fromImport(ctx, a, err)
 	return err
 }
 
@@ -135,7 +146,7 @@ func (l *Login) Password(ctx context.Context, password string) (engine.LoginStat
 	case err != nil:
 		return l.st, classify(err)
 	}
-	if err := l.done(a); err != nil {
+	if err := l.done(ctx, a); err != nil {
 		return l.st, err
 	}
 	return l.st, nil

@@ -113,6 +113,9 @@ func (s *Service) ChatSend(ctx context.Context, g Grant, account, chat string, i
 			if i == len(parts)-1 {
 				po.Buttons = in.Buttons
 			}
+			if err := s.nextPart(ctx, ids, len(parts)); err != nil {
+				return partial(ids, len(parts)), err
+			}
 			msgID, err := s.writer(c.a).SendTo(ctx, c.a, chat, id+int64(i), part.Text, po)
 			switch {
 			case errors.Is(err, engine.ErrDuplicateSend) && i > 0:
@@ -163,6 +166,23 @@ func first(ids []int) int {
 		return 0
 	}
 	return ids[0]
+}
+
+// nextPart looks again whether the access stands before a part that is not the
+// first, which deliver looked at.
+func (s *Service) nextPart(ctx context.Context, sent []int, total int) error {
+	if len(sent) == 0 {
+		return nil
+	}
+	if err := s.stillAsked(ctx); err != nil {
+		return &PartlySent{Sent: sent, Total: total, Err: err}
+	}
+	return nil
+}
+
+// partial is the result of a text that was stopped after some of its parts.
+func partial(sent []int, total int) ActionResult {
+	return ActionResult{MessageID: first(sent), MessageIDs: partsSent(sent, total), Parts: total}
 }
 
 // partsSent lists the ids of a send that went out in several parts.

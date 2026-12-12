@@ -21,16 +21,21 @@ type fakeBotWriter struct {
 	buttons  [][]engine.OutButton
 	edited   [][]engine.OutButton
 	editText string
+	lastBot  engine.Account
 	lastChat string
 	lastText string
 	commands []engine.BotCommand
+	after    func() // runs after each message
 }
 
-func (f *fakeBotWriter) SendTo(_ context.Context, _ engine.Account, chat string, _ int64, text string, o engine.SendOptions) (int, error) {
+func (f *fakeBotWriter) SendTo(_ context.Context, a engine.Account, chat string, _ int64, text string, o engine.SendOptions) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.after != nil {
+		defer f.after()
+	}
 	f.sends++
-	f.buttons, f.lastChat, f.lastText = o.Buttons, chat, text
+	f.buttons, f.lastBot, f.lastChat, f.lastText = o.Buttons, a, chat, text
 	return 900 + f.sends, nil
 }
 

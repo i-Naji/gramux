@@ -176,18 +176,27 @@ func (d *Doc) Tokens() ([]config.Token, error) {
 	return out, d.root.Get("tokens", &out)
 }
 
-// Token returns the caller called name.
-func (d *Doc) Token(name string) (config.Token, bool, error) {
+// Token returns the caller called name in a tenant. An empty tenant is any:
+// a name that several of them have is then an error.
+func (d *Doc) Token(tenant, name string) (config.Token, bool, error) {
 	tokens, err := d.Tokens()
 	if err != nil {
 		return config.Token{}, false, err
 	}
+	var found []config.Token
+	var tenants []string
 	for _, t := range tokens {
-		if t.Name == name {
-			return t, true, nil
+		if t.Name == name && (tenant == "" || t.Tenant == tenant) {
+			found, tenants = append(found, t), append(tenants, t.Tenant)
 		}
 	}
-	return config.Token{}, false, nil
+	switch {
+	case len(found) == 0:
+		return config.Token{}, false, nil
+	case len(found) > 1 && tenant == "":
+		return config.Token{}, false, fmt.Errorf("access %s is in several tenants (%s); say which with --tenant, which gramux access add and gramux access revoke take", name, strings.Join(tenants, ", "))
+	}
+	return found[0], true, nil
 }
 
 // AddAccount appends an account; one with the same tenant and id is an
@@ -213,8 +222,8 @@ func (d *Doc) AddAccount(a config.Account) error {
 	return d.root.SetObjects("accounts", append(items, obj))
 }
 
-// PutToken replaces the caller with t's name, keeping its place, or adds t
-// at the end.
+// PutToken replaces the caller with t's tenant and name, keeping its place, or
+// adds t at the end.
 func (d *Doc) PutToken(t config.Token) error {
 	items, err := d.root.Objects("tokens")
 	if err != nil {
@@ -225,9 +234,7 @@ func (d *Doc) PutToken(t config.Token) error {
 		return err
 	}
 	for i, item := range items {
-		var name string
-		_ = item.Get("name", &name)
-		if name == t.Name {
+		if isToken(item, t.Tenant, t.Name) {
 			items[i] = obj
 			return d.root.SetObjects("tokens", items)
 		}
@@ -235,17 +242,21 @@ func (d *Doc) PutToken(t config.Token) error {
 	return d.root.SetObjects("tokens", append(items, obj))
 }
 
-// RemoveToken removes the caller called name and reports whether it was
-// there.
-func (d *Doc) RemoveToken(name string) (bool, error) {
+func isToken(item *Object, tenant, name string) bool {
+	var t, n string
+	_, _ = item.Get("tenant", &t), item.Get("name", &n)
+	return t == tenant && n == name
+}
+
+// RemoveToken removes the caller called name of a tenant and reports whether
+// it was there.
+func (d *Doc) RemoveToken(tenant, name string) (bool, error) {
 	items, err := d.root.Objects("tokens")
 	if err != nil {
 		return false, err
 	}
 	for i, item := range items {
-		var n string
-		_ = item.Get("name", &n)
-		if n == name {
+		if isToken(item, tenant, name) {
 			return true, d.root.SetObjects("tokens", slices.Delete(items, i, i+1))
 		}
 	}

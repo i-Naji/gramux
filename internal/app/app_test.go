@@ -51,24 +51,31 @@ type world struct {
 	svc    *app.Service
 	worker *app.Worker
 	runner *jobs.Runner
+	auth   *accesses
 }
 
 func newWorld(t *testing.T) *world {
+	t.Helper()
+	return worldAt(t, filepath.Join(t.TempDir(), "service.db"))
+}
+
+// worldAt is a world on the database at path.
+func worldAt(t *testing.T, path string) *world {
 	t.Helper()
 	f, err := fixture.Load("../../testdata/fixture.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := sqlite.Open(filepath.Join(t.TempDir(), "service.db"))
+	db, err := sqlite.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	w := &world{t: t, f: f, db: db, clk: clockAt(f.Now), eng: fake.New(f)}
+	w := &world{t: t, f: f, db: db, clk: clockAt(f.Now), eng: fake.New(f), auth: &accesses{}}
 	store := jobs.NewStore(db, w.clk.Now)
 	limits := app.DefaultLimits()
-	w.svc = &app.Service{Jobs: store, Accounts: map[engine.Account]bool{u1: true, u2: true}, Limits: limits, Now: w.clk.Now}
-	w.worker = &app.Worker{Research: w.eng, Outbox: outbox.New(db, w.clk.Now, 2*time.Minute), Limits: limits, Now: w.clk.Now}
+	w.svc = &app.Service{Jobs: store, Accounts: map[engine.Account]bool{u1: true, u2: true}, Limits: limits, Now: w.clk.Now, Authority: w.auth}
+	w.worker = &app.Worker{Research: w.eng, Authority: w.auth, Outbox: outbox.New(db, w.clk.Now, 2*time.Minute), Limits: limits, Now: w.clk.Now}
 	w.runner = &jobs.Runner{Store: store, Handler: w.worker, Owner: "w1", Lease: lease, Retry: time.Second, MaxFailures: 5}
 	return w
 }
@@ -85,7 +92,7 @@ func (w *world) base() app.Request {
 
 func (w *world) start(g app.Grant, req app.Request) app.Job {
 	w.t.Helper()
-	j, _, err := w.svc.Start(ctx, g, req)
+	j, _, err := w.svc.Start(w.as(g), g, req)
 	if err != nil {
 		w.t.Fatalf("start: %v", err)
 	}
@@ -258,7 +265,7 @@ func TestTheSameRequestIsOneJobAndOneDelivery(t *testing.T) {
 	w := newWorld(t)
 	first := w.start(owner, w.base())
 	w.drain()
-	again, created, err := w.svc.Start(ctx, owner, w.base())
+	again, created, err := w.svc.Start(w.as(owner), owner, w.base())
 	if err != nil || created || again.ID != first.ID {
 		t.Fatalf("second start: %+v created=%v err=%v", again, created, err)
 	}
@@ -270,7 +277,7 @@ func TestTheSameRequestIsOneJobAndOneDelivery(t *testing.T) {
 	keyed.IdempotencyKey = "digest-1"
 	a := w.start(owner, keyed)
 	keyed.Question = "something else"
-	if _, _, err := w.svc.Start(ctx, owner, keyed); !errors.Is(err, jobs.ErrKeyReused) {
+	if _, _, err := w.svc.Start(w.as(owner), owner, keyed); !errors.Is(err, jobs.ErrKeyReused) {
 		t.Errorf("a key reused for a different request: %v, want ErrKeyReused", err)
 	}
 	if a.ID == first.ID {
@@ -332,7 +339,7 @@ func TestAnotherTenantCanNeitherUseNorSeeTheAccountOrItsJobs(t *testing.T) {
 	mine := w.start(owner, w.base())
 	w.drain()
 
-	if _, _, err := w.svc.Start(ctx, other, w.base()); !errors.Is(err, app.ErrForbidden) {
+	if _, _, err := w.svc.Start(w.as(other), other, w.base()); !errors.Is(err, app.ErrForbidden) {
 		t.Errorf("T2 started a job on T1's account: %v", err)
 	}
 	if _, err := w.svc.Status(ctx, other, mine.ID); !errors.Is(err, app.ErrNotFound) {
@@ -370,23 +377,23 @@ func TestAGrantLimitsWhatACallerMayAsk(t *testing.T) {
 	scoped := func(scopes ...string) app.Grant {
 		return app.Grant{Name: "agent", Tenant: "T1", Accounts: []string{"U1"}, Scopes: scopes}
 	}
-	if _, _, err := w.svc.Start(ctx, scoped(app.ScopeResearch, app.ScopeDeliver), w.base()); !errors.Is(err, app.ErrForbidden) {
+	if _, _, err := w.svc.Start(w.as(scoped(app.ScopeResearch, app.ScopeDeliver)), scoped(app.ScopeResearch, app.ScopeDeliver), w.base()); !errors.Is(err, app.ErrForbidden) {
 		t.Errorf("join without the join scope: %v", err)
 	}
-	if _, _, err := w.svc.Start(ctx, scoped(app.ScopeResearch, app.ScopeJoin), w.base()); !errors.Is(err, app.ErrForbidden) {
+	if _, _, err := w.svc.Start(w.as(scoped(app.ScopeResearch, app.ScopeJoin)), scoped(app.ScopeResearch, app.ScopeJoin), w.base()); !errors.Is(err, app.ErrForbidden) {
 		t.Errorf("delivery without the deliver scope: %v", err)
 	}
-	if _, _, err := w.svc.Start(ctx, scoped(app.ScopeEvidence), w.base()); !errors.Is(err, app.ErrForbidden) {
+	if _, _, err := w.svc.Start(w.as(scoped(app.ScopeEvidence)), scoped(app.ScopeEvidence), w.base()); !errors.Is(err, app.ErrForbidden) {
 		t.Errorf("start without the research scope: %v", err)
 	}
 	wrongAccount := owner
 	wrongAccount.Accounts = []string{"U9"}
-	if _, _, err := w.svc.Start(ctx, wrongAccount, w.base()); !errors.Is(err, app.ErrForbidden) {
+	if _, _, err := w.svc.Start(w.as(wrongAccount), wrongAccount, w.base()); !errors.Is(err, app.ErrForbidden) {
 		t.Errorf("start on an account outside the grant: %v", err)
 	}
 	listed := owner
 	listed.Sources = []string{"@a_channel", "+invB"}
-	if _, _, err := w.svc.Start(ctx, listed, w.base()); !errors.Is(err, app.ErrForbidden) {
+	if _, _, err := w.svc.Start(w.as(listed), listed, w.base()); !errors.Is(err, app.ErrForbidden) {
 		t.Errorf("a source outside the grant's list: %v", err)
 	}
 
@@ -425,7 +432,7 @@ func TestABadRequestIsRefusedBeforeAnythingIsStored(t *testing.T) {
 		req := w.base()
 		change(&req)
 		var bad *app.InputError
-		if _, _, err := w.svc.Start(ctx, owner, req); !errors.As(err, &bad) {
+		if _, _, err := w.svc.Start(w.as(owner), owner, req); !errors.As(err, &bad) {
 			t.Errorf("%s: %v, want an input error", name, err)
 		}
 	}
@@ -640,13 +647,13 @@ func TestTheSameRequestAfterACancelledJobStartsANewOne(t *testing.T) {
 	if _, err := w.svc.Cancel(ctx, owner, first.ID); err != nil {
 		t.Fatal(err)
 	}
-	second, created, err := w.svc.Start(ctx, owner, w.base())
+	second, created, err := w.svc.Start(w.as(owner), owner, w.base())
 	if err != nil || !created || second.ID == first.ID || second.State != jobs.Queued {
 		t.Fatalf("second ask: %+v created=%v err=%v, want a new queued job", second, created, err)
 	}
 	w.drain()
 	// A finished job still answers the same request.
-	third, created, err := w.svc.Start(ctx, owner, w.base())
+	third, created, err := w.svc.Start(w.as(owner), owner, w.base())
 	if err != nil || created || third.ID != second.ID {
 		t.Errorf("third ask: id %s created=%v err=%v, want the finished job %s", third.ID, created, err, second.ID)
 	}
@@ -661,7 +668,7 @@ func TestTheSameRequestAfterACancelledJobStartsANewOne(t *testing.T) {
 	if _, err := w.svc.Cancel(ctx, owner, k1.ID); err != nil {
 		t.Fatal(err)
 	}
-	if k2, created, _ := w.svc.Start(ctx, owner, keyed); created || k2.ID != k1.ID {
+	if k2, created, _ := w.svc.Start(w.as(owner), owner, keyed); created || k2.ID != k1.ID {
 		t.Errorf("a caller's key was reassigned: %s created=%v", k2.ID, created)
 	}
 }
@@ -672,7 +679,7 @@ func TestAnIdempotencyKeyIsShortAndPrintable(t *testing.T) {
 		req := w.base()
 		req.IdempotencyKey = key
 		var input *app.InputError
-		if _, _, err := w.svc.Start(ctx, owner, req); !errors.As(err, &input) || input.Field != "idempotency_key" {
+		if _, _, err := w.svc.Start(w.as(owner), owner, req); !errors.As(err, &input) || input.Field != "idempotency_key" {
 			t.Errorf("key %q: %v, want an input error on idempotency_key", key, err)
 		}
 	}

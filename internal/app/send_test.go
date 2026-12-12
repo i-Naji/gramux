@@ -169,27 +169,27 @@ func TestWhatGoesWithAMessageIsAskedAboutBeforeItsText(t *testing.T) {
 	long := strings.Repeat("a long text. ", 100)
 	w, f, g := approvalWorld(t)
 	w.svc.ApprovalsByClient = true
-	res, err := w.svc.ChatSend(ctx, g, "U1", "user:502", app.ChatSendRequest{Text: long, SendAs: "channel:9", IdempotencyKey: "k"})
+	res, err := w.svc.ChatSend(w.as(g), g, "U1", "user:502", app.ChatSendRequest{Text: long, SendAs: "channel:9", IdempotencyKey: "k"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, card := f.sent(); !strings.Contains(card, "[as channel:9]\n"+long[:500]) {
 		t.Errorf("the card: %q", card)
 	}
-	if asked, err := w.svc.ApprovalPrompt(ctx, g, res.ApprovalID); err != nil || !strings.Contains(asked, "[as channel:9]\n"+long[:500]) {
+	if asked, err := w.svc.ApprovalPrompt(w.as(g), g, res.ApprovalID); err != nil || !strings.Contains(asked, "[as channel:9]\n"+long[:500]) {
 		t.Errorf("the client asks: %q %v", asked, err)
 	}
 
 	w, f, g = approvalWorld(t)
 	w.svc.ApprovalsByClient, w.svc.Bots = true, map[engine.Account]bool{{Tenant: "T1", User: "U1"}: true}
-	res, err = w.svc.ChatSend(ctx, g, "U1", "user:502", app.ChatSendRequest{Text: long, IdempotencyKey: "k", Buttons: [][]engine.OutButton{{{Text: "Go", Data: "go"}}}})
+	res, err = w.svc.ChatSend(w.as(g), g, "U1", "user:502", app.ChatSendRequest{Text: long, IdempotencyKey: "k", Buttons: [][]engine.OutButton{{{Text: "Go", Data: "go"}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, card := f.sent(); !strings.Contains(card, "[with buttons]\n"+long[:500]) {
 		t.Errorf("the card: %q", card)
 	}
-	if asked, err := w.svc.ApprovalPrompt(ctx, g, res.ApprovalID); err != nil || !strings.Contains(asked, "[with buttons]\n"+long[:500]) {
+	if asked, err := w.svc.ApprovalPrompt(w.as(g), g, res.ApprovalID); err != nil || !strings.Contains(asked, "[with buttons]\n"+long[:500]) {
 		t.Errorf("the client asks: %q %v", asked, err)
 	}
 }

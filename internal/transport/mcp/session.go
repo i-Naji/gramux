@@ -34,9 +34,9 @@ type sessions struct {
 	open      map[sessionKey]*agent
 }
 
-// sessionKey keeps the ids of different callers apart. A caller's requests
+// sessionKey keeps the ids of different credentials apart. A caller's requests
 // without an id share the empty one: MCP of 2026-07-28 has no sessions.
-type sessionKey struct{ caller, id string }
+type sessionKey struct{ credential, id string }
 
 type agent struct {
 	session *usage.Session
@@ -48,8 +48,8 @@ func withSessions(next http.Handler) http.Handler {
 }
 
 func (s *sessions) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	g, _ := app.GrantFrom(r.Context())
-	key := sessionKey{caller: g.Tenant + "\x00" + g.Name, id: r.Header.Get(sessionHeader)}
+	p, _ := app.PrincipalFrom(r.Context())
+	key := sessionKey{credential: p.Credential, id: r.Header.Get(sessionHeader)}
 	if key.id != "" && !sessionID.MatchString(key.id) {
 		http.Error(w, "Bad Request: not a session id", http.StatusBadRequest)
 		return

@@ -110,6 +110,10 @@ func (s *Service) Admin(ctx context.Context, g Grant, account string, op engine.
 			return AdminResult{}, spent
 		}
 	}
+	if err := s.stillAsked(ctx); err != nil {
+		release()
+		return AdminResult{}, err
+	}
 	out, err := admin.Admin(ctx, a, op)
 	if err != nil {
 		if notApplied(err) {

@@ -32,6 +32,8 @@ func TestAProblemSaysWhatToDoNext(t *testing.T) {
 		{engine.ErrDuplicateSend, "rejected", "", "", 0, ""},
 		{engine.ErrNotSent, "not_sent", "", "can be made again", 0, ""},
 		{app.ErrForbidden, "forbidden", "", "do not retry", 0, ""},
+		{app.ErrAccessEnded, "forbidden", "", "do not retry", 0, ""},
+		{fmt.Errorf("x: %w", &engine.OtherUser{Account: u1, Was: 5, Is: 6}), "other_user", "", "gramux import --force --account U1 --tenant T1", 0, ""},
 	} {
 		p := app.Explain(c.err)
 		if p.Code != c.code || p.Telegram != c.telegram || p.RetryAfter != c.retry || p.Field != c.field || !strings.Contains(p.Action, c.action) {
@@ -39,6 +41,16 @@ func TestAProblemSaysWhatToDoNext(t *testing.T) {
 		}
 		if p.Message == "" {
 			t.Errorf("%v: no message", c.err)
+		}
+	}
+	// An imported session is given again; a bot or a QR login has none to give,
+	// and the saved one is set aside. The error itself says the same.
+	other := &engine.OtherUser{Account: u1, Was: 5, Is: 6}
+	for _, text := range []string{app.Explain(other).Action, other.Error()} {
+		for _, want := range []string{"imported the new user's session", "the same --session-file or --tdata again", "a bot or a QR login", "alone, which also sets the saved session aside"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("another user: %q does not say %q", text, want)
+			}
 		}
 	}
 	// Internals are not shown.

@@ -11,6 +11,37 @@ import (
 	"github.com/i-Naji/gramux/internal/jobs"
 )
 
+// PartlySent is the error of a text in several messages that was stopped
+// after some had gone out.
+type PartlySent struct {
+	Sent  []int // their ids; 0 for one whose id is not known
+	Total int
+	Err   error // what stopped it
+}
+
+func (e *PartlySent) Error() string { return e.count() + ": " + e.Err.Error() }
+
+func (e *PartlySent) Unwrap() error { return e.Err }
+
+// count is how much went out, for a person.
+func (e *PartlySent) count() string {
+	return fmt.Sprintf("%d of %d messages were sent", len(e.Sent), e.Total)
+}
+
+// why is what stopped it, for a person.
+func (e *PartlySent) why() string {
+	switch {
+	case errors.Is(e.Err, ErrAccessEnded):
+		return whyEnded("known")
+	case errors.Is(e.Err, errUnchecked):
+		return "whether the access still stands could not be checked"
+	}
+	return "it was stopped before the rest"
+}
+
+// errStopped stands for the reason of an earlier attempt, which is not kept.
+var errStopped = errors.New("app: stopped before the rest")
+
 // Problem is what a caller is told about a failure: a stable code, words for
 // a person, the field at fault, Telegram's own reason, how long to wait, and
 // what to do next. A model retries a vague error blindly, so every problem
@@ -50,7 +81,9 @@ var problems = map[string]struct{ message, action string }{
 	"unsupported":           {"this instance does not support that", "do not retry"},
 	"rejected":              {"that does not apply here: this kind of chat or message does not have it, it is not the account's to change, or a button changed meanwhile", "do not repeat the same request; read the chat again"},
 	"account_not_connected": {"the account is not connected to Telegram", "connect the account first"},
+	"other_user":            {"the account's name belongs to another Telegram user than the one who is signed in now, so it is not connected", ""},
 	"denied":                {"Telegram does not let the account do that", "do not retry"},
+	"partly_sent":           {"only a part was sent", "do not send it again: read the chat, then send only what is missing, if it is still wanted"},
 	"not_sent":              {"nothing was sent", "the same request can be made again"},
 	"file_too_large":        {"the file is larger than this account or instance allows", "do not retry with the same file"},
 	"loading":               {"the chat list is still being read from Telegram", "try again in a minute"},
@@ -67,9 +100,13 @@ func Code(err error) string {
 	var input *InputError
 	var flood engine.FloodWait
 	var capped *caps.Exceeded
+	var other *engine.OtherUser
+	var part *PartlySent
 	switch {
 	case err == nil:
 		return "ok"
+	case errors.As(err, &part):
+		return ActionPartly
 	case errors.As(err, &capped):
 		return "cap_reached"
 	case errors.As(err, &input), errors.Is(err, engine.ErrUnknownCursor):
@@ -90,6 +127,8 @@ func Code(err error) string {
 		return "flood_wait"
 	case errors.Is(err, engine.ErrLimited):
 		return "limited"
+	case errors.As(err, &other):
+		return "other_user"
 	case errors.Is(err, engine.ErrNotAuthorized):
 		return "account_not_connected"
 	case errors.Is(err, engine.ErrDenied):
@@ -114,7 +153,13 @@ func Explain(err error) Problem {
 	var input *InputError
 	var refused *engine.Refusal
 	var flood engine.FloodWait
+	var other *engine.OtherUser
+	var part *PartlySent
 	switch {
+	case errors.As(err, &part):
+		p.Message = fmt.Sprintf("%s (message ids %v), because %s", part.count(), part.Sent, part.why())
+	case errors.As(err, &other):
+		p.Action = "do not retry: this is for the owner, who can sign in as the user it was. " + other.Advice()
 	case errors.As(err, &input):
 		p.Message, p.Field = input.Problem, input.Field
 	case errors.Is(err, engine.ErrUnknownCursor):

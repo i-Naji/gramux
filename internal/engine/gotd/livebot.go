@@ -64,10 +64,20 @@ func readBotToken(path string) (string, error) {
 		return "", fmt.Errorf("%w: cannot read the bot token file %s", engine.ErrNotAuthorized, path)
 	}
 	token := strings.TrimSpace(string(raw))
-	if id, _, ok := strings.Cut(token, ":"); !ok || id == "" {
+	if botID(token) == 0 {
 		return "", fmt.Errorf("%w: %s does not hold a bot token from @BotFather (digits:letters)", engine.ErrNotAuthorized, path)
 	}
 	return token, nil
+}
+
+// botID is the bot's Telegram user id, which starts its token, or 0.
+func botID(token string) int64 {
+	digits, rest, ok := strings.Cut(token, ":")
+	id, err := strconv.ParseInt(digits, 10, 64)
+	if !ok || rest == "" || err != nil || id <= 0 {
+		return 0
+	}
+	return id
 }
 
 // lockPath is the host-wide lock of one bot token: whoever holds it is the
@@ -86,6 +96,8 @@ func (l *Live) lockPath(token string) string {
 // pairing state, until the connection or ctx ends.
 func (l *Live) serveBot(ctx context.Context, a engine.Account, c Conn) error {
 	s := l.account(a, true)
+	s.retry(false)
+	refuse := func(err error) error { s.refuse(err, false); return err }
 	st, err := c.Status(ctx)
 	if err != nil {
 		return classify(err)
@@ -94,11 +106,22 @@ func (l *Live) serveBot(ctx context.Context, a engine.Account, c Conn) error {
 	if st.Authorized && (me == nil || !me.Bot) {
 		return fmt.Errorf("%w: the session of %s belongs to a person, not a bot; remove it to sign in with the token", engine.ErrRejected, a)
 	}
+	// The account, the saved session and the token have to be of one bot. The
+	// token says whose it is before it is used.
+	token, err := readBotToken(l.Bots[a].TokenFile)
+	if err != nil {
+		return err
+	}
+	id := botID(token)
+	if st.Authorized && me.ID != id {
+		return refuse(&engine.OtherUser{Account: a, Was: me.ID, Is: id})
+	}
+	if was, known, err := l.Store.Identities().Get(ctx, a); err != nil {
+		return err
+	} else if known && was.ID != id {
+		return refuse(&engine.OtherUser{Account: a, Was: was.ID, Is: id})
+	}
 	if !st.Authorized {
-		token, err := readBotToken(l.Bots[a].TokenFile)
-		if err != nil {
-			return err
-		}
 		auth, err := c.Bot(ctx, token)
 		if err != nil {
 			if tgerr.Is(err, "ACCESS_TOKEN_INVALID", "ACCESS_TOKEN_EXPIRED", "AUTH_KEY_UNREGISTERED") {
@@ -108,9 +131,17 @@ func (l *Live) serveBot(ctx context.Context, a engine.Account, c Conn) error {
 		}
 		u, ok := auth.User.(*tg.User)
 		if !ok || !u.Bot {
+			l.drop(ctx, a, c)
 			return fmt.Errorf("%w: the token of %s did not sign in a bot", engine.ErrRejected, a)
 		}
+		if u.ID != id {
+			l.drop(ctx, a, c)
+			return refuse(&engine.OtherUser{Account: a, Was: id, Is: u.ID})
+		}
 		me = u
+	}
+	if err := l.admit(ctx, a, c, me); err != nil {
+		return refuse(err)
 	}
 
 	limits := DefaultLimits()
@@ -172,6 +203,9 @@ func (l *Live) serveBot(ctx context.Context, a engine.Account, c Conn) error {
 // expires, for the owner to open in Telegram.
 func (l *Live) botLogin(ctx context.Context, a engine.Account, start bool) (engine.LoginState, error) {
 	s := l.account(a, true)
+	if err := s.refusal(); err != nil {
+		return engine.LoginState{}, err
+	}
 	if o, ok, err := l.Store.BotOwner(ctx, a); err != nil {
 		return engine.LoginState{}, err
 	} else if ok {

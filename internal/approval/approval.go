@@ -46,6 +46,10 @@ type Request struct {
 	CardAccount string    `json:"-"`
 	CardChat    string    `json:"-"`
 	CardMessage int       `json:"-"`
+	// Credential is who asked, and GrantDigest what it was allowed then.
+	// Both are empty in a request from before they were kept.
+	Credential  string `json:"-"`
+	GrantDigest string `json:"-"`
 }
 
 // Store keeps requests in the service database.
@@ -73,9 +77,9 @@ func (s *Store) Add(ctx context.Context, r Request) (Request, error) {
 	}
 	r.ID, r.Nonce, r.State, r.Created = hex.EncodeToString(id), random(12), Pending, s.now()
 	_, err := s.db.ExecContext(ctx, `INSERT INTO approval (id, tenant, account, caller, action, chat, payload, payload_hash,
-		grant_json, nonce, state, created, expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		grant_json, nonce, state, created, expires, credential, grant_digest) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.ID, r.Tenant, r.Account, r.Caller, r.Action, r.Chat, r.Payload, r.PayloadHash, r.Grant, r.Nonce, r.State,
-		r.Created.Unix(), r.Expires.Unix())
+		r.Created.Unix(), r.Expires.Unix(), r.Credential, r.GrantDigest)
 	return r, err
 }
 
@@ -93,9 +97,10 @@ func (s *Store) Get(ctx context.Context, id string) (Request, error) {
 	var r Request
 	var created, expires, decided int64
 	err := s.db.QueryRowContext(ctx, `SELECT id, tenant, account, caller, action, chat, payload, payload_hash, grant_json, nonce,
-		state, result, reason, created, expires, decided, card_account, card_chat, card_msg FROM approval WHERE id = ?`, id).Scan(
+		state, result, reason, created, expires, decided, card_account, card_chat, card_msg, credential, grant_digest FROM approval WHERE id = ?`, id).Scan(
 		&r.ID, &r.Tenant, &r.Account, &r.Caller, &r.Action, &r.Chat, &r.Payload, &r.PayloadHash, &r.Grant, &r.Nonce,
-		&r.State, &r.Result, &r.Reason, &created, &expires, &decided, &r.CardAccount, &r.CardChat, &r.CardMessage)
+		&r.State, &r.Result, &r.Reason, &created, &expires, &decided, &r.CardAccount, &r.CardChat, &r.CardMessage,
+		&r.Credential, &r.GrantDigest)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Request{}, ErrNotFound
 	}
@@ -145,11 +150,12 @@ func (s *Store) Overdue(ctx context.Context) ([]string, error) {
 	return ids, rows.Err()
 }
 
-// Waiting finds a caller's pending request for the same payload.
-func (s *Store) Waiting(ctx context.Context, tenant, caller, hash string) (Request, bool, error) {
+// Waiting finds the pending request of a credential for the same payload,
+// made when it was allowed the same.
+func (s *Store) Waiting(ctx context.Context, tenant, credential, digest, hash string) (Request, bool, error) {
 	var id string
-	err := s.db.QueryRowContext(ctx, `SELECT id FROM approval WHERE tenant = ? AND caller = ? AND payload_hash = ? AND state = ? AND expires > ?`,
-		tenant, caller, hash, Pending, s.now().Unix()).Scan(&id)
+	err := s.db.QueryRowContext(ctx, `SELECT id FROM approval WHERE tenant = ? AND credential = ? AND grant_digest = ? AND payload_hash = ? AND state = ? AND expires > ?`,
+		tenant, credential, digest, hash, Pending, s.now().Unix()).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Request{}, false, nil
 	}

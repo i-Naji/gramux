@@ -96,9 +96,22 @@ func ensureAccess(ch *configfile.Change, r access.Request, rotate, replace bool)
 	if err != nil {
 		return accessOutcome{}, err
 	}
-	existing, found, err := ch.Doc.Token(r.Name)
+	existing, found, err := ch.Doc.Token(r.Tenant, r.Name)
 	if err != nil {
 		return accessOutcome{}, err
+	}
+	// The token file goes by the name alone, so it can be another tenant's.
+	tokens, err := ch.Doc.Tokens()
+	if err != nil {
+		return accessOutcome{}, err
+	}
+	for _, t := range tokens {
+		if t.Name != r.Name || t.Tenant == r.Tenant {
+			continue
+		}
+		if st, _, _ := configfile.CheckToken(ch.Doc.Path, r.Name, t.SHA256); !found || rotate && st == configfile.TokenMatches {
+			return accessOutcome{}, fmt.Errorf("access %s of tenant %s has the token file %s; give the access of tenant %s another name", r.Name, t.Tenant, file, r.Tenant)
+		}
 	}
 	if found && access.IsOwner(existing) {
 		return accessOutcome{}, fmt.Errorf("%s is the owner's access, which connects accounts; give the agent another name", r.Name)
@@ -191,7 +204,7 @@ func ensureOwner(ch *configfile.Change, tenant string, added *config.Account) (n
 			name = "owner-" + tenant
 		}
 	}
-	if _, taken, _ := ch.Doc.Token(name); taken {
+	if _, taken, err := ch.Doc.Token("", name); taken || err != nil {
 		return "", "", fmt.Errorf("cannot name the owner of tenant %s: %s is taken", tenant, name)
 	}
 	if file, _ := configfile.TokenPath(ch.Doc.Path, name); file != "" {

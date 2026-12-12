@@ -5,13 +5,18 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/oauth"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 )
@@ -20,6 +25,29 @@ type world struct {
 	srv   *oauth.Server
 	http  *httptest.Server
 	asked []oauth.Request
+
+	mu     sync.Mutex
+	offers []app.Principal
+	now    time.Time
+}
+
+func (w *world) offered() []app.Principal {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.offers)
+}
+
+// offer makes these the accesses a client may be given.
+func (w *world) offer(ps ...app.Principal) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.offers = ps
+}
+
+// access is one whose token is token.
+func access(name, token string, scopes ...string) app.Principal {
+	g := app.Grant{Name: name, Tenant: "T", Accounts: []string{"main"}, Scopes: append([]string{app.ScopeChats}, scopes...)}
+	return app.Principal{Tenant: "T", Access: name, Credential: "t:" + token, Grant: g}
 }
 
 func newWorld(t *testing.T) *world {
@@ -29,8 +57,9 @@ func newWorld(t *testing.T) *world {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	w := &world{}
-	w.srv = &oauth.Server{DB: db, Issuer: "https://gramux.example", Accesses: []string{"claude", "reader"},
+	w := &world{now: time.Now(), offers: []app.Principal{access("claude", "1"), access("reader", "2")}}
+	w.srv = &oauth.Server{DB: db, Issuer: "https://gramux.example", Accesses: w.offered,
+		Now: func() time.Time { return w.now },
 		Ask: func(_ context.Context, r oauth.Request, _ []string) error { w.asked = append(w.asked, r); return nil }}
 	w.http = httptest.NewServer(w.srv.Handler())
 	t.Cleanup(w.http.Close)
@@ -130,8 +159,8 @@ func TestAClientConnectsOnceTheOwnerChoosesAnAccess(t *testing.T) {
 		t.Errorf("a code used twice: %d", again)
 	}
 	access := tok["access_token"].(string)
-	if name, ok := w.srv.Resolve(ctx, access); !ok || name != "claude" {
-		t.Errorf("resolve: %s %v", name, ok)
+	if p, err := w.srv.Authenticate(ctx, access); err != nil || p.Access != "claude" || !strings.HasPrefix(p.Credential, "o:") || !p.Expires.After(w.now) {
+		t.Errorf("principal: %+v %v", p, err)
 	}
 	refresh := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tok["refresh_token"].(string)}, "client_id": {client}}
 	if c, next := w.token(refresh); c != 200 || next["access_token"] == access {
@@ -143,7 +172,7 @@ func TestAClientConnectsOnceTheOwnerChoosesAnAccess(t *testing.T) {
 	if found, _ := w.srv.Revoke(ctx, client); !found {
 		t.Fatal("revoke")
 	}
-	if _, ok := w.srv.Resolve(ctx, access); ok {
+	if _, err := w.srv.Authenticate(ctx, access); !errors.Is(err, app.ErrUnknownToken) {
 		t.Error("a revoked client's token still works")
 	}
 }

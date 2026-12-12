@@ -4,6 +4,8 @@ package transporttest
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"github.com/i-Naji/gramux/internal/actions"
 	"github.com/i-Naji/gramux/internal/audit"
 	"net/http"
@@ -55,10 +57,33 @@ type World struct {
 // Grants maps each test token to its grant.
 type Grants map[string]app.Grant
 
-// Grant implements httpapi.Auth.
-func (g Grants) Grant(token string) (app.Grant, bool) {
+var _ app.Authority = Grants{}
+
+// Credential is the credential of a test token.
+func Credential(token string) string {
+	return fmt.Sprintf("t:%x", sha256.Sum256([]byte(token)))
+}
+
+// Authenticate implements app.Authority.
+func (g Grants) Authenticate(token string) (app.Principal, error) {
 	grant, ok := g[token]
-	return grant, ok
+	if !ok {
+		return app.Principal{}, app.ErrUnknownToken
+	}
+	return app.Principal{Tenant: grant.Tenant, Access: grant.Name, Credential: Credential(token), Expires: grant.Expires, Grant: grant}, nil
+}
+
+// Current implements app.Authority.
+func (g Grants) Current(_ context.Context, tenant, credential string) (app.Grant, error) {
+	for token, grant := range g {
+		if Credential(token) == credential && grant.Tenant == tenant {
+			if !grant.Expires.IsZero() && !time.Now().Before(grant.Expires) {
+				return app.Grant{}, &app.ExpiredError{At: grant.Expires}
+			}
+			return grant, nil
+		}
+	}
+	return app.Grant{}, app.ErrUnknownToken
 }
 
 // New starts an instance on the pinned fixture.
@@ -102,6 +127,8 @@ func NewTimed(t testing.TB, writeTimeout time.Duration) *World {
 			Scopes: []string{app.ScopeInteract}, Bots: []string{"@shop_bot"}},
 	}
 	w.Grants = grants
+	w.Service.Authority = grants
+	w.Runner.Handler.(*app.Worker).Authority = grants
 	w.Server = httptest.NewUnstartedServer(httpapi.New(w.Service, grants, mcpapi.New(w.Service), db))
 	w.Server.Config.WriteTimeout = writeTimeout
 	w.Server.Start()

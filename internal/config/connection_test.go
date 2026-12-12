@@ -75,7 +75,7 @@ func TestATokenThatReadsChatsListsThem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if g, _ := c.Grant("agent-secret"); len(g.ReadChats) != 2 || g.ReadChats[0] != "user:501" {
+	if g, _ := config.GrantOf(c, "agent-secret"); len(g.ReadChats) != 2 || g.ReadChats[0] != "user:501" {
 		t.Errorf("read_chats: %+v", g.ReadChats)
 	}
 	for name, token := range map[string]string{
@@ -117,7 +117,7 @@ func TestATokenThatSendsListsItsChats(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if g, _ := c.Grant("agent-secret"); len(g.SendTo) != 1 || g.SendTo[0] != "user:5" {
+	if g, _ := config.GrantOf(c, "agent-secret"); len(g.SendTo) != 1 || g.SendTo[0] != "user:5" {
 		t.Errorf("send_to: %+v", g.SendTo)
 	}
 	for name, token := range map[string]string{
@@ -161,7 +161,7 @@ func TestTheContactsScopeNeedsNoList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if g, _ := c.Grant("agent-secret"); !g.Can("contacts") {
+	if g, _ := config.GrantOf(c, "agent-secret"); !g.Can("contacts") {
 		t.Errorf("the grant: %+v", g)
 	}
 }

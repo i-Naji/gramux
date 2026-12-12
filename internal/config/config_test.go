@@ -42,16 +42,16 @@ func TestATokenIsKnownOnlyByItsHash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, ok := c.Grant("owner-secret")
+	g, ok := config.GrantOf(c, "owner-secret")
 	if !ok || g.Name != "owner" || g.Tenant != "home" || !g.Can(app.ScopeDeliver) {
 		t.Fatalf("owner grant: %+v %v", g, ok)
 	}
-	agent, ok := c.Grant("agent-secret")
+	agent, ok := config.GrantOf(c, "agent-secret")
 	if !ok || agent.Can(app.ScopeJoin) || len(agent.Sources) != 1 {
 		t.Fatalf("agent grant: %+v %v", agent, ok)
 	}
 	for _, wrong := range []string{"", "owner", config.Hash("owner-secret"), "owner-secret "} {
-		if _, ok := c.Grant(wrong); ok {
+		if _, ok := config.GrantOf(c, wrong); ok {
 			t.Errorf("%q was accepted as a token", wrong)
 		}
 	}
@@ -129,11 +129,11 @@ func TestATokenNamesTheBotsItMayTalkTo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	agent, _ := c.Grant("agent-secret")
+	agent, _ := config.GrantOf(c, "agent-secret")
 	if !agent.Can(app.ScopeInteract) || len(agent.Bots) != 2 || agent.Bots[0] != "@shop_bot" {
 		t.Errorf("agent grant: %+v", agent)
 	}
-	if owner, _ := c.Grant("owner-secret"); owner.Can(app.ScopeInteract) || len(owner.Bots) != 0 {
+	if owner, _ := config.GrantOf(c, "owner-secret"); owner.Can(app.ScopeInteract) || len(owner.Bots) != 0 {
 		t.Errorf("owner grant: %+v", owner)
 	}
 }

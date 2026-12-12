@@ -38,10 +38,13 @@ var (
 // New is a job to create.
 type New struct {
 	Tenant, Account string
-	Caller          string // the grant that asked
-	Key             string // idempotency key, unique per account
-	Request         []byte // canonical request, opaque here
-	Deadline        time.Duration
+	Caller          string // the name of the access that asked
+	// Credential is who asked, and GrantDigest what it was allowed then; the
+	// handler compares both before it acts.
+	Credential, GrantDigest string
+	Key                     string // idempotency key, unique per account
+	Request                 []byte // canonical request, opaque here
+	Deadline                time.Duration
 	// Renew lets this request replace a job under the same key that was
 	// cancelled or failed. A job that is running or done is still returned.
 	Renew bool
@@ -60,6 +63,7 @@ type Job struct {
 	Result                           []byte
 	Delivery, DeliveryReason         string
 	DeliveryParts, DeliveryTries     int
+	Credential, GrantDigest          string // both empty in a job from before they were kept
 }
 
 // Store keeps jobs in the service database.
@@ -84,7 +88,7 @@ func newID() (string, error) {
 
 const cols = `id, tenant, account, caller, idem_key, request, state, reason, phase, cancel_requested,
 	created_at, deadline_at, next_run_at, finished_at, failures, result, delivery, delivery_reason,
-	delivery_parts, delivery_tries`
+	delivery_parts, delivery_tries, credential, grant_digest`
 
 func scan(row interface{ Scan(...any) error }) (Job, error) {
 	var (
@@ -94,7 +98,7 @@ func scan(row interface{ Scan(...any) error }) (Job, error) {
 	)
 	err := row.Scan(&j.ID, &j.Tenant, &j.Account, &j.Caller, &j.Key, &request, &j.State, &j.Reason, &j.Phase,
 		&j.CancelRequested, &created, &deadline, &next, &finished, &j.Failures, &result, &j.Delivery,
-		&j.DeliveryReason, &j.DeliveryParts, &j.DeliveryTries)
+		&j.DeliveryReason, &j.DeliveryParts, &j.DeliveryTries, &j.Credential, &j.GrantDigest)
 	if err != nil {
 		return j, err
 	}
@@ -124,11 +128,20 @@ func (s *Store) Create(ctx context.Context, n New) (job Job, created bool, err e
 			return Job{}, false, err
 		}
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT INTO job (id, tenant, account, caller, idem_key, request_hash, request,
-		state, created_at, deadline_at, next_run_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+	return insert(ctx, s.db, n, id, hash, now)
+}
+
+// insert stores a job unless its key is taken, and returns the one under the
+// key.
+func insert(ctx context.Context, db interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}, n New, id, hash string, now int64) (job Job, created bool, err error) {
+	res, err := db.ExecContext(ctx, `INSERT INTO job (id, tenant, account, caller, idem_key, request_hash, request,
+		state, created_at, deadline_at, next_run_at, credential, grant_digest) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT (tenant, account, idem_key) DO NOTHING`,
 		id, n.Tenant, n.Account, n.Caller, n.Key, hash, string(n.Request), Queued, now,
-		now+int64(n.Deadline/time.Second), now)
+		now+int64(n.Deadline/time.Second), now, n.Credential, n.GrantDigest)
 	if err != nil {
 		return Job{}, false, err
 	}
@@ -137,7 +150,7 @@ func (s *Store) Create(ctx context.Context, n New) (job Job, created bool, err e
 		return Job{}, false, err
 	}
 	var stored string
-	row := s.db.QueryRowContext(ctx, `SELECT request_hash, `+cols+` FROM job WHERE tenant = ? AND account = ? AND idem_key = ?`,
+	row := db.QueryRowContext(ctx, `SELECT request_hash, `+cols+` FROM job WHERE tenant = ? AND account = ? AND idem_key = ?`,
 		n.Tenant, n.Account, n.Key)
 	job, err = scan(prefixed{row, &stored})
 	if err != nil {
@@ -147,6 +160,50 @@ func (s *Store) Create(ctx context.Context, n New) (job Job, created bool, err e
 		return Job{}, false, ErrKeyReused
 	}
 	return job, inserted == 1, nil
+}
+
+// Find returns the job under a key of an account.
+func (s *Store) Find(ctx context.Context, tenant, account, key string) (Job, bool, error) {
+	j, err := scan(s.db.QueryRowContext(ctx, `SELECT `+cols+` FROM job WHERE tenant = ? AND account = ? AND idem_key = ?`, tenant, account, key))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Job{}, false, nil
+	}
+	return j, err == nil, err
+}
+
+// Replace ends a job that is not done as Failed, for a reason, and creates
+// another one under its key, in one transaction. The ended job keeps its row;
+// a worker that holds it loses it. Of two callers that replace one job, the
+// second gets the first one's. settle does what else ending the job takes.
+func (s *Store) Replace(ctx context.Context, old Job, reason string, n New, settle func(tx *sql.Tx) error) (job Job, created bool, err error) {
+	id, err := newID()
+	if err != nil {
+		return Job{}, false, err
+	}
+	sum := sha256.Sum256(n.Request)
+	now := s.now().Unix()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Job{}, false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE job SET idem_key = idem_key || '#' || id, state = ?, reason = ?,
+			finished_at = CASE WHEN finished_at = 0 THEN ? ELSE finished_at END, lease_owner = '', lease_until = 0
+		WHERE id = ? AND idem_key = ? AND state <> ? AND state <> ?`, Failed, reason, now, old.ID, n.Key, Done, Cancelled)
+	if err != nil {
+		return Job{}, false, err
+	}
+	if ended, err := res.RowsAffected(); err != nil {
+		return Job{}, false, err
+	} else if ended == 1 {
+		if err := settle(tx); err != nil {
+			return Job{}, false, err
+		}
+	}
+	if job, created, err = insert(ctx, tx, n, id, hex.EncodeToString(sum[:]), now); err != nil {
+		return Job{}, false, err
+	}
+	return job, created, tx.Commit()
 }
 
 // prefixed scans one leading column before the job columns.

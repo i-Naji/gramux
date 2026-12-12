@@ -217,7 +217,8 @@ func TestAnUpgradedDatabaseEqualsANewOne(t *testing.T) {
 				t.Errorf("lacks\n%s\nhas beside them\n%s", strings.Join(lost, "\n"), strings.Join(more, "\n"))
 			}
 			rows = slices.DeleteFunc(rows, func(r string) bool {
-				return strings.HasPrefix(r, "bot_action.request = ") // version 2 drops it
+				return strings.HasPrefix(r, "bot_action.request = ") || // version 2 drops it
+					strings.HasPrefix(r, "oauth_token.revoked = ") // version 4 revokes them all
 			})
 			now := sqlitetest.Contents(t, db.DB)
 			if lost := sqlitetest.Missing(now, rows); len(lost) > 0 {

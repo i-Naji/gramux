@@ -32,12 +32,13 @@ func TestTheWorkerRunsOnTheGotdEngine(t *testing.T) {
 	}
 	now := func() time.Time { return f.Now }
 	store, limits := jobs.NewStore(l.DB, now), app.DefaultLimits()
+	w := &world{auth: &accesses{}}
 	svc := &app.Service{Jobs: store, Accounts: map[engine.Account]bool{u1: true, u2: true}, Limits: limits, Now: now}
 	runner := &jobs.Runner{
 		Store: store, Owner: "w1", Lease: time.Minute, Retry: time.Second, MaxFailures: 5,
-		Handler: &app.Worker{Research: l.Engine, Outbox: outbox.New(l.DB, now, 2*time.Minute), Limits: limits, Now: now},
+		Handler: &app.Worker{Research: l.Engine, Authority: w.auth, Outbox: outbox.New(l.DB, now, 2*time.Minute), Limits: limits, Now: now},
 	}
-	job, _, err := svc.Start(ctx, owner, app.Request{
+	job, _, err := svc.Start(w.as(owner), owner, app.Request{
 		Account: "U1", Question: f.Question,
 		Sources: []string{"@a_channel", "https://t.me/+invB", "+invC"},
 		Terms:   f.QueryTerms, Start: f.Start, End: f.EndExclusive,

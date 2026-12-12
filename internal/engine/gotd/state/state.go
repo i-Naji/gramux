@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/i-Naji/gramux/internal/identity"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 
 	"github.com/gotd/td/telegram/updates"
@@ -26,6 +27,9 @@ var (
 
 // New wraps an open database whose schema is already applied.
 func New(db *sqlite.DB) *Store { return &Store{db: db} }
+
+// Identities are which Telegram user each account is, in the same database.
+func (s *Store) Identities() *identity.Store { return identity.New(s.db) }
 
 func (s *Store) GetState(ctx context.Context, userID int64) (updates.State, bool, error) {
 	var st updates.State

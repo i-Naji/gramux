@@ -24,7 +24,7 @@ import (
 	"github.com/i-Naji/gramux/internal/testkit"
 )
 
-const botToken = "123456:secret-token-value"
+const botToken = "900:secret-token-value"
 
 // botConn is a connection of a bot to the scripted Telegram: it signs in
 // with a token and passes every other call to the script.
@@ -36,6 +36,22 @@ type botConn struct {
 	person   bool // the session belongs to a person instead
 	refuse   bool // the token is refused
 	tokens   []string
+	kept     int
+	dropped  int
+}
+
+func (c *botConn) Keep(context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.kept++
+	return nil
+}
+
+func (c *botConn) Drop(context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.dropped++
+	return nil
 }
 
 func (c *botConn) Invoke(ctx context.Context, in bin.Encoder, out bin.Decoder) error {

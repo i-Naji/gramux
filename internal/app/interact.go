@@ -30,6 +30,9 @@ const (
 	// Messages shows the chat so the caller can tell. A send can be settled
 	// by repeating it with the same idempotency key.
 	ActionUncertain = "uncertain"
+	// ActionPartly: a text of several messages was stopped after the first
+	// ones. MessageIDs are those that went out.
+	ActionPartly = "partly_sent"
 )
 
 // Limits of a conversation with a bot.
@@ -104,8 +107,11 @@ type ActionResult struct {
 	// again and this is the first outcome.
 	Repeated  bool `json:"repeated,omitempty"`
 	MessageID int  `json:"message_id,omitempty"` // the message sent
-	// MessageIDs are the messages a forward made, in the order asked.
+	// MessageIDs are the messages a forward made, in the order asked, or
+	// those of a text that went out in parts. Parts is how many there should
+	// have been when State is partly_sent.
 	MessageIDs []int `json:"message_ids,omitempty"`
+	Parts      int   `json:"parts,omitempty"`
 	// ApprovalID, with State pending_approval, is the owner's approval the
 	// write waits for until Expires: see approval_status.
 	ApprovalID string    `json:"approval_id,omitempty"`
@@ -403,7 +409,7 @@ func notApplied(err error) bool {
 	var flood engine.FloodWait
 	return errors.As(err, &flood) || errors.Is(err, engine.ErrRejected) || errors.Is(err, engine.ErrNotFound) ||
 		errors.Is(err, engine.ErrDenied) || errors.Is(err, engine.ErrNotAuthorized) || errors.Is(err, engine.ErrNotSent) ||
-		errors.Is(err, engine.ErrLimited)
+		errors.Is(err, engine.ErrLimited) || errors.Is(err, ErrAccessEnded)
 }
 
 // begin journals an action. done is set when the stored outcome answers the

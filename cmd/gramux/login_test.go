@@ -3,15 +3,20 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/engine"
+	httpapi "github.com/i-Naji/gramux/internal/transport/admin"
 )
 
 // safeBuffer is written by the login loop and read by the test.
@@ -166,5 +171,19 @@ func TestSetupLoginUsesOnlyMatchingLocalOwner(t *testing.T) {
 	account.Tenant = "other"
 	if err := c.setupLogin(t.Context(), s, cfg, srv.URL); err == nil {
 		t.Fatal("used a different tenant's credentials")
+	}
+}
+
+// Signing in as someone else is refused, and the owner is told what to do.
+func TestALoginAsAnotherUserSaysHowToGiveTheAccountAway(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		p := app.Explain(&engine.OtherUser{Account: engine.Account{Tenant: "T1", User: "U1"}, Was: 5, Is: 6})
+		w.WriteHeader(httpapi.Status(p.Code))
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": p})
+	}))
+	defer srv.Close()
+	err := login(context.Background(), loginOptions{URL: srv.URL, Account: "U1", Token: "t", Poll: time.Millisecond, Out: io.Discard})
+	if err == nil || !strings.Contains(err.Error(), "409 other_user") || !strings.Contains(err.Error(), "gramux import --force --account U1 --tenant T1") {
+		t.Errorf("login: %v", err)
 	}
 }

@@ -263,3 +263,76 @@ func TestExpiresReadsSpansAndTimes(t *testing.T) {
 		}
 	}
 }
+
+// One name can be in several tenants. A command about it acts on the one that
+// was meant, or asks.
+func TestACommandOnANameOfTwoTenantsNeedsTheTenant(t *testing.T) {
+	w := newWorld(t)
+	w.must("setup", "--listen", "127.0.0.1:0", "--non-interactive", "--live", "--config", w.cfg, "--account", "main", "--qr", "--chats", "user:1")
+	w.must("account", "add", "guest", "--config", w.cfg, "--tenant", "work", "--qr")
+	w.must("access", "add", "claude", "--config", w.cfg, "--account", "main", "--chats", "user:1")
+	// The same name in the other tenant, written by hand with its own token.
+	hash := config.Hash("gmx_other")
+	raw, err := os.ReadFile(w.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Replace(string(raw), `"tokens": [`, `"tokens": [
+    {"name": "claude", "sha256": "`+hash+`", "tenant": "work", "accounts": ["guest"], "scopes": ["chats"]},`, 1)
+	if err := os.WriteFile(w.cfg, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	of := func(tenant string) (config.Token, bool) {
+		for _, a := range w.load().Tokens {
+			if a.Name == "claude" && a.Tenant == tenant {
+				return a, true
+			}
+		}
+		return config.Token{}, false
+	}
+	home, _ := of("home")
+	for _, args := range [][]string{
+		{"access", "revoke", "claude"},
+		{"access", "add", "claude", "--account", "guest", "--chats", "user:7", "--replace-access"},
+	} {
+		if out, err := w.run(append(args, "--config", w.cfg)...); err == nil || !strings.Contains(err.Error(), "--tenant") || !strings.Contains(err.Error(), "home") || !strings.Contains(err.Error(), "work") {
+			t.Errorf("%v: %v\n%s", args, err, out)
+		}
+	}
+	// The token file is the one of home's: work's may not take it.
+	if _, err := w.run("access", "add", "claude", "--config", w.cfg, "--tenant", "work", "--account", "guest", "--chats", "user:7", "--replace-access", "--rotate"); err == nil || !strings.Contains(err.Error(), "home") {
+		t.Errorf("rotating over the other's token file: %v", err)
+	}
+	if now, _ := of("home"); now.SHA256 != home.SHA256 || now.ReadChats[0] != "user:1" {
+		t.Errorf("home's access changed: %+v", now)
+	}
+	if now, _ := of("work"); now.SHA256 != hash {
+		t.Errorf("work's access changed: %+v", now)
+	}
+
+	w.must("access", "revoke", "claude", "--config", w.cfg, "--tenant", "work")
+	if _, there := of("work"); there {
+		t.Error("work's access is still there")
+	}
+	if now, there := of("home"); !there || now.SHA256 != home.SHA256 {
+		t.Errorf("home's access: %+v", now)
+	}
+	if _, err := os.Stat(w.tokenFile("claude")); err != nil {
+		t.Errorf("home's token file went with work's access: %v", err)
+	}
+	// A name that only another tenant has is not changed from here.
+	if _, err := w.run("access", "add", "claude", "--config", w.cfg, "--account", "guest", "--chats", "user:7", "--replace-access"); err == nil || !strings.Contains(err.Error(), "home") {
+		t.Errorf("replacing another tenant's access: %v", err)
+	}
+	w.must("access", "add", "claude", "--config", w.cfg, "--tenant", "home", "--account", "main", "--chats", "user:8", "--replace-access")
+	if now, _ := of("home"); now.ReadChats[0] != "user:8" || now.SHA256 != home.SHA256 {
+		t.Errorf("home's access after its change: %+v", now)
+	}
+	if _, err := w.run("access", "revoke", "claude", "--config", w.cfg, "--tenant", "work"); err == nil {
+		t.Error("revoked one that is not there")
+	}
+	w.must("access", "revoke", "claude", "--config", w.cfg)
+	if _, err := os.Stat(w.tokenFile("claude")); !os.IsNotExist(err) {
+		t.Errorf("the token file is still there: %v", err)
+	}
+}

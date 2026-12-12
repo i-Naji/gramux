@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -57,6 +58,15 @@ func (s *Service) audit(what string, g Grant, a engine.Account, err error, attrs
 		case "sent", "message":
 			if v != "" && v != "0" {
 				ids = append(ids, v)
+			}
+		}
+	}
+	var part *PartlySent
+	if errors.As(err, &part) {
+		e.Reason, ids = part.count(), nil
+		for _, id := range part.Sent {
+			if id != 0 {
+				ids = append(ids, strconv.Itoa(id))
 			}
 		}
 	}

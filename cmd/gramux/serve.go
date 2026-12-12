@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux"
+	"github.com/i-Naji/gramux/internal/access"
 	"github.com/i-Naji/gramux/internal/actions"
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/approval"
@@ -47,6 +48,7 @@ import (
 // the live engine, the account connections.
 type instance struct {
 	handler  http.Handler
+	mcp      *mcpapi.Handler
 	db       *sqlite.DB
 	release  func() // gives up the locks of the database and the sessions
 	runner   *jobs.Runner
@@ -98,6 +100,10 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 		return nil, err
 	}
 	inst.db = db
+	// Without an oauth block nothing is offered, so every client ends.
+	if err := (&oauth.Server{DB: db, Accesses: cfg.OAuthAccesses}).EndChanged(ctx); err != nil {
+		return nil, fmt.Errorf("look at the remote clients before serving: %w", err)
+	}
 
 	var eng engine.Research
 	var login engine.Login
@@ -123,9 +129,7 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 		inst.live.Idle = cfg.Idle()
 		inst.live.Light = light
 		inst.live.Engine.TrackUsage = func(a engine.Account) bool { return inst.live.Idle > 0 || inst.live.Light[a] }
-		if inst.live.Idle > 0 || len(inst.live.Light) > 0 {
-			inst.live.Engine.Demand = inst.live.Demand
-		}
+		inst.live.Engine.Demand = inst.live.Demand
 		inst.live.BotStore = botstore.New(db, time.Now, time.Duration(cfg.BotDays)*24*time.Hour)
 		inst.live.Bots = map[engine.Account]gotd.BotAccount{}
 		for a, b := range cfg.Bots() {
@@ -144,6 +148,7 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 		eng, login, chat = inst.live.Engine, inst.live, inst.live.Engine
 	}
 
+	authority := &access.Authority{Config: cfg}
 	limits := app.DefaultLimits()
 	store := jobs.NewStore(db, time.Now)
 	host, _ := os.Hostname()
@@ -156,14 +161,15 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 		OnError: func(j jobs.Job, err error) {
 			log.Error("job step failed", "job", j.ID, "phase", j.Phase, "err", err)
 		},
-		Handler: &app.Worker{Research: eng, Outbox: outbox.New(db, time.Now, 2*time.Minute), Limits: limits, Now: time.Now},
+		Handler: &app.Worker{Research: eng, Authority: authority, Outbox: outbox.New(db, time.Now, 2*time.Minute), Limits: limits, Now: time.Now},
 	}
 	svc := &app.Service{
 		Jobs: store, Accounts: cfg.Accounts(), Limits: limits, Now: time.Now,
 		Wake: inst.runner.Wake, Login: login, Research: eng, Chats: chat,
 		FilesDir: cfg.FilesDir(), MaxFile: cfg.MaxFile(), ReadPDFs: cfg.ReadPDFs(),
 		Actions: actions.NewStoreWithRetention(db, time.Now, time.Duration(cfg.ActionDays)*24*time.Hour), Log: log,
-		Audit: audit.New(db, time.Now, time.Duration(cfg.AuditDays)*24*time.Hour),
+		Audit:     audit.New(db, time.Now, time.Duration(cfg.AuditDays)*24*time.Hour),
+		Authority: authority,
 	}
 	if inst.live != nil {
 		svc.Light = inst.live.Light
@@ -176,11 +182,8 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 		svc.ApprovalsInSaved = cfg.ApprovalsInSaved()
 		svc.ApprovalsByClient = cfg.Approvals != nil && cfg.Approvals.Elicit
 		svc.ApprovalWindow = cfg.ApprovalWindow()
-		if bot, ok := cfg.OwnerBot(); ok {
-			svc.OwnerBot = bot
-		}
-		if bot, ok := cfg.ApprovalBot(); ok {
-			svc.ApprovalBot, svc.ApprovalWindow = bot, cfg.ApprovalWindow()
+		svc.OwnerBots, svc.ApprovalBots = cfg.BotsOf(cfg.OwnerBot), cfg.BotsOf(cfg.ApprovalBot)
+		if len(svc.ApprovalBots) > 0 {
 			inst.live.OnApprovalPress = svc.HandlePress
 		}
 	}
@@ -212,17 +215,20 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 		}
 		inst.hooks = &webhook.Runner{Feed: feed, Hooks: hooks, Log: log, Client: &http.Client{Timeout: 20 * time.Second}}
 	}
-	var auth httpapi.Auth = cfg
 	var remote *oauth.Server
-	if cfg.OAuth != nil {
-		remote = &oauth.Server{DB: db, Issuer: strings.TrimSuffix(cfg.OAuth.Issuer, "/"), Accesses: cfg.OAuth.Accesses,
+	if offers := cfg.OAuthAccesses(); len(offers) > 0 {
+		remote = &oauth.Server{DB: db, Issuer: strings.TrimSuffix(cfg.OAuth.Issuer, "/"), Accesses: cfg.OAuthAccesses,
 			Ask: func(ctx context.Context, r oauth.Request, choices []string) error {
 				return svc.AskOAuth(ctx, r.ID, r.Nonce, r.ClientName, r.RedirectURI, choices)
 			}}
-		svc.OAuth, svc.OAuthAccesses = remote, cfg.OAuth.Accesses
-		auth = remoteAuth{cfg: cfg, oauth: remote}
+		svc.OAuth, svc.OAuthTenant = remote, offers[0].Tenant
+		for _, p := range offers {
+			svc.OAuthAccesses = append(svc.OAuthAccesses, p.Access)
+		}
+		authority.OAuth = remote
 	}
-	inst.handler = httpapi.New(svc, auth, mcpapi.New(svc), db)
+	inst.mcp = mcpapi.New(svc)
+	inst.handler = httpapi.New(svc, authority, inst.mcp, db)
 	if remote != nil {
 		mux := http.NewServeMux()
 		mux.Handle("/.well-known/", remote.Handler())
@@ -350,6 +356,7 @@ func serve(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 		Handler: inst.handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
 		WriteTimeout: time.Minute, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 16 << 10,
 	}
+	srv.RegisterOnShutdown(inst.mcp.Close) // an agent's open stream would keep it waiting
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	worked := make(chan struct{})
@@ -379,27 +386,3 @@ func serve(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 	}
 	return errors.Join(startupErr, err)
 }
-
-// remoteAuth knows the configured tokens and those OAuth issued, which
-// stand for a configured access.
-type remoteAuth struct {
-	cfg   *config.Config
-	oauth *oauth.Server
-}
-
-func (a remoteAuth) Grant(token string) (app.Grant, bool) {
-	if strings.HasPrefix(token, oauth.Prefix) {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		name, ok := a.oauth.Resolve(ctx, token)
-		if !ok {
-			return app.Grant{}, false
-		}
-		return a.cfg.GrantNamed(name)
-	}
-	return a.cfg.Grant(token)
-}
-
-func (a remoteAuth) Expired(token string) (time.Time, bool) { return a.cfg.Expired(token) }
-
-func (a remoteAuth) ResourceMetadata() string { return a.oauth.ResourceMetadata() }

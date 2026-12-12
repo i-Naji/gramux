@@ -90,10 +90,14 @@ func (o loginOptions) call(ctx context.Context, method, path string, body any) (
 	}
 	if res.StatusCode != http.StatusOK {
 		var failed struct {
-			Error struct{ Code, Message string } `json:"error"`
+			Error struct{ Code, Message, Action string } `json:"error"`
 		}
 		_ = json.Unmarshal(raw, &failed)
-		return engine.LoginState{}, fmt.Errorf("the service answered %d %s: %s", res.StatusCode, failed.Error.Code, failed.Error.Message)
+		err := fmt.Errorf("the service answered %d %s: %s", res.StatusCode, failed.Error.Code, failed.Error.Message)
+		if failed.Error.Action != "" {
+			err = fmt.Errorf("%w; %s", err, failed.Error.Action)
+		}
+		return engine.LoginState{}, err
 	}
 	var st engine.LoginState
 	return st, json.Unmarshal(raw, &st)

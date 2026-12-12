@@ -225,6 +225,31 @@ func resolveAccounts(doc *configfile.Doc, names, tenant string) (string, []strin
 	return tenant, ids, nil
 }
 
+// setBot sets the bot of a tenant under key: just the bot where the file has
+// one tenant, else its entry in the map of tenants.
+func setBot(doc *configfile.Doc, in *configfile.Object, key, tenant, bot string) error {
+	accounts, err := doc.Accounts()
+	if err != nil {
+		return err
+	}
+	raw, _ := in.Raw(key)
+	isMap := strings.HasPrefix(string(raw), "{")
+	if !isMap && !slices.ContainsFunc(accounts, func(a config.Account) bool { return a.Tenant != tenant }) {
+		return in.Set(key, bot)
+	}
+	if !isMap {
+		in.Delete(key) // one bot for several tenants is not valid
+	}
+	bots, err := in.Child(key)
+	if err != nil {
+		return err
+	}
+	if err := bots.Set(tenant, bot); err != nil {
+		return err
+	}
+	return in.SetChild(key, bots)
+}
+
 func (c *cli) accessAdd(args []string) error {
 	fs := c.flags("access add", c.out)
 	path := fs.String("config", "", "configuration file")
@@ -256,13 +281,18 @@ func (c *cli) accessAdd(args []string) error {
 	if err != nil {
 		return err
 	}
+	if *tenant == "" {
+		if _, _, err := doc.Token("", name); err != nil {
+			return err
+		}
+	}
 	req, err := af.request(name, t, ids)
 	if err != nil {
 		return err
 	}
 	ch := &configfile.Change{Doc: doc, Now: c.now}
 	if *ownerBot != "" {
-		if err := doc.Root().Set("owner_bot", *ownerBot); err != nil {
+		if err := setBot(doc, doc.Root(), "owner_bot", t, *ownerBot); err != nil {
 			return err
 		}
 	}
@@ -271,7 +301,7 @@ func (c *cli) accessAdd(args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := cards.Set("bot", *approvalBot); err != nil {
+		if err := setBot(doc, cards, "bot", t, *approvalBot); err != nil {
 			return err
 		}
 		if err := doc.Root().SetChild("approvals", cards); err != nil {
@@ -312,6 +342,7 @@ func (c *cli) accessRevoke(args []string) error {
 	fs := c.flags("access revoke", c.out)
 	path := fs.String("config", "", "configuration file")
 	force := fs.Bool("force", false, "also revoke an owner access")
+	tenant := fs.String("tenant", "", "tenant of the access, when the name is in several")
 	name, done, err := parseWithName(fs, args, "the NAME of the access")
 	if done {
 		return err
@@ -320,17 +351,20 @@ func (c *cli) accessRevoke(args []string) error {
 	if err != nil {
 		return err
 	}
-	return c.revoke(file, name, *force)
+	return c.revoke(file, *tenant, name, *force)
 }
 
-func (c *cli) revoke(file, name string, force bool) error {
+func (c *cli) revoke(file, tenant, name string, force bool) error {
 	doc, err := configfile.Open(file)
 	if err != nil {
 		return err
 	}
-	t, found, err := doc.Token(name)
+	t, found, err := doc.Token(tenant, name)
 	if err != nil {
 		return err
+	}
+	if !found && tenant != "" {
+		return fmt.Errorf("there is no access called %s in tenant %s", name, tenant)
 	}
 	if !found {
 		return fmt.Errorf("there is no access called %s", name)
@@ -338,9 +372,14 @@ func (c *cli) revoke(file, name string, force bool) error {
 	if access.IsOwner(t) && !force {
 		return fmt.Errorf("%s is an owner access; without it accounts cannot be logged in. Pass --force to revoke it anyway", name)
 	}
-	if _, err := doc.RemoveToken(name); err != nil {
+	// Accesses of one name in several tenants share the name of a token file.
+	// It goes only with the access whose token it holds.
+	inFile, _, _ := configfile.CheckToken(file, name, t.SHA256)
+	if _, err := doc.RemoveToken(t.Tenant, name); err != nil {
 		return err
 	}
+	_, shared, err := doc.Token("", name)
+	shared = shared || err != nil // in several still
 	if _, err := doc.Check(); err != nil {
 		return fmt.Errorf("the configuration would not be valid without %s: %w", name, err)
 	}
@@ -349,9 +388,11 @@ func (c *cli) revoke(file, name string, force bool) error {
 	if err != nil {
 		return err
 	}
-	removed, err := configfile.RemoveTokenFile(file, name)
-	if err != nil {
-		return err
+	removed := false
+	if !shared || inFile == configfile.TokenMatches {
+		if removed, err = configfile.RemoveTokenFile(file, name); err != nil {
+			return err
+		}
 	}
 	fmt.Fprintf(c.out, "Revoked access %s.", name)
 	if removed {
@@ -503,7 +544,7 @@ func (c *cli) mcpRemove(ctx context.Context, args []string) error {
 		return nil
 	}
 	if *revoke {
-		return c.revoke(file, name, false)
+		return c.revoke(file, "", name, false)
 	}
 	fmt.Fprintf(c.out, "Access %s and its token are kept; revoke them with gramux access revoke %s%s.\n", name, name, c.configArg(file))
 	return nil

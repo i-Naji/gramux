@@ -25,6 +25,9 @@ func (l *Live) connectedBot(a engine.Account) (*botState, error) {
 	s := l.account(a, true)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.bot == nil && s.refused != nil {
+		return nil, s.refused
+	}
 	if s.bot == nil {
 		return nil, fmt.Errorf("%w: the bot %s is not connected", engine.ErrNotAuthorized, a)
 	}

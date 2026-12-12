@@ -367,6 +367,9 @@ func (s *Service) AlbumSend(ctx context.Context, g Grant, account, chat string, 
 	ups := s.uploads(a, chat, files...)
 	return s.journaled(ctx, g, a, "album", chat, in.IdempotencyKey, request, func(id int64) (ActionResult, error) {
 		up, err := ups(ctx)
+		if err == nil {
+			err = s.stillAsked(ctx) // the uploads can have taken long
+		}
 		if err != nil {
 			return ActionResult{}, err
 		}

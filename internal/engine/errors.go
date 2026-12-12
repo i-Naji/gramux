@@ -2,6 +2,7 @@ package engine
 
 import (
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -60,3 +61,28 @@ type FloodWait struct {
 }
 
 func (f FloodWait) Error() string { return "engine: flood wait " + f.Wait.String() }
+
+// OtherUser means that an account was one Telegram user before and an
+// authorization is of another. The account is not connected with it: what is
+// kept under its name belongs to the first.
+type OtherUser struct {
+	Account Account
+	Was, Is int64
+}
+
+func (e *OtherUser) Error() string {
+	return fmt.Sprintf("account %s is Telegram user %d, and this authorization is of user %d, so it is not connected. %s", e.Account, e.Was, e.Is, e.Advice())
+}
+
+// Advice is what the owner does to let the account be another user. An
+// imported session has to be given again: without it the command takes the
+// saved one for the old user's.
+func (e *OtherUser) Advice() string {
+	command := "gramux import --force --account " + e.Account.User + " --tenant " + e.Account.Tenant
+	return "To give the account to the new user, stop the service and clear the account's pending approvals, jobs and caches: " +
+		"if you imported the new user's session, with " + command + " and the same --session-file or --tdata again; " +
+		"for a bot or a QR login, with " + command + " alone, which also sets the saved session aside"
+}
+
+// Unwrap makes it an account without an authorization of its own.
+func (e *OtherUser) Unwrap() error { return ErrNotAuthorized }

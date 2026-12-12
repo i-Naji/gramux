@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 
 	"runtime"
@@ -19,35 +20,43 @@ import (
 // router registers routes behind the token check.
 type router struct {
 	mux  *http.ServeMux
-	auth Auth
+	auth app.Authority
+	log  *slog.Logger // may be nil
 }
 
-// with runs a handler for the grant of the request's token.
+// with runs a handler for the principal of the request's token, which the
+// request's context carries from then on.
 func (rt *router) with(h func(w http.ResponseWriter, r *http.Request, g app.Grant)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		g, known := rt.auth.Grant(token)
-		if !ok || token == "" || !known {
+		p, err := app.Principal{}, app.ErrUnknownToken
+		if ok && token != "" {
+			p, err = rt.auth.Authenticate(token)
+		}
+		var expired *app.ExpiredError
+		switch {
+		case err == nil:
+		case errors.Is(err, app.ErrUnknownToken) || errors.As(err, &expired):
 			challenge := `Bearer realm="gramux"`
-			if m, can := rt.auth.(interface{ ResourceMetadata() string }); can {
+			if m, can := rt.auth.(interface{ ResourceMetadata() string }); can && m.ResourceMetadata() != "" {
 				challenge += `, resource_metadata="` + m.ResourceMetadata() + `"`
 			}
 			w.Header().Set("WWW-Authenticate", challenge)
-			msg := "a valid bearer token is required"
-			if e, can := rt.auth.(interface {
-				Expired(string) (time.Time, bool)
-			}); can && token != "" {
-				if at, gone := e.Expired(token); gone {
-					msg = "this access expired at " + at.UTC().Format(time.RFC3339) + "; ask the owner to renew it with gramux access add --expires"
-				}
+			write(w, http.StatusUnauthorized, map[string]any{"error": apiError{Code: "unauthorized", Message: err.Error()}})
+			return
+		default:
+			// A client gives up a token that gets a 401; this one may be good.
+			if rt.log != nil {
+				rt.log.Error("a token could not be checked", "err", err)
 			}
-			write(w, http.StatusUnauthorized, map[string]any{"error": apiError{Code: "unauthorized", Message: msg}})
+			write(w, http.StatusServiceUnavailable, map[string]any{"error": apiError{Code: "unavailable", Message: "the token cannot be checked now",
+				Action: "try again in a moment"}})
 			return
 		}
 		// What the request uses counts as in use until it is answered.
-		ctx, end := usage.Begin(r.Context(), nil)
+		ctx, end := usage.Begin(app.WithPrincipal(r.Context(), p), nil)
 		defer end()
-		h(w, r.WithContext(ctx), g)
+		h(w, r.WithContext(ctx), p.Grant)
 	}
 }
 
@@ -121,8 +130,8 @@ func decode(w http.ResponseWriter, r *http.Request, limit int64, v any) error {
 }
 
 // New builds the handler. mcp is served at /mcp for authenticated callers.
-func New(svc *app.Service, auth Auth, mcp http.Handler, store Pinger) http.Handler {
-	rt := &router{mux: http.NewServeMux(), auth: auth}
+func New(svc *app.Service, auth app.Authority, mcp http.Handler, store Pinger) http.Handler {
+	rt := &router{mux: http.NewServeMux(), auth: auth, log: svc.Log}
 	rt.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		write(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
@@ -176,10 +185,10 @@ func New(svc *app.Service, auth Auth, mcp http.Handler, store Pinger) http.Handl
 		}))
 	}
 	if mcp != nil {
-		serve := rt.with(func(w http.ResponseWriter, r *http.Request, g app.Grant) {
+		serve := rt.with(func(w http.ResponseWriter, r *http.Request, _ app.Grant) {
 			long(w)
 			r.Body = http.MaxBytesReader(w, r.Body, maxMCPBody)
-			mcp.ServeHTTP(w, r.WithContext(app.WithGrant(r.Context(), g)))
+			mcp.ServeHTTP(w, r)
 		})
 		rt.mux.Handle("/mcp", serve)
 		rt.mux.Handle("/mcp/session", serve)

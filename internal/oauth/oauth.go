@@ -4,6 +4,11 @@
 // approves on Telegram, through the owner bot, which of the accesses the
 // configuration offers the client gets. The tokens issued stand for that
 // access; they are kept only as hashes.
+//
+// The tokens a client gets from one consent are a family: each refresh stays
+// in it. A family is bound to the access as it was when the owner agreed, by
+// the access's own credential and the digest of what it allowed. When either
+// changes the family ends, and the client has to ask again.
 package oauth
 
 import (
@@ -24,6 +29,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 )
 
@@ -53,13 +59,23 @@ type Request struct {
 	Status      string // waiting, approved, denied, used
 	Code        string // hash of the code, once approved
 	Expires     time.Time
+	bound       binding // once approved
+}
+
+// binding is a family and what it is bound to.
+type binding struct {
+	family     string
+	credential string // of the access itself
+	digest     string // of what the access allowed
 }
 
 // Server serves the OAuth endpoints and resolves the tokens it issued.
 type Server struct {
-	DB       *sqlite.DB
-	Issuer   string   // the public base URL, without a trailing slash
-	Accesses []string // the accesses a client may be given
+	DB     *sqlite.DB
+	Issuer string // the public base URL, without a trailing slash
+	// Accesses are those a client may be given, as they are configured now,
+	// all of one tenant.
+	Accesses func() []app.Principal
 	Ask      Asker
 	Now      func() time.Time
 }
@@ -85,18 +101,138 @@ func hash(v string) string {
 // Prefix starts every token this server issues.
 const Prefix = "gmxo_"
 
-// Resolve says which access a bearer token issued here stands for.
-func (s *Server) Resolve(ctx context.Context, token string) (string, bool) {
-	if !strings.HasPrefix(token, Prefix) {
-		return "", false
+// Credential starts the credential of a client that connected here. The
+// name of its token family follows.
+const Credential = "o:"
+
+// offered are the names of the accesses a client may be given.
+func (s *Server) offered() []string {
+	var names []string
+	for _, p := range s.Accesses() {
+		names = append(names, p.Access)
 	}
-	var access string
+	return names
+}
+
+// holder is who a family stands for. A family whose access is gone or
+// changed ends here for good, so that it does not come back with an old
+// configuration. One whose access has expired only waits: an access that is
+// prolonged allows nothing new.
+func (s *Server) holder(ctx context.Context, b binding) (app.Principal, error) {
+	if b.family == "" || b.credential == "" {
+		return app.Principal{}, app.ErrUnknownToken // issued before families were kept
+	}
+	for _, p := range s.Accesses() {
+		if p.Credential != b.credential || app.GrantDigest(p.Grant) != b.digest {
+			continue
+		}
+		if !p.Expires.IsZero() && !s.now().Before(p.Expires) {
+			return app.Principal{}, &app.ExpiredError{At: p.Expires}
+		}
+		p.Credential = Credential + b.family
+		return p, nil
+	}
+	if err := s.end(context.WithoutCancel(ctx), b.family); err != nil {
+		return app.Principal{}, fmt.Errorf("oauth: end a client's tokens: %w", err)
+	}
+	return app.Principal{}, app.ErrUnknownToken
+}
+
+// end revokes a family: its tokens, and the consent it starts from if that was
+// not collected yet.
+func (s *Server) end(ctx context.Context, family string) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, q := range []string{`UPDATE oauth_token SET revoked = 1 WHERE family = ?`, `UPDATE oauth_request SET status = 'used' WHERE family = ?`} {
+		if _, err := tx.ExecContext(ctx, q, family); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// EndChanged ends, for good, every client whose access is no longer offered
+// as it was when the owner agreed. Run it before serving: a client that is
+// idle while the configuration is another one would come back with the old
+// one. It fails when it cannot look at all of them.
+func (s *Server) EndChanged(ctx context.Context) error {
+	rows, err := s.DB.QueryContext(ctx, `SELECT family, access_credential, grant_digest FROM oauth_token WHERE revoked = 0 AND expires > ? AND family <> ''
+		UNION SELECT family, access_credential, grant_digest FROM oauth_request WHERE status IN ('approved', 'coded') AND family <> ''`, s.now().Unix())
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var all []binding
+	for rows.Next() {
+		var b binding
+		if err := rows.Scan(&b.family, &b.credential, &b.digest); err != nil {
+			return err
+		}
+		all = append(all, b)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, b := range all {
+		var expired *app.ExpiredError
+		if _, err := s.holder(ctx, b); err != nil && !errors.Is(err, app.ErrUnknownToken) && !errors.As(err, &expired) {
+			return err
+		}
+	}
+	return nil
+}
+
+// Authenticate says who holds a token issued here. Its errors are those of
+// app.Authority.
+func (s *Server) Authenticate(ctx context.Context, token string) (app.Principal, error) {
+	var b binding
 	var expires int64
-	err := s.DB.QueryRowContext(ctx, `SELECT access, expires FROM oauth_token WHERE hash = ? AND kind = 'access' AND revoked = 0`, hash(token)).Scan(&access, &expires)
-	if err != nil || s.now().Unix() >= expires || !slices.Contains(s.Accesses, access) {
-		return "", false
+	err := s.DB.QueryRowContext(ctx, `SELECT family, access_credential, grant_digest, expires FROM oauth_token
+		WHERE hash = ? AND kind = 'access' AND revoked = 0 AND expires > ?`, hash(token), s.now().Unix()).Scan(&b.family, &b.credential, &b.digest, &expires)
+	if errors.Is(err, sql.ErrNoRows) {
+		return app.Principal{}, app.ErrUnknownToken
 	}
-	return access, true
+	if err != nil {
+		return app.Principal{}, err
+	}
+	p, err := s.holder(ctx, b)
+	if err != nil {
+		return app.Principal{}, err
+	}
+	if until := time.Unix(expires, 0); p.Expires.IsZero() || until.Before(p.Expires) {
+		p.Expires = until
+	}
+	return p, nil
+}
+
+// Current is what a client may do now, by its credential. Once it was
+// revoked, its refresh token ran out, or its access changed, that is
+// app.ErrUnknownToken. Its errors are those of app.Authority.
+func (s *Server) Current(ctx context.Context, tenant, credential string) (app.Grant, error) {
+	family, ok := strings.CutPrefix(credential, Credential)
+	if !ok || family == "" {
+		return app.Grant{}, app.ErrUnknownToken
+	}
+	b := binding{family: family}
+	err := s.DB.QueryRowContext(ctx, `SELECT access_credential, grant_digest FROM oauth_token
+		WHERE family = ? AND kind = 'refresh' AND revoked = 0 AND expires > ?`, family, s.now().Unix()).Scan(&b.credential, &b.digest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return app.Grant{}, app.ErrUnknownToken
+	}
+	if err != nil {
+		return app.Grant{}, err
+	}
+	p, err := s.holder(ctx, b)
+	if err != nil {
+		return app.Grant{}, err
+	}
+	if p.Tenant != tenant {
+		return app.Grant{}, app.ErrUnknownToken
+	}
+	return p.Grant, nil
 }
 
 // Handler serves the metadata, registration, authorization and token
@@ -252,7 +388,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 	case q.Get("code_challenge_method") != "S256" || len(q.Get("code_challenge")) < 43:
 		back("invalid_request", "PKCE with S256 is required")
 		return
-	case len(s.Accesses) == 0:
+	case len(s.Accesses()) == 0:
 		back("access_denied", "this instance offers no access to remote clients")
 		return
 	}
@@ -267,7 +403,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 		back("server_error", "no owner bot is running to ask the owner")
 		return
 	}
-	if err := s.Ask(r.Context(), req, s.Accesses); err != nil {
+	if err := s.Ask(r.Context(), req, s.offered()); err != nil {
 		back("server_error", "the owner could not be asked on Telegram")
 		return
 	}
@@ -280,7 +416,8 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 func (s *Server) load(ctx context.Context, id string) (Request, error) {
 	var r Request
 	var expires int64
-	err := s.DB.QueryRowContext(ctx, `SELECT id, nonce, client, redirect_uri, challenge, state, access, status, code, expires FROM oauth_request WHERE id = ?`, id).
+	err := s.DB.QueryRowContext(ctx, `SELECT id, nonce, client, redirect_uri, challenge, state, access, status, code, expires
+		FROM oauth_request WHERE id = ?`, id).
 		Scan(&r.ID, &r.Nonce, &r.ClientID, &r.RedirectURI, &r.Challenge, &r.State, &r.Access, &r.Status, &r.Code, &expires)
 	r.Expires = time.Unix(expires, 0)
 	if r.Status == "waiting" && !s.now().Before(r.Expires) {
@@ -290,7 +427,8 @@ func (s *Server) load(ctx context.Context, id string) (Request, error) {
 }
 
 // Decide records the owner's answer: an access from the choices, or ""
-// to deny. It answers what was decided, for the card.
+// to deny. It answers what was decided, for the card. The owner agrees to the
+// access as it is at this moment.
 func (s *Server) Decide(ctx context.Context, id, nonce, access string) (string, error) {
 	r, err := s.load(ctx, id)
 	switch {
@@ -300,14 +438,20 @@ func (s *Server) Decide(ctx context.Context, id, nonce, access string) (string, 
 		return "", errors.New("oauth: the answer does not match the request")
 	case r.Status != "waiting":
 		return "", fmt.Errorf("oauth: the request is %s", r.Status)
-	case access != "" && !slices.Contains(s.Accesses, access):
-		return "", errors.New("oauth: that access is not offered")
 	}
 	status := "denied"
+	var b binding
 	if access != "" {
-		status = "approved"
+		offers := s.Accesses()
+		i := slices.IndexFunc(offers, func(p app.Principal) bool { return p.Access == access })
+		if i < 0 {
+			return "", errors.New("oauth: that access is not offered")
+		}
+		p := offers[i]
+		status, b = "approved", binding{family: random(16), credential: p.Credential, digest: app.GrantDigest(p.Grant)}
 	}
-	res, err := s.DB.ExecContext(ctx, `UPDATE oauth_request SET status = ?, access = ? WHERE id = ? AND status = 'waiting'`, status, access, id)
+	res, err := s.DB.ExecContext(ctx, `UPDATE oauth_request SET status = ?, access = ?, family = ?, access_credential = ?, grant_digest = ?
+		WHERE id = ? AND status = 'waiting'`, status, access, b.family, b.credential, b.digest, id)
 	if err != nil {
 		return "", err
 	}
@@ -375,8 +519,9 @@ func (s *Server) exchange(w http.ResponseWriter, r *http.Request) {
 	f := r.PostForm
 	var req Request
 	var expires int64
-	err := s.DB.QueryRowContext(r.Context(), `SELECT id, client, redirect_uri, challenge, access, expires FROM oauth_request WHERE code = ? AND status = 'coded'`,
-		hash(f.Get("code"))).Scan(&req.ID, &req.ClientID, &req.RedirectURI, &req.Challenge, &req.Access, &expires)
+	err := s.DB.QueryRowContext(r.Context(), `SELECT id, client, redirect_uri, challenge, access, expires, family, access_credential, grant_digest
+		FROM oauth_request WHERE code = ? AND status = 'coded'`, hash(f.Get("code"))).Scan(&req.ID, &req.ClientID, &req.RedirectURI,
+		&req.Challenge, &req.Access, &expires, &req.bound.family, &req.bound.credential, &req.bound.digest)
 	if err != nil || s.now().Unix() >= expires {
 		oauthError(w, 400, "invalid_grant", "the code is unknown, used or expired")
 		return
@@ -398,43 +543,78 @@ func (s *Server) exchange(w http.ResponseWriter, r *http.Request) {
 	case subtle.ConstantTimeCompare([]byte(base64.RawURLEncoding.EncodeToString(sum[:])), []byte(req.Challenge)) != 1:
 		oauthError(w, 400, "invalid_grant", "code_verifier does not match")
 	default:
-		s.issue(w, r.Context(), req.ClientID, req.Access)
+		if _, err := s.holder(r.Context(), req.bound); err != nil {
+			refuseHolder(w, err)
+			return
+		}
+		s.issue(w, r.Context(), "", req.ClientID, req.Access, req.bound)
 	}
+}
+
+// refuseHolder answers a client whose family stands for nobody now.
+func refuseHolder(w http.ResponseWriter, err error) {
+	var expired *app.ExpiredError
+	if errors.Is(err, app.ErrUnknownToken) || errors.As(err, &expired) {
+		oauthError(w, 400, "invalid_grant", "the access that was given has expired, was changed or is gone; ask the owner again")
+		return
+	}
+	oauthError(w, 500, "server_error", "")
 }
 
 func (s *Server) refresh(w http.ResponseWriter, r *http.Request) {
 	f := r.PostForm
 	var client, access string
 	var expires int64
+	var b binding
 	h := hash(f.Get("refresh_token"))
-	err := s.DB.QueryRowContext(r.Context(), `SELECT client, access, expires FROM oauth_token WHERE hash = ? AND kind = 'refresh' AND revoked = 0`, h).Scan(&client, &access, &expires)
-	if err != nil || s.now().Unix() >= expires || client != f.Get("client_id") || !slices.Contains(s.Accesses, access) {
+	err := s.DB.QueryRowContext(r.Context(), `SELECT client, access, expires, family, access_credential, grant_digest
+		FROM oauth_token WHERE hash = ? AND kind = 'refresh' AND revoked = 0`, h).Scan(&client, &access, &expires, &b.family, &b.credential, &b.digest)
+	if err != nil || s.now().Unix() >= expires || client != f.Get("client_id") {
 		oauthError(w, 400, "invalid_grant", "the refresh token is unknown, revoked or expired")
 		return
 	}
-	// Refresh tokens rotate: the old one stops working.
-	if res, err := s.DB.ExecContext(r.Context(), `UPDATE oauth_token SET revoked = 1 WHERE hash = ? AND revoked = 0`, h); err != nil {
-		oauthError(w, 500, "server_error", "")
-		return
-	} else if n, _ := res.RowsAffected(); n != 1 {
-		oauthError(w, 400, "invalid_grant", "the refresh token was used")
+	if _, err := s.holder(r.Context(), b); err != nil {
+		refuseHolder(w, err)
 		return
 	}
-	s.issue(w, r.Context(), client, access)
+	s.issue(w, r.Context(), h, client, access, b)
 }
 
-func (s *Server) issue(w http.ResponseWriter, ctx context.Context, client, access string) {
+// issue gives a client the next tokens of its family. They take the place of
+// the refresh token with the hash used, if any, in one step: whoever looks at
+// the family in between finds it whole.
+func (s *Server) issue(w http.ResponseWriter, ctx context.Context, used, client, access string, b binding) {
 	at, rt := Prefix+random(32), Prefix+random(32)
 	now := s.now()
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		oauthError(w, 500, "server_error", "")
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+	if used != "" {
+		// Refresh tokens rotate: the old one stops working.
+		if res, err := tx.ExecContext(ctx, `UPDATE oauth_token SET revoked = 1 WHERE hash = ? AND revoked = 0`, used); err != nil {
+			oauthError(w, 500, "server_error", "")
+			return
+		} else if n, _ := res.RowsAffected(); n != 1 {
+			oauthError(w, 400, "invalid_grant", "the refresh token was used")
+			return
+		}
+	}
 	for _, t := range []struct {
 		v, kind string
 		life    time.Duration
 	}{{at, "access", AccessLife}, {rt, "refresh", RefreshLife}} {
-		if _, err := s.DB.ExecContext(ctx, `INSERT INTO oauth_token (hash, kind, client, access, expires, revoked) VALUES (?,?,?,?,?,0)`,
-			hash(t.v), t.kind, client, access, now.Add(t.life).Unix()); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO oauth_token (hash, kind, client, access, expires, revoked, family, access_credential, grant_digest)
+			VALUES (?,?,?,?,?,0,?,?,?)`, hash(t.v), t.kind, client, access, now.Add(t.life).Unix(), b.family, b.credential, b.digest); err != nil {
 			oauthError(w, 500, "server_error", "")
 			return
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		oauthError(w, 500, "server_error", "")
+		return
 	}
 	_, _ = s.DB.ExecContext(ctx, `DELETE FROM oauth_token WHERE expires < ?`, now.Unix())
 	writeJSON(w, 200, map[string]any{"access_token": at, "token_type": "Bearer", "expires_in": int(AccessLife.Seconds()), "refresh_token": rt})
@@ -486,5 +666,3 @@ func (s *Server) Revoke(ctx context.Context, clientID string) (bool, error) {
 	n, _ := res.RowsAffected()
 	return n == 1, nil
 }
-
-var _ = sql.ErrNoRows

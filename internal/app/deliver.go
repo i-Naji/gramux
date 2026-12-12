@@ -20,13 +20,16 @@ const (
 	// uncertain: no answer said whether it arrived. The journal entry
 	// stays open, so the same key settles it.
 	uncertain
+	// partly: stopped after some messages of several went out. err is the
+	// *PartlySent.
+	partly
 )
 
 // deliver journals a request and sends it under the journal's identifier:
 // once, then once more when no answer said whether it arrived. Telegram
 // refuses a second copy under the same identifier. done is the stored
 // outcome when the key was used before; nothing is sent then. A refusal is
-// recorded and returned as err. After delivered or duplicate the caller
+// recorded and returned as err. After delivered, duplicate or partly the caller
 // stores the result with s.finish.
 func (s *Service) deliver(ctx context.Context, g Grant, a engine.Account, kind, target, key string, request any,
 	send func(id int64) error) (act actions.Action, done *ActionResult, o outcome, err error) {
@@ -52,11 +55,17 @@ func (s *Service) deliver(ctx context.Context, g Grant, a engine.Account, kind, 
 			release() // refused: nothing went out
 		}
 	}()
+	if err = s.stillAsked(ctx); err != nil {
+		return act, nil, delivered, s.refuse(ctx, act, err)
+	}
+	var part *PartlySent
 	err = send(act.RandomID)
-	if err != nil && !notApplied(err) && !errors.Is(err, engine.ErrDuplicateSend) && ctx.Err() == nil {
+	if err != nil && !errors.As(err, &part) && !notApplied(err) && !errors.Is(err, engine.ErrDuplicateSend) && ctx.Err() == nil && s.stillAsked(ctx) == nil {
 		err = send(act.RandomID)
 	}
 	switch {
+	case errors.As(err, &part):
+		return act, nil, partly, err
 	case err == nil:
 		return act, nil, delivered, nil
 	case errors.Is(err, engine.ErrDuplicateSend):
@@ -75,7 +84,8 @@ func (s *Service) journaled(ctx context.Context, g Grant, a engine.Account, kind
 	var res ActionResult
 	act, done, o, err := s.deliver(ctx, g, a, kind, target, key, request, func(id int64) error {
 		r, err := send(id)
-		if err == nil {
+		var part *PartlySent
+		if err == nil || errors.As(err, &part) {
 			res = r
 		}
 		return err
@@ -84,9 +94,12 @@ func (s *Service) journaled(ctx context.Context, g Grant, a engine.Account, kind
 		if done.Chat == "" {
 			done.Chat = target // a receipt kept before Chat existed
 		}
+		if done.State == ActionPartly {
+			return *done, &PartlySent{Sent: done.MessageIDs, Total: done.Parts, Err: errStopped}
+		}
 		return *done, nil
 	}
-	if err != nil {
+	if err != nil && o != partly {
 		return ActionResult{}, err
 	}
 	res.ActionID, res.Bot, res.Chat, res.State = act.ID, target, target, ActionDone
@@ -94,10 +107,13 @@ func (s *Service) journaled(ctx context.Context, g Grant, a engine.Account, kind
 	if res.Messages == nil {
 		res.Messages = []ChatMessage{}
 	}
-	if o == uncertain {
+	switch o {
+	case uncertain:
 		res.State = ActionUncertain
 		return res, nil
+	case partly:
+		res.State = ActionPartly // kept, so that the key does not send the first parts again
 	}
 	s.finish(ctx, act, res)
-	return res, nil
+	return res, err
 }

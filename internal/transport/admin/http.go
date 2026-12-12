@@ -1,5 +1,5 @@
 // Package httpapi is the HTTP entry point. It binds each request to the
-// grant of its bearer token and calls the use cases in package app; the MCP
+// principal of its bearer token and calls the use cases in package app; the MCP
 // endpoint is mounted behind the same check.
 package httpapi
 
@@ -22,11 +22,6 @@ var TransferTime = 30 * time.Minute
 // long gives a request TransferTime to answer.
 func long(w http.ResponseWriter) {
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(TransferTime))
-}
-
-// Auth maps a bearer token to what its holder may do.
-type Auth interface {
-	Grant(token string) (app.Grant, bool)
 }
 
 // Pinger reports whether the store answers.
@@ -62,9 +57,11 @@ var statuses = map[string]int{
 	"key_reused":            http.StatusConflict,
 	"rejected":              http.StatusConflict,
 	"account_not_connected": http.StatusConflict,
+	"other_user":            http.StatusConflict,
 	"flood_wait":            http.StatusTooManyRequests,
 	"limited":               http.StatusTooManyRequests,
 	"unsupported":           http.StatusNotImplemented,
+	"partly_sent":           http.StatusConflict,
 	"not_sent":              http.StatusServiceUnavailable,
 	"unavailable":           http.StatusServiceUnavailable,
 	"loading":               http.StatusServiceUnavailable,

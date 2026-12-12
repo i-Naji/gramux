@@ -29,7 +29,36 @@ type scriptedConn struct {
 	mu       sync.Mutex
 	signedIn bool
 	scanned  bool
-	revoked  bool // the owner ended this session from another device
+	revoked  bool  // the owner ended this session from another device
+	user     int64 // who signs in; 0 is user 1
+	kept     int   // how often the account was found to be the right user
+	dropped  int   // how often a login was ended again
+	keepErr  error
+	asked    int    // how often the account was asked who it is
+	onExport func() // runs as Telegram says who signed in
+}
+
+func (c *scriptedConn) Keep(context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.kept++
+	return c.keepErr
+}
+
+func (c *scriptedConn) Drop(context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.dropped++
+	c.signedIn, c.scanned = false, false
+	return nil
+}
+
+func (c *scriptedConn) who() int64 { return max(c.user, 1) }
+
+func (c *scriptedConn) counts() (kept, dropped int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.kept, c.dropped
 }
 
 func (c *scriptedConn) Invoke(ctx context.Context, in bin.Encoder, out bin.Decoder) error {
@@ -44,7 +73,10 @@ func (c *scriptedConn) Invoke(ctx context.Context, in bin.Encoder, out bin.Decod
 	var resp bin.Encoder = &tg.AuthLoginToken{Expires: int(time.Now().Add(30 * time.Second).Unix()), Token: []byte("code")}
 	if c.scanned {
 		c.signedIn = true
-		resp = &tg.AuthLoginTokenSuccess{Authorization: &tg.AuthAuthorization{User: &tg.User{ID: 1}}}
+		if c.onExport != nil {
+			c.onExport()
+		}
+		resp = &tg.AuthLoginTokenSuccess{Authorization: &tg.AuthAuthorization{User: &tg.User{ID: c.who()}}}
 	}
 	var b bin.Buffer
 	if err := resp.Encode(&b); err != nil {
@@ -58,10 +90,11 @@ func (c *scriptedConn) QR() qrlogin.QR  { return qrlogin.NewQR(c.API(), 1, "hash
 func (c *scriptedConn) Status(context.Context) (*auth.Status, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.asked++
 	if !c.signedIn {
 		return &auth.Status{}, nil
 	}
-	me := &tg.User{ID: 1, Self: true}
+	me := &tg.User{ID: c.who(), Self: true}
 	me.SetAccessHash(77)
 	return &auth.Status{Authorized: true, User: me}, nil
 }

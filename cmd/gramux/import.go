@@ -5,48 +5,76 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gotd/td/session"
 	"github.com/gotd/td/session/tdesktop"
 
 	"github.com/i-Naji/gramux/internal/config"
+	"github.com/i-Naji/gramux/internal/configfile"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/filelock"
+	"github.com/i-Naji/gramux/internal/identity"
+	"github.com/i-Naji/gramux/internal/store/sqlite"
 )
 
 // importSession writes an existing Telegram authorization as an account's
 // session file: one from Telegram Desktop's tdata folder, or a session string
 // of Telethon, Pyrogram, GramJS or gogram. The credential is read from a
 // file, never from the command line, and is never printed.
+//
+// With --force it replaces a session, which may be of another Telegram user:
+// the old session is set aside, and what the old user left is cleared. With
+// --force alone it does only that, for an account that signs in by itself, such
+// as a bot.
 func (c *cli) importSession(ctx context.Context, args []string) error {
 	out := c.out
 	flags := flag.NewFlagSet("import", flag.ContinueOnError)
 	flags.SetOutput(out)
 	path := flags.String("config", "", "configuration file")
 	tenant := flags.String("tenant", "", "tenant owning the account")
-	account := flags.String("account", "", "account id, as in the configuration")
+	accountID := flags.String("account", "", "account id, as in the configuration")
 	stringFile := flags.String("session-file", "", "file holding a session string (Telethon, Pyrogram, GramJS, gogram)")
 	tdata := flags.String("tdata", "", "Telegram Desktop's tdata folder")
 	passcodeFile := flags.String("passcode-file", "", "file holding Telegram Desktop's local passcode, if it has one")
 	which := flags.Int("tdata-account", 0, "which account of the tdata folder, from 0")
-	force := flags.Bool("force", false, "replace the account's session file if there is one")
+	force := flags.Bool("force", false, "replace the account's session, which is set aside, and clear its pending approvals, jobs and caches. Without a source: only that, for a bot or a QR login")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if *path == "" || *account == "" {
-		return errors.New("import needs --config FILE and --account ID")
+	if *accountID == "" {
+		return errors.New("import needs --account ID")
 	}
-	if (*stringFile == "") == (*tdata == "") {
-		return errors.New("import needs one of --session-file FILE or --tdata DIR")
+	// A value that is missing, such as an unset variable, must not turn this
+	// into the command without a source.
+	given := map[string]bool{}
+	flags.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	for name, value := range map[string]string{"session-file": *stringFile, "tdata": *tdata, "passcode-file": *passcodeFile} {
+		if given[name] && value == "" {
+			return fmt.Errorf("--%s was given without a path", name)
+		}
 	}
-	cfg, err := config.Load(*path)
+	for _, name := range []string{"tdata-account", "passcode-file"} {
+		if given[name] && !given["tdata"] {
+			return fmt.Errorf("--%s goes with --tdata DIR, which is missing", name)
+		}
+	}
+	forgetOnly := *force && *stringFile == "" && *tdata == ""
+	if (*stringFile == "") == (*tdata == "") && !forgetOnly {
+		return errors.New("import needs one of --session-file FILE or --tdata DIR, or --force alone to let the account be another Telegram user")
+	}
+	cfg, configured, err := c.loadConfig(*path)
 	if err != nil {
 		return err
 	}
 	var target engine.Account
 	for a := range cfg.Accounts() {
-		if a.User == *account && (*tenant == "" || a.Tenant == *tenant) {
+		if a.User == *accountID && (*tenant == "" || a.Tenant == *tenant) {
 			if target.User != "" {
 				return errors.New("ambiguous account: specify --tenant")
 			}
@@ -54,17 +82,23 @@ func (c *cli) importSession(ctx context.Context, args []string) error {
 		}
 	}
 	if target.User == "" {
-		return fmt.Errorf("account %q is not in the configuration", *account)
+		return fmt.Errorf("account %q is not in the configuration", *accountID)
 	}
 
+	var account config.Account
 	for _, a := range cfg.AccountList {
-		if a.Tenant == target.Tenant && a.ID == target.User && a.Session != nil {
-			return errors.New("remove the in-place session before importing")
+		if a.Tenant == target.Tenant && a.ID == target.User {
+			account = a
 		}
+	}
+	if account.Session != nil && !forgetOnly {
+		return errors.New("remove the in-place session before importing")
 	}
 	var data *session.Data
 	var from string
-	if *stringFile != "" {
+	switch {
+	case forgetOnly:
+	case *stringFile != "":
 		raw, err := os.ReadFile(*stringFile)
 		if err != nil {
 			return err
@@ -73,7 +107,7 @@ func (c *cli) importSession(ctx context.Context, args []string) error {
 			return errors.New("the file does not hold a session string of a known library")
 		}
 		from = "session string"
-	} else {
+	default:
 		var passcode []byte
 		if *passcodeFile != "" {
 			raw, err := os.ReadFile(*passcodeFile)
@@ -102,7 +136,7 @@ func (c *cli) importSession(ctx context.Context, args []string) error {
 		return err
 	}
 	defer freeDatabase()
-	if err := c.notServing(ctx, cfg, *path); err != nil {
+	if err := c.notServing(ctx, cfg, configured); err != nil {
 		return err
 	}
 	freeSession, err := lockSessions(cfg, target)
@@ -112,19 +146,113 @@ func (c *cli) importSession(ctx context.Context, args []string) error {
 	defer freeSession()
 	file := sessionFile(cfg, target)
 	if _, err := os.Stat(file); err == nil && !*force {
-		return fmt.Errorf("%s already has a session; pass --force to replace it", target)
+		return fmt.Errorf("%s already has a session; pass --force to replace it, which also clears its pending approvals, jobs and caches", target)
 	}
-	if err := (&session.Loader{Storage: &session.FileStorage{Path: file}}).Save(ctx, data); err != nil {
+	if *force {
+		aside, err := setAside(file, time.Now())
+		if err != nil {
+			return fmt.Errorf("nothing was changed: keep a copy of the old session: %w", err)
+		}
+		// Before the session: if this stops in between, the old user goes on
+		// with nothing, and never the new one with what the old one left.
+		if err := forget(ctx, out, cfg, account); err != nil {
+			return err
+		}
+		if aside != "" {
+			fmt.Fprintf(out, "The old session is in %s, readable only by you. Its authorization is still open at Telegram. If nobody needs it, end it in Telegram under Settings, Devices (a bot's ends when @BotFather revokes its token), and delete the file.\n", aside)
+		}
+	}
+	if forgetOnly {
+		for _, f := range []string{file, file + ".imported"} { // set aside above
+			if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		next := "start gramux serve, then sign in with gramux login --account " + target.User
+		switch {
+		case account.IsBot():
+			next = "see that bot_token_file has the new bot's token, start gramux serve, then pair the bot with gramux login --account " + target.User
+		case account.Session != nil:
+			next = "start gramux serve, which uses the session named in the configuration"
+		}
+		fmt.Fprintf(out, "%s can be another Telegram user now. Next: %s\n", target, next)
+		return nil
+	}
+	mem := &session.StorageMemory{}
+	if err := (&session.Loader{Storage: mem}).Save(ctx, data); err != nil {
 		return err
 	}
-	if err := os.Chmod(file, 0o600); err != nil {
+	raw, err := mem.Bytes(nil)
+	if err != nil {
 		return err
 	}
 	if err := os.WriteFile(file+".imported", []byte("external\n"), 0600); err != nil {
 		return err
 	}
+	if file, err = filelock.Real(file); err != nil {
+		return err
+	}
+	if err := configfile.WriteAtomic(file, raw, 0o600); err != nil {
+		return err
+	}
 	fmt.Fprintf(out, "Imported a %s authorization for %s (DC %d) into %s.\n", from, target, data.DC, file)
-	fmt.Fprintln(out, "Restart serve to use it. The service now shares this authorization with the app it came from:")
+	fmt.Fprintln(out, "Start gramux serve to use it. The service now shares this authorization with the app it came from:")
 	fmt.Fprintln(out, "if both connect at once Telegram may end it for both. A QR login gives the service an authorization of its own.")
 	return nil
+}
+
+// setAside copies an account's session, and its mark as an imported one, to
+// files beside it that replace none, and returns the first one's path. Without
+// a session it is "".
+func setAside(file string, now time.Time) (string, error) {
+	if info, err := os.Stat(file); errors.Is(err, os.ErrNotExist) || err == nil && info.Mode().IsRegular() && info.Size() == 0 {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	aside, err := configfile.CopyAside(file, "old-", now)
+	if err != nil {
+		return "", err
+	}
+	if info, err := os.Stat(file + ".imported"); err != nil || !info.Mode().IsRegular() {
+		return aside, nil
+	}
+	return aside, os.WriteFile(aside+".imported", []byte("external\n"), 0o600)
+}
+
+// forget clears what an account's Telegram user left in the database, and says
+// what that was and what stays.
+func forget(ctx context.Context, out io.Writer, cfg *config.Config, account config.Account) error {
+	a := engine.Account{Tenant: account.Tenant, User: account.ID}
+	db, err := sqlite.OpenExisting(cfg.Database)
+	if errors.Is(err, sqlite.ErrNoDatabase) {
+		return nil // it never ran
+	}
+	if err != nil {
+		return err
+	}
+	cleared, err := identity.New(db).Forget(ctx, a, account.IsBot(), time.Now())
+	if err = errors.Join(err, db.Close()); err != nil {
+		return fmt.Errorf("nothing was imported: clear what %s left: %w", a, err)
+	}
+	caches := ", its chat list and other caches"
+	if !cleared.Known {
+		caches = ", what was cached under its name"
+	}
+	fmt.Fprintf(out, "Cleared what %s left: %s, %s%s, and a bot's pairing with its owner.\n", a,
+		counted(cleared.Approvals, "pending approval"), counted(cleared.Jobs, "research job"), caches)
+	if !cleared.Known {
+		fmt.Fprintln(out, "Not cleared: who the account was is not on record, so the old user's chat list, update positions and chat addresses could not be told from others'. They go by the Telegram user, and the new one does not see them.")
+	}
+	fmt.Fprintln(out, "The journal of sends and the audit log are kept.")
+	fmt.Fprintf(out, "Downloaded files are kept too, in %s. Accesses with the files scope can send them as the new user: move them away if they should not.\n",
+		filepath.Join(cfg.FilesDir(), a.Tenant, a.User))
+	return nil
+}
+
+func counted(n int, what string) string {
+	if n == 1 {
+		return "1 " + what
+	}
+	return strconv.Itoa(n) + " " + what + "s"
 }

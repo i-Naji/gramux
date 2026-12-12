@@ -110,6 +110,9 @@ func (s *Service) ChatEdit(ctx context.Context, g Grant, account, chat string, m
 	if parked, err := s.park(ctx, c.g, a, "edit", chat, payload, fmt.Sprintf("message %d becomes:\n%s", msgID, plain)); err != nil || parked != nil {
 		return parkedChange(chat, []int{msgID}, parked), err
 	}
+	if err := s.stillAsked(ctx); err != nil {
+		return Changed{}, err
+	}
 	switch fe, canFormat := s.Chats.(formattedEditor); {
 	case s.Bots[a] && s.BotWriter != nil:
 		if err := s.BotWriter.BotEdit(ctx, a, chat, msgID, plain, ents, in.Buttons); err != nil {
@@ -148,6 +151,10 @@ func (s *Service) ChatDelete(ctx context.Context, g Grant, account, chat string,
 	if err != nil {
 		return Changed{}, err
 	}
+	if err := s.stillAsked(ctx); err != nil {
+		release()
+		return Changed{}, err
+	}
 	if err := s.writer(a).DeleteMessages(ctx, a, chat, in.IDs); err != nil {
 		if notApplied(err) {
 			release()
@@ -178,6 +185,9 @@ func (s *Service) ChatReact(ctx context.Context, g Grant, account, chat string, 
 	}{msgID, in}
 	if parked, err := s.park(ctx, c.g, a, "react", chat, payload, fmt.Sprintf("react %q to message %d", in.Emoji, msgID)); err != nil || parked != nil {
 		return parkedChange(chat, []int{msgID}, parked), err
+	}
+	if err := s.stillAsked(ctx); err != nil {
+		return Changed{}, err
 	}
 	if err := s.writer(a).React(ctx, a, chat, msgID, in.Emoji); err != nil {
 		return Changed{}, err

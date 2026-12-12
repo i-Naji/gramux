@@ -5,12 +5,15 @@ package config
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -63,8 +66,8 @@ func (a Account) IsBot() bool { return a.Kind == KindBot }
 
 // Approvals configures approval cards.
 type Approvals struct {
-	// Bot is the bot account that posts the cards, as its id or tenant/id.
-	Bot string `json:"bot,omitempty"`
+	// Bot is the bot account that posts the cards, or one for each tenant.
+	Bot TenantBots `json:"bot,omitempty"`
 	// Elicit lets a client connected at /mcp/session ask the person to
 	// approve in the client itself, besides the card. Only for clients a
 	// person answers: an agent harness that accepts by itself would
@@ -121,8 +124,12 @@ func checkCaps(what string, l caps.Limits, jitter float64) error {
 // accesses: the owner picks one on Telegram for each client that asks.
 type OAuth struct {
 	// Issuer is the public https address the service is reached at.
-	Issuer   string   `json:"issuer"`
+	Issuer string `json:"issuer"`
+	// Accesses are names, or tenant/name where a name is in several tenants.
+	// All are of one tenant, whose owner bot asks.
 	Accesses []string `json:"accesses"`
+
+	offered []string // their token hashes, in the same order
 }
 
 func (c *Config) checkOAuth() error {
@@ -134,37 +141,49 @@ func (c *Config) checkOAuth() error {
 	if len(o.Accesses) == 0 {
 		return fmt.Errorf("oauth.accesses must name the accesses a remote client may be given")
 	}
-	if _, ok := c.OwnerBot(); !ok {
-		return fmt.Errorf("oauth needs owner_bot, a bot account paired with you, to ask you about each client")
-	}
+	tenant := ""
 	for _, name := range o.Accesses {
-		found := false
+		var fits []Token
+		var full []string
 		for _, t := range c.Tokens {
-			if t.Name == name {
-				found = true
-				if slices.Contains(t.Scopes, app.ScopeAccounts) {
-					return fmt.Errorf("oauth.accesses: %s is an owner access and is never given to a client", name)
-				}
+			if t.Name == name || t.Tenant+"/"+t.Name == name {
+				fits, full = append(fits, t), append(full, strconv.Quote(t.Tenant+"/"+t.Name))
 			}
 		}
-		if !found {
+		switch {
+		case len(fits) == 0:
 			return fmt.Errorf("oauth.accesses: there is no access called %s", name)
+		case len(fits) > 1:
+			return fmt.Errorf("oauth.accesses: %q fits several accesses; write the one you mean: %s", name, strings.Join(full, " or "))
+		case slices.Contains(fits[0].Scopes, app.ScopeAccounts):
+			return fmt.Errorf("oauth.accesses: %s is an owner access and is never given to a client", name)
+		case tenant != "" && tenant != fits[0].Tenant:
+			return fmt.Errorf("oauth.accesses: %s is in tenant %s and the ones before it in %s; list accesses of one tenant, whose owner is asked about each client", name, fits[0].Tenant, tenant)
 		}
+		tenant = fits[0].Tenant
+		if !slices.Contains(o.offered, fits[0].SHA256) {
+			o.offered = append(o.offered, fits[0].SHA256)
+		}
+	}
+	if _, ok := c.OwnerBot(tenant); !ok {
+		return fmt.Errorf("oauth needs owner_bot for tenant %s, a bot account paired with you, to ask you about each client", tenant)
 	}
 	return nil
 }
 
-// GrantNamed is the grant of the access called name, unless it expired.
-func (c *Config) GrantNamed(name string) (app.Grant, bool) {
-	for _, g := range c.grants {
-		if g.Name == name {
-			if !g.Expires.IsZero() && !time.Now().Before(g.Expires) {
-				return app.Grant{}, false
-			}
-			return g, true
+// OAuthAccesses are the accesses that a remote client may be given, as they
+// are configured, in order. One that has expired is among them.
+func (c *Config) OAuthAccesses() []app.Principal {
+	if c.OAuth == nil {
+		return nil
+	}
+	var out []app.Principal
+	for _, hash := range c.OAuth.offered {
+		if p, ok := c.holder(hash); ok {
+			out = append(out, p)
 		}
 	}
-	return app.Grant{}, false
+	return out
 }
 
 // Alert is a rule of the owner's: a new message in Chats ("*" for every
@@ -193,11 +212,12 @@ func (c *Config) checkAlert(a Alert, seen map[string]bool) error {
 		return fmt.Errorf("alert %s: chats is required; \"*\" watches every chat", a.Name)
 	}
 	seen[a.Name] = true
-	if _, ok := c.OwnerBot(); !ok {
-		return fmt.Errorf("alert %s: alerts are sent through owner_bot, a bot account paired with you", a.Name)
-	}
 	if err := c.checkHook(Webhook{Name: "alert " + a.Name, URL: "https://localhost", SecretFile: "-", Account: a.Account, Chats: a.Chats}, map[string]bool{}); err != nil {
 		return err
+	}
+	account, _ := c.AlertAccount(a)
+	if _, ok := c.OwnerBot(account.Tenant); !ok {
+		return fmt.Errorf("alert %s: alerts are sent through owner_bot, a bot account paired with you, and there is none for tenant %s", a.Name, account.Tenant)
 	}
 	for _, ch := range a.Chats {
 		if ch != "*" && !chatID.MatchString(ch) {
@@ -230,13 +250,22 @@ type Webhook struct {
 
 // HookAccount is the account a webhook watches.
 func (c *Config) HookAccount(w Webhook) (engine.Account, bool) {
-	tenant, id, found := strings.Cut(w.Account, "/")
+	fits := c.accountsNamed(w.Account)
+	if len(fits) != 1 {
+		return engine.Account{}, false
+	}
+	return fits[0], true
+}
+
+// accountsNamed are the accounts that an id, or tenant/id, can mean.
+func (c *Config) accountsNamed(name string) []engine.Account {
+	var out []engine.Account
 	for _, a := range c.AccountList {
-		if found && a.Tenant == tenant && a.ID == id || !found && a.ID == w.Account {
-			return engine.Account{Tenant: a.Tenant, User: a.ID}, true
+		if a.ID == name || a.Tenant+"/"+a.ID == name {
+			out = append(out, engine.Account{Tenant: a.Tenant, User: a.ID})
 		}
 	}
-	return engine.Account{}, false
+	return out
 }
 
 // checkHook checks a webhook against the accounts.
@@ -255,6 +284,9 @@ func (c *Config) checkHook(w Webhook, seen map[string]bool) error {
 		return fmt.Errorf("webhook %s: url must be https, or http to this machine", w.Name)
 	}
 	a, ok := c.HookAccount(w)
+	if fits := c.accountsNamed(w.Account); len(fits) > 1 {
+		return fmt.Errorf("webhook %s: account %q is in several tenants; write %s or %s", w.Name, w.Account, fits[0], fits[1])
+	}
 	if !ok {
 		return fmt.Errorf("webhook %s: account %q is not an account of this instance", w.Name, w.Account)
 	}
@@ -282,34 +314,127 @@ func loopback(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// ApprovalBot is the account that posts approval cards, if any.
-func (c *Config) ApprovalBot() (engine.Account, bool) {
-	if c.Approvals != nil && c.Approvals.Bot != "" {
-		return c.botNamed(c.Approvals.Bot)
+// TenantBots names a bot account for each tenant that has one, by its id or
+// tenant/id. With one tenant, the file may hold just the bot.
+type TenantBots map[string]string
+
+// UnmarshalJSON reads a map, or a string, kept under "".
+func (b *TenantBots) UnmarshalJSON(raw []byte) error {
+	var one string
+	if json.Unmarshal(raw, &one) == nil {
+		*b = nil
+		if one != "" {
+			*b = TenantBots{"": one}
+		}
+		return nil
 	}
-	return c.botNamed(c.OwnerBotName)
+	var each map[string]string
+	if err := json.Unmarshal(raw, &each); err != nil {
+		return errors.New("approvals.bot and owner_bot are a bot account, or a map from tenant to bot account")
+	}
+	*b = each
+	return nil
 }
 
-// OwnerBot is the bot account agents reach the owner through, if any.
-func (c *Config) OwnerBot() (engine.Account, bool) {
-	if c.OwnerBotName != "" {
-		return c.botNamed(c.OwnerBotName)
+// MarshalJSON writes what UnmarshalJSON reads.
+func (b TenantBots) MarshalJSON() ([]byte, error) {
+	if one, ok := b[""]; ok {
+		return json.Marshal(one)
 	}
-	return c.ApprovalBot()
+	return json.Marshal(map[string]string(b))
 }
 
-// botNamed finds a bot account by its id or tenant/id.
-func (c *Config) botNamed(name string) (engine.Account, bool) {
-	if name == "" {
-		return engine.Account{}, false
-	}
-	tenant, id, found := strings.Cut(name, "/")
+// tenants are the tenants that have accounts, in the order of the file.
+func (c *Config) tenants() []string {
+	var out []string
 	for _, a := range c.AccountList {
-		if a.IsBot() && (found && a.Tenant == tenant && a.ID == id || !found && a.ID == name) {
+		if !slices.Contains(out, a.Tenant) {
+			out = append(out, a.Tenant)
+		}
+	}
+	return out
+}
+
+// botOf is a tenant's bot among bots.
+func (c *Config) botOf(bots TenantBots, tenant string) (engine.Account, bool) {
+	name := bots[tenant]
+	if name == "" {
+		name = bots[""]
+	}
+	for _, a := range c.AccountList {
+		if a.IsBot() && a.Tenant == tenant && (a.ID == name || a.Tenant+"/"+a.ID == name) {
 			return engine.Account{Tenant: a.Tenant, User: a.ID}, true
 		}
 	}
 	return engine.Account{}, false
+}
+
+// checkBots checks that each bot is one of the tenant it serves.
+func (c *Config) checkBots(field string, bots TenantBots) error {
+	tenants := c.tenants()
+	if len(tenants) == 0 {
+		return nil // there are no accounts at all, which is said later
+	}
+	if one, ok := bots[""]; ok && len(tenants) > 1 {
+		write := map[string]string{}
+		for _, a := range c.AccountList {
+			if a.IsBot() && (a.ID == one || a.Tenant+"/"+a.ID == one) {
+				write[a.Tenant] = a.ID
+			}
+		}
+		if len(write) == 0 {
+			return fmt.Errorf("%s %q is not a bot account of this instance", field, one)
+		}
+		pairs := make([]string, 0, len(write))
+		for _, t := range slices.Sorted(maps.Keys(write)) {
+			pairs = append(pairs, fmt.Sprintf("%q: %q", t, write[t]))
+		}
+		return fmt.Errorf("%s %q: there are several tenants (%s), and a bot serves only its own; write which tenant it is for: {%s}",
+			field, one, strings.Join(tenants, ", "), strings.Join(pairs, ", "))
+	}
+	for _, t := range slices.Sorted(maps.Keys(bots)) {
+		of := t
+		if of == "" && len(tenants) == 1 {
+			of = tenants[0]
+		}
+		if !slices.Contains(tenants, of) {
+			return fmt.Errorf("%s: %q is not a tenant of this instance; it has %s", field, t, strings.Join(tenants, ", "))
+		}
+		if _, ok := c.botOf(bots, of); !ok {
+			return fmt.Errorf("%s: %q is not a bot account of tenant %s; write the id of a bot account there", field, bots[t], of)
+		}
+	}
+	return nil
+}
+
+// ApprovalBot is the account that posts a tenant's approval cards, if any.
+func (c *Config) ApprovalBot(tenant string) (engine.Account, bool) {
+	if c.Approvals != nil {
+		if bot, ok := c.botOf(c.Approvals.Bot, tenant); ok {
+			return bot, true
+		}
+	}
+	return c.botOf(c.OwnerBots, tenant)
+}
+
+// OwnerBot is the bot account through which agents reach a tenant's owner, if
+// any.
+func (c *Config) OwnerBot(tenant string) (engine.Account, bool) {
+	if bot, ok := c.botOf(c.OwnerBots, tenant); ok {
+		return bot, true
+	}
+	return c.ApprovalBot(tenant)
+}
+
+// BotsOf are the bots that get gives the tenants, such as c.OwnerBot.
+func (c *Config) BotsOf(get func(tenant string) (engine.Account, bool)) map[string]engine.Account {
+	out := map[string]engine.Account{}
+	for _, t := range c.tenants() {
+		if bot, ok := get(t); ok {
+			out[t] = bot
+		}
+	}
+	return out
 }
 
 // ApprovalsInSaved says approval cards go to Saved Messages.
@@ -402,10 +527,10 @@ type Config struct {
 	// Approvals says where approval cards go: a bot account, whose paired
 	// owner approves or denies.
 	Approvals *Approvals `json:"approvals,omitempty"`
-	// OwnerBot is the bot account through which agents reach the owner:
-	// approval cards, notify_owner, ask_owner and owner_wait. It is the
-	// approvals bot when not set.
-	OwnerBotName string `json:"owner_bot,omitempty"`
+	// OwnerBots are the bot account through which agents reach the owner, or
+	// one for each tenant: approval cards, notify_owner, ask_owner and
+	// owner_wait. Where none is set it is the approvals bot.
+	OwnerBots TenantBots `json:"owner_bot,omitempty"`
 	// Caps limit each user account's writes, unless the account sets its
 	// own. Without it DefaultCaps apply; {} caps nothing.
 	Caps *Caps `json:"caps,omitempty"`
@@ -601,6 +726,14 @@ func (c *Config) check() error {
 			}
 		}
 	}
+	if err := c.checkBots("owner_bot", c.OwnerBots); err != nil {
+		return err
+	}
+	if c.Approvals != nil {
+		if err := c.checkBots("approvals.bot", c.Approvals.Bot); err != nil {
+			return err
+		}
+	}
 	if c.OAuth != nil {
 		if err := c.checkOAuth(); err != nil {
 			return err
@@ -618,18 +751,10 @@ func (c *Config) check() error {
 			return err
 		}
 	}
-	if c.OwnerBotName != "" {
-		if _, ok := c.botNamed(c.OwnerBotName); !ok {
-			return fmt.Errorf("owner_bot %q is not a bot account of this instance", c.OwnerBotName)
-		}
-	}
 	if c.Approvals != nil && c.Approvals.Via != "" && c.Approvals.Via != "saved_messages" && c.Approvals.Via != "bot" {
 		return fmt.Errorf("approvals.via is bot or saved_messages, not %q", c.Approvals.Via)
 	}
-	if c.Approvals != nil && c.Approvals.Bot != "" {
-		if _, ok := c.ApprovalBot(); !ok {
-			return fmt.Errorf("approvals.bot %q is not a bot account of this instance", c.Approvals.Bot)
-		}
+	if c.Approvals != nil && len(c.Approvals.Bot) > 0 {
 		if c.Approvals.Minutes < 0 || c.Approvals.Minutes > 1440 {
 			return fmt.Errorf("approvals.minutes must be 0 (default, 10) or 1..1440")
 		}
@@ -714,10 +839,16 @@ func (c *Config) check() error {
 		}
 	}
 	c.grants = map[string]app.Grant{}
+	names := map[[2]string]bool{}
 	for _, t := range c.Tokens {
 		g := app.Grant{Name: t.Name, Tenant: t.Tenant, Accounts: t.Accounts, Scopes: t.Scopes}
 		if t.Name == "" {
 			return fmt.Errorf("a token has no name")
+		}
+		if key := [2]string{t.Tenant, t.Name}; names[key] {
+			return fmt.Errorf("token %s: tenant %s has two accesses of this name; give each a name of its own", t.Name, t.Tenant)
+		} else {
+			names[key] = true
 		}
 		if raw, err := hex.DecodeString(t.SHA256); err != nil || len(raw) != sha256.Size {
 			return fmt.Errorf("token %s: sha256 must be the 64 hex digits the token command prints", t.Name)
@@ -789,8 +920,8 @@ func (c *Config) check() error {
 			return fmt.Errorf("token %s: approve_chats goes with approve", t.Name)
 		}
 		if len(t.Approve) > 0 {
-			if _, ok := c.ApprovalBot(); !ok && !c.ApprovalsInSaved() {
-				return fmt.Errorf("token %s: approve needs approvals.bot, a bot account whose paired owner approves, or approvals.via \"saved_messages\"", t.Name)
+			if _, ok := c.ApprovalBot(t.Tenant); !ok && !c.ApprovalsInSaved() {
+				return fmt.Errorf("token %s: approve needs approvals.bot for tenant %s, a bot account whose paired owner approves, or approvals.via \"saved_messages\"", t.Name, t.Tenant)
 			}
 		}
 		g.Approve, g.ApproveChats = t.Approve, t.ApproveChats
@@ -805,12 +936,8 @@ func (c *Config) check() error {
 			g.Expires = at
 		}
 		if g.Can(app.ScopeOwner) {
-			bot, ok := c.OwnerBot()
-			if !ok {
-				return fmt.Errorf("token %s: the owner scope needs owner_bot, a bot account paired with the owner", t.Name)
-			}
-			if bot.Tenant != t.Tenant {
-				return fmt.Errorf("token %s: the owner bot %s is in another tenant", t.Name, bot)
+			if _, ok := c.OwnerBot(t.Tenant); !ok {
+				return fmt.Errorf("token %s: the owner scope needs owner_bot for tenant %s, a bot account paired with the owner", t.Name, t.Tenant)
 			}
 		}
 		if g.Can(app.ScopeDelete) && len(t.SendTo) == 0 {
@@ -836,25 +963,41 @@ func (c *Config) check() error {
 	return nil
 }
 
-// Grant implements the transport's Auth: it looks the token up by its hash.
-func (c *Config) Grant(token string) (app.Grant, bool) {
-	if token == "" {
-		return app.Grant{}, false
+// holder is whose token has a hash, also when the access has expired.
+func (c *Config) holder(hash string) (app.Principal, bool) {
+	g, ok := c.grants[hash]
+	if !ok {
+		return app.Principal{}, false
 	}
-	g, ok := c.grants[Hash(token)]
-	if ok && !g.Expires.IsZero() && !time.Now().Before(g.Expires) {
-		return app.Grant{}, false
-	}
-	return g, ok
+	return app.Principal{Tenant: g.Tenant, Access: g.Name, Credential: StaticCredential + hash, Expires: g.Expires, Grant: g}, true
 }
 
-// Expired says when a token's access expired, if it did.
-func (c *Config) Expired(token string) (time.Time, bool) {
-	g, ok := c.grants[Hash(token)]
-	if !ok || g.Expires.IsZero() || time.Now().Before(g.Expires) {
-		return time.Time{}, false
+// StaticCredential starts the credential of a token in the configuration.
+const StaticCredential = "t:"
+
+// Authenticate looks a static token up by its hash. With Current it makes the
+// configuration the app.Authority of an instance without OAuth.
+func (c *Config) Authenticate(token string) (app.Principal, error) { return c.current(Hash(token)) }
+
+func (c *Config) current(hash string) (app.Principal, error) {
+	p, ok := c.holder(hash)
+	switch {
+	case !ok:
+		return app.Principal{}, app.ErrUnknownToken
+	case !p.Expires.IsZero() && !time.Now().Before(p.Expires):
+		return app.Principal{}, &app.ExpiredError{At: p.Expires}
 	}
-	return g.Expires, true
+	return p, nil
+}
+
+// Current is what the holder of a static credential may do now.
+func (c *Config) Current(_ context.Context, tenant, credential string) (app.Grant, error) {
+	hash, static := strings.CutPrefix(credential, StaticCredential)
+	if p, ok := c.holder(hash); !static || !ok || p.Tenant != tenant {
+		return app.Grant{}, app.ErrUnknownToken
+	}
+	p, err := c.current(hash)
+	return p.Grant, err
 }
 
 // Accounts returns the accounts the instance serves.

@@ -133,7 +133,7 @@ func TestAWriteThatPanicsIsNotOnRecordAsDone(t *testing.T) {
 	}
 	// Research has audit lines of its own.
 	w.svc.Jobs = &jobs.Store{} // no database: creating a job panics
-	survive(func() { _, _, _ = w.svc.Start(ctx, owner, w.base()) })
+	survive(func() { _, _, _ = w.svc.Start(w.as(owner), owner, w.base()) })
 	if own, err = w.svc.AuditOwn(ctx, owner, app.AuditQuery{}); err != nil || len(own.Entries) != 1 || own.Entries[0].Outcome != "internal" {
 		t.Errorf("the audit of a research start has %+v %v", own.Entries, err)
 	}

@@ -5,6 +5,12 @@ package sqlite
 // makes it too, and a column that a migration adds stands last in its table,
 // where ALTER TABLE puts it.
 const schema = `
+-- The Telegram user that each account is.
+CREATE TABLE account_identity (
+	tenant TEXT NOT NULL, account TEXT NOT NULL, tg_id INTEGER NOT NULL, kind TEXT NOT NULL, seen_at INTEGER NOT NULL,
+	PRIMARY KEY (tenant, account)
+);
+
 -- Telegram peers and how far each account's updates were read.
 CREATE TABLE access_hash (
 	user_id INTEGER NOT NULL, kind TEXT NOT NULL, id INTEGER NOT NULL, hash INTEGER NOT NULL,
@@ -156,7 +162,8 @@ CREATE TABLE approval (
 	chat TEXT NOT NULL, payload TEXT NOT NULL DEFAULT '', payload_hash TEXT NOT NULL, grant_json TEXT NOT NULL DEFAULT '',
 	nonce TEXT NOT NULL, state TEXT NOT NULL, result TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '',
 	created INTEGER NOT NULL, expires INTEGER NOT NULL, decided INTEGER NOT NULL DEFAULT 0,
-	card_account TEXT NOT NULL DEFAULT '', card_chat TEXT NOT NULL DEFAULT '', card_msg INTEGER NOT NULL DEFAULT 0
+	card_account TEXT NOT NULL DEFAULT '', card_chat TEXT NOT NULL DEFAULT '', card_msg INTEGER NOT NULL DEFAULT 0,
+	credential TEXT NOT NULL DEFAULT '', grant_digest TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE oauth_client (
 	id TEXT PRIMARY KEY, name TEXT NOT NULL, redirect_uris TEXT NOT NULL, created INTEGER NOT NULL
@@ -164,13 +171,16 @@ CREATE TABLE oauth_client (
 CREATE TABLE oauth_request (
 	id TEXT PRIMARY KEY, nonce TEXT NOT NULL, client TEXT NOT NULL, redirect_uri TEXT NOT NULL,
 	challenge TEXT NOT NULL, state TEXT NOT NULL DEFAULT '', access TEXT NOT NULL DEFAULT '',
-	status TEXT NOT NULL, code TEXT NOT NULL DEFAULT '', expires INTEGER NOT NULL
+	status TEXT NOT NULL, code TEXT NOT NULL DEFAULT '', expires INTEGER NOT NULL,
+	family TEXT NOT NULL DEFAULT '', access_credential TEXT NOT NULL DEFAULT '', grant_digest TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX oauth_request_code ON oauth_request (code);
 CREATE TABLE oauth_token (
 	hash TEXT PRIMARY KEY, kind TEXT NOT NULL, client TEXT NOT NULL, access TEXT NOT NULL,
-	expires INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0
+	expires INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0,
+	family TEXT NOT NULL DEFAULT '', access_credential TEXT NOT NULL DEFAULT '', grant_digest TEXT NOT NULL DEFAULT ''
 );
+CREATE INDEX oauth_token_family ON oauth_token (family);
 
 -- Research jobs and the messages that deliver them.
 CREATE TABLE job (
@@ -185,7 +195,8 @@ CREATE TABLE job (
 	failures INTEGER NOT NULL DEFAULT 0,
 	result TEXT NOT NULL DEFAULT '',
 	delivery TEXT NOT NULL DEFAULT '', delivery_reason TEXT NOT NULL DEFAULT '',
-	delivery_parts INTEGER NOT NULL DEFAULT 0, delivery_tries INTEGER NOT NULL DEFAULT 0
+	delivery_parts INTEGER NOT NULL DEFAULT 0, delivery_tries INTEGER NOT NULL DEFAULT 0,
+	credential TEXT NOT NULL DEFAULT '', grant_digest TEXT NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX job_idem ON job (tenant, account, idem_key);
 CREATE INDEX job_runnable ON job (state, next_run_at);

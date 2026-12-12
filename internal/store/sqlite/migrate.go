@@ -24,6 +24,7 @@ var migrations = []Migration{
 	{1, "plain idempotency keys", plainKeys},
 	{2, "compact receipts", compactReceipts},
 	{3, "every table in every database", everyTable},
+	{4, "credentials and account identities", credentials},
 }
 
 // version is the schema version of this build.

@@ -20,6 +20,7 @@ import (
 	"github.com/i-Naji/gramux/internal/chats"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/gotd/state"
+	"github.com/i-Naji/gramux/internal/identity"
 	"github.com/i-Naji/gramux/internal/mirror"
 	"github.com/i-Naji/gramux/internal/recovery"
 	"github.com/i-Naji/gramux/internal/usage"
@@ -34,6 +35,12 @@ type Conn interface {
 	Password(ctx context.Context, password string) (*tg.AuthAuthorization, error)
 	// Bot signs a bot in with its token.
 	Bot(ctx context.Context, token string) (*tg.AuthAuthorization, error)
+	// Keep says that the connection is the account's: what it has stored of
+	// its authorization, which waited for this, goes to the account's session.
+	Keep(ctx context.Context) error
+	// Drop ends a login that this connection made and that is not kept. The
+	// account's session stays as it was.
+	Drop(ctx context.Context) error
 }
 
 // Live keeps one connection per account and makes an account available to
@@ -103,10 +110,15 @@ type liveAccount struct {
 
 	mu      sync.Mutex
 	revoked bool
-	login   *Login   // set while a connection is up
-	updates *Updates // set while the account is signed in
-	bot     *botState
-	pair    *pairing
+	// refused is why the last connection was not the account's, for those who
+	// want the account. A login that was refused is told once: the next one
+	// may be someone else's.
+	refused     error
+	refusedOnce bool
+	login       *Login   // set while a connection is up
+	updates     *Updates // set while the account is signed in
+	bot         *botState
+	pair        *pairing
 }
 
 func (l *Live) log() *slog.Logger {
@@ -202,15 +214,94 @@ func (l *Live) Serve(ctx context.Context, a engine.Account, c Conn) error {
 	return err
 }
 
+// refuse notes that an account's connection is another user's. Any other
+// fault may be over the next time, so it is not kept.
+func (s *liveAccount) refuse(err error, login bool) {
+	var other *engine.OtherUser
+	if !errors.As(err, &other) {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refused, s.refusedOnce = err, login
+}
+
+// retry forgets a refusal as a new connection begins. One of a login that
+// nobody was told of stays until it is told, or the right user is connected.
+func (s *liveAccount) retry(settled bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if settled || !s.refusedOnce {
+		s.refused, s.refusedOnce = nil, false
+	}
+}
+
+// refusal is why the account is refused, if it is.
+func (s *liveAccount) refusal() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	err := s.refused
+	if s.refusedOnce {
+		s.refused, s.refusedOnce = nil, false
+	}
+	return err
+}
+
+// admit lets a connection go on only as the Telegram user that the account
+// has always been. Nothing else may use the connection before.
+func (l *Live) admit(ctx context.Context, a engine.Account, c Conn, user *tg.User) error {
+	kind := identity.User
+	if user.Bot {
+		kind = identity.Bot
+	}
+	if err := l.Store.Identities().Settle(ctx, a, user.ID, kind, l.now()); err != nil {
+		return err
+	}
+	if err := c.Keep(ctx); err != nil {
+		return err
+	}
+	l.account(a, true).retry(true)
+	return nil
+}
+
+// drop ends a login that was refused.
+func (l *Live) drop(ctx context.Context, a engine.Account, c Conn) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := c.Drop(ctx); err != nil {
+		l.log().Warn("a refused login could not be signed out; end it in Telegram under Settings, Devices", "account", a.String(), "err", err)
+	}
+}
+
 func (l *Live) serveUser(ctx context.Context, a engine.Account, c Conn) error {
 	s := l.account(a, true)
+	s.retry(false)
 	st, err := c.Status(ctx)
 	if err != nil {
 		return classify(err)
 	}
-	authorized := make(chan *tg.User, 1)
+	authorized, refused := make(chan *tg.User, 1), make(chan error, 1)
+	var checking sync.Mutex // held while it is settled who signed in
 	login := &Login{
 		QR: c.QR(), CheckPassword: c.Password, Now: l.Now,
+		Check: func(ctx context.Context, u *tg.User) error {
+			checking.Lock()
+			defer checking.Unlock()
+			// Telegram has signed the user in. Neither the request that
+			// asked, nor the end of this connection, leaves that half done.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			err := l.admit(ctx, a, c, u)
+			if err != nil {
+				s.refuse(err, true)
+				l.drop(ctx, a, c)
+				select {
+				case refused <- err:
+				default:
+				}
+			}
+			return err
+		},
 		OnAuthorized: func(u *tg.User) { authorized <- u },
 	}
 	user, light := st.User, l.Light[a]
@@ -219,6 +310,13 @@ func (l *Live) serveUser(ctx context.Context, a engine.Account, c Conn) error {
 		return fmt.Errorf("%w: the authorization %s shares has ended", engine.ErrNotAuthorized, a)
 	}
 	if st.Authorized {
+		if user == nil {
+			return errors.New("gotd: Telegram did not say who is signed in")
+		}
+		if err := l.admit(ctx, a, c, user); err != nil {
+			s.refuse(err, false)
+			return err
+		}
 		login.st = engine.LoginState{State: engine.LoginDone}
 	} else {
 		user = nil
@@ -240,11 +338,17 @@ func (l *Live) serveUser(ctx context.Context, a engine.Account, c Conn) error {
 	for user == nil {
 		select {
 		case <-ctx.Done():
+			// A login that is being refused puts the account's session in
+			// order. The next connection reads it after that.
+			checking.Lock()
+			defer checking.Unlock()
 			return ctx.Err()
 		case <-s.scanned:
 			if err := login.Accepted(ctx); err != nil {
 				l.log().Warn("login not completed", "account", a.String(), "err", err)
 			}
+		case err := <-refused:
+			return err
 		case user = <-authorized:
 		}
 	}
@@ -343,12 +447,23 @@ func (l *Live) wakeUp(ctx context.Context, a engine.Account) (*Login, error) {
 		l.Engine.Usage.Use(ctx, a)
 	}
 	login, err := l.session(a)
-	if err != nil || login != nil || !l.onDemand(a) {
-		return login, err
+	if err != nil {
+		return nil, err
+	}
+	s := l.account(a, true)
+	if err := s.refusal(); err != nil {
+		l.signal(a)
+		return nil, err
+	}
+	if login != nil || !l.onDemand(a) {
+		return login, nil
 	}
 	l.signal(a)
 	deadline := time.Now().Add(l.connectWait())
 	for login == nil && time.Now().Before(deadline) {
+		if err := s.refusal(); err != nil {
+			return nil, err
+		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -373,7 +488,11 @@ func (l *Live) StartLogin(ctx context.Context, a engine.Account) (engine.LoginSt
 	if err != nil || login == nil {
 		return connecting, err
 	}
-	return login.Start(ctx)
+	st, err := login.Start(ctx)
+	if err != nil {
+		_ = l.account(a, true).refusal() // told now
+	}
+	return st, err
 }
 
 // LoginStatus implements engine.Login.
@@ -400,14 +519,21 @@ func (l *Live) SubmitPassword(ctx context.Context, a engine.Account, password st
 	if login == nil {
 		return connecting, fmt.Errorf("%w: no password is expected", engine.ErrRejected)
 	}
-	return login.Password(ctx, password)
+	st, err := login.Password(ctx, password)
+	if err != nil {
+		_ = l.account(a, true).refusal() // told now
+	}
+	return st, err
 }
 
 // Everything below talks to Telegram. It is written from gotd's source at
 // the pinned revision and has not been run: connecting an account is a
 // separately requested smoke test.
 
-type liveConn struct{ c *telegram.Client }
+type liveConn struct {
+	c       *telegram.Client
+	session *heldSession
+}
 
 func (c liveConn) API() *tg.Client { return c.c.API() }
 func (c liveConn) QR() qrlogin.QR  { return c.c.QR() }
@@ -419,6 +545,19 @@ func (c liveConn) Password(ctx context.Context, password string) (*tg.AuthAuthor
 }
 func (c liveConn) Bot(ctx context.Context, token string) (*tg.AuthAuthorization, error) {
 	return c.c.Auth().Bot(ctx, token)
+}
+
+func (c liveConn) Keep(ctx context.Context) error { return c.session.keep(ctx) }
+
+func (c liveConn) Drop(ctx context.Context) error {
+	_, err := c.c.LogOut(ctx)
+	if err != nil {
+		// The login may have used the key of the stored session, which was
+		// signed in as nobody. If Telegram still has the wrong user on it,
+		// every later connection would be refused: it needs a new key.
+		return errors.Join(err, c.session.own.StoreSession(ctx, nil))
+	}
+	return nil
 }
 
 // SessionPath is where the account's session file lives.
@@ -442,21 +581,30 @@ func (l *Live) signal(a engine.Account) {
 }
 
 // Demand connects an account that is used while it has no connection, and
-// waits for it to be usable. It is the engine's Demand.
+// waits for it to be usable. It is the engine's Demand. For an account that
+// is not connected on demand it only says why there is no connection.
 func (l *Live) Demand(ctx context.Context, a engine.Account) error {
 	state := l.account(a, false)
 	if state == nil {
 		return fmt.Errorf("%w: %s is not an account of this instance", engine.ErrNotFound, a)
 	}
 	if !l.onDemand(a) {
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		if state.refused != nil {
+			return state.refused
+		}
 		return fmt.Errorf("%w: %s has no live client", engine.ErrNotAuthorized, a)
 	}
 	l.signal(a)
 	deadline := time.Now().Add(l.connectWait())
 	for !l.Engine.Connected(a) {
 		state.mu.Lock()
-		revoked := state.revoked
+		revoked, refused := state.revoked, state.refused
 		state.mu.Unlock()
+		if refused != nil {
+			return refused
+		}
 		if revoked {
 			return engine.ErrNotAuthorized
 		}
@@ -639,13 +787,14 @@ func (l *Live) Run(ctx context.Context, accounts []engine.Account) error {
 				if err != nil {
 					return err
 				}
-				opts := telegram.Options{SessionStorage: storage, UpdateHandler: handler}
+				held := &heldSession{own: storage}
+				opts := telegram.Options{SessionStorage: held, UpdateHandler: handler}
 				if l.Light[a] {
 					opts.UpdateHandler, opts.NoUpdates = nil, true
 				}
 				client := telegram.NewClient(l.AppID, l.AppHash, opts)
 				return client.Run(ctx, func(ctx context.Context) error {
-					return l.Serve(ctx, a, liveConn{client})
+					return l.Serve(ctx, a, liveConn{client, held})
 				})
 			})
 		}()

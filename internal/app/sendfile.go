@@ -239,6 +239,9 @@ func (s *Service) ChatSendFile(ctx context.Context, g Grant, account, chat strin
 	ups := s.uploads(c.a, chat, f)
 	return s.journaled(ctx, g, c.a, "file", chat, in.IdempotencyKey, request, func(id int64) (ActionResult, error) {
 		up, err := ups(ctx)
+		if err == nil {
+			err = s.stillAsked(ctx) // the upload can have taken long
+		}
 		if err != nil {
 			return ActionResult{}, err
 		}

@@ -1,6 +1,8 @@
 package config
 
 import (
+	"errors"
+	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/engine"
 	"strings"
 	"testing"
@@ -56,7 +58,7 @@ func TestApprovalsNeedAPairedBotAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bot, ok := c.ApprovalBot(); !ok || bot.User != "cards" || c.ApprovalWindow().Minutes() != 5 {
+	if bot, ok := c.ApprovalBot("T"); !ok || bot.User != "cards" || c.ApprovalWindow().Minutes() != 5 {
 		t.Errorf("approval bot %v %v window %v", bot, ok, c.ApprovalWindow())
 	}
 	for name, bad := range map[string]string{
@@ -82,10 +84,10 @@ func TestTheOwnerScopeNeedsAnOwnerBot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bot, ok := c.OwnerBot(); !ok || bot.User != "mybot" {
+	if bot, ok := c.OwnerBot("T"); !ok || bot.User != "mybot" {
 		t.Errorf("owner bot %v %v", bot, ok)
 	}
-	if bot, ok := c.ApprovalBot(); !ok || bot.User != "mybot" {
+	if bot, ok := c.ApprovalBot("T"); !ok || bot.User != "mybot" {
 		t.Errorf("approval cards default to the owner bot: %v %v", bot, ok)
 	}
 	for name, top := range map[string]string{"none": "", "not a bot": `"owner_bot":"main",`} {
@@ -143,7 +145,7 @@ func TestCapsDefaultForPeopleNotBots(t *testing.T) {
 	if qr != DefaultCaps || !quiet.None() || !bot.None() {
 		t.Errorf("caps: qr %+v quiet %+v bot %+v", qr, quiet, bot)
 	}
-	if g, _ := c.Grant("gmx_x"); g.Caps.PerDay != 5 {
+	if g, _ := GrantOf(c, "gmx_x"); g.Caps.PerDay != 5 {
 		t.Errorf("token caps %+v", g.Caps)
 	}
 	c, _ = Parse([]byte(conf(`"caps":{"messages_per_hour":10,"jitter_seconds":2},`, "")), "/c/config.json")
@@ -167,15 +169,16 @@ func TestAnAccessExpiresAndFoldersAreListed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if g, ok := c.Grant("gmx_x"); !ok || g.Expires.IsZero() || g.ReadChats[0] != "folder:Work 🧰" {
+	if g, ok := GrantOf(c, "gmx_x"); !ok || g.Expires.IsZero() || g.ReadChats[0] != "folder:Work 🧰" {
 		t.Errorf("before expiry: %+v %v", g, ok)
 	}
 	c, _ = Parse([]byte(conf(`,"expires_at":"`+past+`"`)), "/c/config.json")
-	if _, ok := c.Grant("gmx_x"); ok {
+	if _, ok := GrantOf(c, "gmx_x"); ok {
 		t.Error("an expired access still works")
 	}
-	if at, gone := c.Expired("gmx_x"); !gone || at.Format(time.RFC3339) != past {
-		t.Errorf("expired: %v %v", at, gone)
+	var expired *app.ExpiredError
+	if _, err := c.Authenticate("gmx_x"); !errors.As(err, &expired) || expired.At.Format(time.RFC3339) != past {
+		t.Errorf("expired: %v", err)
 	}
 	if _, err := Parse([]byte(conf(`,"expires_at":"tomorrow"`)), "/c/config.json"); err == nil {
 		t.Error("a made-up time accepted")
@@ -219,8 +222,8 @@ func TestOAuthOffersNamedAgentAccesses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if g, ok := c.GrantNamed("claude"); !ok || g.Name != "claude" {
-		t.Errorf("grant by name: %+v %v", g, ok)
+	if got := c.OAuthAccesses(); len(got) != 1 || got[0].Access != "claude" || got[0].Credential != "t:"+Hash("gmx_a") {
+		t.Errorf("offered: %+v", got)
 	}
 	for name, top := range map[string][2]string{
 		"no owner bot":   {"", `{"issuer":"https://gramux.example","accesses":["claude"]}`},

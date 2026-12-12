@@ -20,6 +20,7 @@ import (
 
 	"github.com/i-Naji/gramux"
 	"github.com/i-Naji/gramux/internal/app"
+	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/fake"
 	"github.com/i-Naji/gramux/internal/fixture"
@@ -59,11 +60,25 @@ func (t inProcess) RoundTrip(req *http.Request) (*http.Response, error) {
 	}, nil
 }
 
+// grants are the accesses of the demonstration by their tokens. They go
+// through the same checks as those of a configuration.
 type grants map[string]app.Grant
 
-func (g grants) Grant(token string) (app.Grant, bool) {
+func (g grants) Authenticate(token string) (app.Principal, error) {
 	grant, ok := g[token]
-	return grant, ok
+	if !ok {
+		return app.Principal{}, app.ErrUnknownToken
+	}
+	return app.Principal{Tenant: grant.Tenant, Access: grant.Name, Credential: config.StaticCredential + config.Hash(token), Grant: grant}, nil
+}
+
+func (g grants) Current(_ context.Context, tenant, credential string) (app.Grant, error) {
+	for token, grant := range g {
+		if grant.Tenant == tenant && config.StaticCredential+config.Hash(token) == credential {
+			return grant, nil
+		}
+	}
+	return app.Grant{}, app.ErrUnknownToken
 }
 
 type demoWorld struct {
@@ -81,9 +96,12 @@ type demoWorld struct {
 const base = "http://gramux.invalid"
 
 func (w *demoWorld) call(token, operation, id string, body any) (int, map[string]any, error) {
-	g, _ := w.grants.Grant(token)
 	var v any
-	var err error
+	p, err := w.grants.Authenticate(token)
+	if err != nil {
+		return 0, nil, err
+	}
+	ctx, g := app.WithPrincipal(context.Background(), p), p.Grant
 	status := 200
 	if operation == "research_start" {
 		raw, _ := json.Marshal(body)
@@ -91,14 +109,14 @@ func (w *demoWorld) call(token, operation, id string, body any) (int, map[string
 		if err = json.Unmarshal(raw, &in); err != nil {
 			return 0, nil, err
 		}
-		v, _, err = w.svc.Start(context.Background(), g, in)
+		v, _, err = w.svc.Start(ctx, g, in)
 		status = 202
 	} else {
 
 		if operation == "research_result" {
-			v, err = w.svc.Result(context.Background(), g, id)
+			v, err = w.svc.Result(ctx, g, id)
 		} else {
-			v, err = w.svc.Status(context.Background(), g, id)
+			v, err = w.svc.Status(ctx, g, id)
 		}
 	}
 	if err != nil {
@@ -237,6 +255,8 @@ func demo(ctx context.Context, out io.Writer) error {
 		"talker": {Name: "talker", Tenant: "T1", Accounts: []string{"U1"},
 			Scopes: []string{app.ScopeInteract}, Bots: []string{botscript.Username}},
 	}
+	w.svc.Authority = w.grants
+	w.runner.Handler.(*app.Worker).Authority = w.grants
 	w.handler = httpapi.New(w.svc, w.grants, mcpapi.New(w.svc), db)
 
 	p := func(format string, args ...any) { fmt.Fprintf(out, format+"\n", args...) }

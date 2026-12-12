@@ -77,7 +77,11 @@ func syncDir(dir string) {
 
 // Backup copies path to a new private file beside it, named with the time,
 // and returns its name. A missing path has no backup and returns "".
-func Backup(path string, now time.Time) (string, error) {
+func Backup(path string, now time.Time) (string, error) { return CopyAside(path, "bak-", now) }
+
+// CopyAside is Backup under another mark: the copy is called path, a dot, the
+// mark and the time. It never replaces a file.
+func CopyAside(path, mark string, now time.Time) (string, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
@@ -85,7 +89,7 @@ func Backup(path string, now time.Time) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	base := path + ".bak-" + now.Format("20060102-150405")
+	base := path + "." + mark + now.Format("20060102-150405")
 	name := base
 	for i := 2; ; i++ {
 		f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
@@ -101,10 +105,11 @@ func Backup(path string, now time.Time) (string, error) {
 			os.Remove(name)
 			return "", err
 		}
-		if err := f.Close(); err != nil {
+		if err := errors.Join(f.Sync(), f.Close()); err != nil {
 			os.Remove(name)
 			return "", err
 		}
+		syncDir(filepath.Dir(name))
 		return name, nil
 	}
 }

@@ -21,22 +21,23 @@ import (
 
 // ownerLine is the owner bot and the owner's chat with it.
 func (s *Service) ownerLine(ctx context.Context, g Grant, what string) (*call, string, error) {
-	c := &call{s: s, what: what, g: g, a: s.OwnerBot, began: time.Now()}
+	bot, has := s.OwnerBots[g.Tenant]
+	c := &call{s: s, what: what, g: g, a: bot, began: time.Now()}
 	switch {
 	case !g.Can(ScopeOwner):
 		return c, "", ErrForbidden
-	case s.OwnerBot == (engine.Account{}) || s.BotWriter == nil || s.BotStore == nil:
+	case len(s.OwnerBots) == 0 || s.BotWriter == nil || s.BotStore == nil:
 		return c, "", fmt.Errorf("%w: no owner bot is running", ErrUnsupported)
-	case s.OwnerBot.Tenant != g.Tenant:
-		return c, "", ErrForbidden
+	case !has:
+		return c, "", ErrForbidden // the bots there are belong to other tenants
 	}
-	owner, ok, err := s.BotStore.Owner(ctx, s.OwnerBot)
+	owner, ok, err := s.BotStore.Owner(ctx, bot)
 	if err != nil {
 		return c, "", err
 	}
 	if !ok {
 		return c, "", fmt.Errorf("%w: the owner bot %s has no paired owner yet; the owner runs gramux login --account %s",
-			ErrUnsupported, s.OwnerBot.User, s.OwnerBot.User)
+			ErrUnsupported, bot.User, bot.User)
 	}
 	return c, owner, nil
 }
@@ -72,6 +73,9 @@ func (s *Service) sendOwner(ctx context.Context, c *call, owner string, kind str
 			o := engine.SendOptions{Entities: part.Entities}
 			if i == len(parts)-1 {
 				o.Buttons = in.Buttons
+			}
+			if err := s.nextPart(ctx, ids, len(parts)); err != nil {
+				return partial(ids, len(parts)), err
 			}
 			msgID, err := s.BotWriter.SendTo(ctx, c.a, owner, id+int64(i), part.Text, o)
 			switch {
@@ -152,7 +156,7 @@ func (s *Service) AskOwner(ctx context.Context, g Grant, in Ask) (view AskView, 
 	view = AskView{AskID: asked, State: "waiting"}
 	deadline := time.Now().Add(time.Duration(in.WaitSeconds) * time.Second)
 	for {
-		if found, err := s.answer(ctx, owner, asked, in.Options, &view); err != nil || found {
+		if found, err := s.answer(ctx, c.a, owner, asked, in.Options, &view); err != nil || found {
 			return view, err
 		}
 		if !time.Now().Before(deadline) {
@@ -168,8 +172,8 @@ func (s *Service) AskOwner(ctx context.Context, g Grant, in Ask) (view AskView, 
 
 // answer looks for the owner's answer to a question: a press of one of its
 // buttons, or the owner's first message after it.
-func (s *Service) answer(ctx context.Context, owner string, asked int, options []string, view *AskView) (bool, error) {
-	presses, err := s.BotStore.Presses(ctx, s.OwnerBot, owner, 0, 0)
+func (s *Service) answer(ctx context.Context, bot engine.Account, owner string, asked int, options []string, view *AskView) (bool, error) {
+	presses, err := s.BotStore.Presses(ctx, bot, owner, 0, 0)
 	if err != nil {
 		return false, err
 	}
@@ -182,7 +186,7 @@ func (s *Service) answer(ctx context.Context, owner string, asked int, options [
 			return true, nil
 		}
 	}
-	ms, err := s.BotStore.ChatHistory(ctx, s.OwnerBot, owner, engine.HistoryQuery{AfterID: asked, Limit: 20})
+	ms, err := s.BotStore.ChatHistory(ctx, bot, owner, engine.HistoryQuery{AfterID: asked, Limit: 20})
 	if err != nil && !errors.Is(err, engine.ErrNotFound) {
 		return false, err
 	}
@@ -221,7 +225,7 @@ func (s *Service) OwnerWait(ctx context.Context, g Grant, afterID, afterPress, s
 	view = OwnerWaitView{Messages: []ChatMessage{}, Presses: []botstore.Press{}, NewestID: afterID, NextPress: afterPress}
 	deadline := time.Now().Add(time.Duration(seconds) * time.Second)
 	for {
-		ms, err := s.BotStore.ChatHistory(ctx, s.OwnerBot, owner, engine.HistoryQuery{AfterID: afterID, Limit: 100})
+		ms, err := s.BotStore.ChatHistory(ctx, c.a, owner, engine.HistoryQuery{AfterID: afterID, Limit: 100})
 		if err != nil && !errors.Is(err, engine.ErrNotFound) {
 			return OwnerWaitView{}, err
 		}
@@ -234,7 +238,7 @@ func (s *Service) OwnerWait(ctx context.Context, g Grant, afterID, afterPress, s
 				}
 			}
 		}
-		ps, err := s.BotStore.Presses(ctx, s.OwnerBot, owner, afterPress, 0)
+		ps, err := s.BotStore.Presses(ctx, c.a, owner, afterPress, 0)
 		if err != nil {
 			return OwnerWaitView{}, err
 		}
@@ -322,7 +326,7 @@ func (s *Service) OwnerStatus(ctx context.Context, g Grant, in StatusRequest) (v
 		return StatusView{}, err
 	}
 	if known {
-		err = s.BotWriter.BotEdit(ctx, s.OwnerBot, owner, msgID, parts[0].Text, parts[0].Entities, nil)
+		err = s.BotWriter.BotEdit(ctx, c.a, owner, msgID, parts[0].Text, parts[0].Entities, nil)
 		if err == nil || strings.Contains(err.Error(), "MESSAGE_NOT_MODIFIED") {
 			view.MessageID, view.State = msgID, "edited"
 			return view, s.BotStore.SetStatus(ctx, g.Tenant, g.Name, in.Key, msgID)
@@ -331,7 +335,7 @@ func (s *Service) OwnerStatus(ctx context.Context, g Grant, in StatusRequest) (v
 	}
 	var b [8]byte
 	_, _ = rand.Read(b[:])
-	msgID, err = s.BotWriter.SendTo(ctx, s.OwnerBot, owner, int64(binary.BigEndian.Uint64(b[:])>>1), parts[0].Text, engine.SendOptions{Entities: parts[0].Entities})
+	msgID, err = s.BotWriter.SendTo(ctx, c.a, owner, int64(binary.BigEndian.Uint64(b[:])>>1), parts[0].Text, engine.SendOptions{Entities: parts[0].Entities})
 	if err != nil {
 		return StatusView{}, err
 	}

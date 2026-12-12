@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -63,19 +65,25 @@ type Service struct {
 	// Bots are the accounts that are bots. Their tools come in stages;
 	// see botTools.
 	Bots map[engine.Account]bool
-	// Approvals keeps writes waiting for the owner; ApprovalBot posts their
-	// cards, which wait ApprovalWindow.
+	// Authority says what an access may do now. Writes that waited for
+	// approval ask it just before they are carried out.
+	Authority Authority
+	// Approvals keeps writes waiting for the owner. The bot that ApprovalBots
+	// has for a tenant posts the cards of its accounts, which wait
+	// ApprovalWindow.
 	Approvals      *approval.Store
-	ApprovalBot    engine.Account
+	ApprovalBots   map[string]engine.Account
 	ApprovalWindow time.Duration
 	// Caps counts writes against AccountCaps and each grant's caps. Nil
 	// caps nothing.
 	Caps        *caps.Store
 	AccountCaps map[engine.Account]caps.Limits
 	// OAuth takes the owner's answers to remote clients asking to connect;
-	// OAuthAccesses are the accesses offered, in the order of the buttons.
+	// OAuthAccesses are the accesses offered, in the order of the buttons,
+	// all of OAuthTenant, whose owner bot asks.
 	OAuth         OAuthDecider
 	OAuthAccesses []string
+	OAuthTenant   string
 	// ApprovalsByClient lets a caller's own MCP client ask the person to
 	// approve, where the client can; the card waits as well.
 	ApprovalsByClient bool
@@ -89,9 +97,9 @@ type Service struct {
 	Marks *marks.Store
 	// Jitter is the most each account waits, at random, before a message.
 	Jitter map[engine.Account]time.Duration
-	// OwnerBot is the bot account agents with the owner scope reach the
-	// owner through.
-	OwnerBot engine.Account
+	// OwnerBots are, by tenant, the bot accounts through which agents with
+	// the owner scope, and alerts, reach the owner.
+	OwnerBots map[string]engine.Account
 	// BotWriter writes as bot accounts.
 	BotWriter BotWriter
 	// BotStore keeps what bot accounts receive; their reads come from it.
@@ -221,12 +229,17 @@ func (s *Service) Start(ctx context.Context, g Grant, r Request) (job Job, creat
 			return Job{}, false, ErrForbidden
 		}
 	}
+	p, _ := PrincipalFrom(ctx)
+	if p.Credential == "" {
+		return Job{}, false, ErrForbidden // nobody the job could belong to
+	}
 	body, key, err := canonical(req)
 	if err != nil {
 		return Job{}, false, err
 	}
-	j, created, err := s.Jobs.Create(ctx, jobs.New{
+	j, created, err := s.startJob(ctx, jobs.New{
 		Tenant: g.Tenant, Account: req.Account, Caller: g.Name, Key: key, Request: body,
+		Credential: p.Credential, GrantDigest: GrantDigest(p.Grant),
 		Deadline: time.Duration(req.DeadlineSeconds) * time.Second,
 		// A key the service derived from the request must not pin the
 		// caller to a job that ended without a result.
@@ -240,6 +253,27 @@ func (s *Service) Start(ctx context.Context, g Grant, r Request) (job Job, creat
 	}
 	job, err = s.view(ctx, j)
 	return job, created, err
+}
+
+// startJob creates a job, or returns the one under its key. Callers share a
+// job while the access that started it stands. One that will not finish,
+// because that access ended, is nobody's answer: it makes way for a new one.
+func (s *Service) startJob(ctx context.Context, n jobs.New) (jobs.Job, bool, error) {
+	old, found, err := s.Jobs.Find(ctx, n.Tenant, n.Account, n.Key)
+	if err != nil {
+		return jobs.Job{}, false, err
+	}
+	if found && (old.State == jobs.Queued || old.State == jobs.Running || old.State == jobs.Waiting || old.State == jobs.Failed && old.Reason == whyEnded(old.Credential)) {
+		err := stands(ctx, s.Authority, old.Tenant, old.Credential, old.GrantDigest)
+		if errors.Is(err, ErrAccessEnded) {
+			return s.Jobs.Replace(ctx, old, whyEnded(old.Credential), n, func(tx *sql.Tx) error { return dropDelivery(ctx, tx, old.ID) })
+		}
+		if err != nil {
+			s.logWarn("access not checked", "job", old.ID, "err", err)
+			return jobs.Job{}, false, err
+		}
+	}
+	return s.Jobs.Create(ctx, n)
 }
 
 // find returns a job the grant may see.

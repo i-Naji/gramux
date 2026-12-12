@@ -22,7 +22,7 @@ func approvalWorld(t *testing.T) (*world, *fakeBotWriter, app.Grant) {
 	w := sendWorld(t)
 	f := &fakeBotWriter{}
 	w.svc.BotWriter, w.svc.BotStore = f, botstore.New(w.db, w.clk.Now, 0)
-	w.svc.Approvals, w.svc.ApprovalBot, w.svc.ApprovalWindow = approval.New(w.db, w.clk.Now), cardBot, 10*time.Minute
+	w.svc.Approvals, w.svc.ApprovalBots, w.svc.ApprovalWindow = approval.New(w.db, w.clk.Now), map[string]engine.Account{"T1": cardBot}, 10*time.Minute
 	w.svc.Audit = audit.New(w.db, w.clk.Now, 0)
 	if _, err := w.db.Exec(`INSERT INTO bot_owner (tenant, account, owner_id, paired_at) VALUES ('T1', 'cards', 42, 1)`); err != nil {
 		t.Fatal(err)
@@ -47,7 +47,7 @@ func cardPress(t *testing.T, f *fakeBotWriter, yes bool) botstore.Press {
 func TestAGatedSendWaitsForTheOwnersApproval(t *testing.T) {
 	w, f, g := approvalWorld(t)
 	req := app.ChatSendRequest{Text: "the deal is off", IdempotencyKey: "a1"}
-	res, err := w.svc.ChatSend(ctx, g, "U1", "user:502", req)
+	res, err := w.svc.ChatSend(w.as(g), g, "U1", "user:502", req)
 	if err != nil || res.State != app.PendingApproval || res.ApprovalID == "" || res.Expires.IsZero() {
 		t.Fatalf("parked: %+v %v", res, err)
 	}
@@ -58,7 +58,7 @@ func TestAGatedSendWaitsForTheOwnersApproval(t *testing.T) {
 		t.Errorf("card: %q to %s", f.lastText, f.lastChat)
 	}
 	// Asking again waits for the same card.
-	again, _ := w.svc.ChatSend(ctx, g, "U1", "user:502", req)
+	again, _ := w.svc.ChatSend(w.as(g), g, "U1", "user:502", req)
 	if again.ApprovalID != res.ApprovalID || f.sends != 1 {
 		t.Errorf("asked again: %+v, %d cards", again, f.sends)
 	}
@@ -79,7 +79,7 @@ func TestAGatedSendWaitsForTheOwnersApproval(t *testing.T) {
 	if n := w.eng.SentTo("user:502"); n != 1 {
 		t.Fatalf("after approval: %d sent", n)
 	}
-	st, err := w.svc.ApprovalStatus(ctx, g, res.ApprovalID, 0)
+	st, err := w.svc.ApprovalStatus(w.as(g), g, res.ApprovalID, 0)
 	if err != nil || st.State != approval.Approved || !strings.Contains(string(st.Result), `"message_id"`) {
 		t.Errorf("status: %+v %v", st, err)
 	}
@@ -88,7 +88,7 @@ func TestAGatedSendWaitsForTheOwnersApproval(t *testing.T) {
 	}
 	other := g
 	other.Name = "someone-else"
-	if _, err := w.svc.ApprovalStatus(ctx, other, res.ApprovalID, 0); !errors.Is(err, app.ErrNotFound) {
+	if _, err := w.svc.ApprovalStatus(w.as(other), other, res.ApprovalID, 0); !errors.Is(err, app.ErrNotFound) {
 		t.Errorf("another caller's approval: %v", err)
 	}
 	entries, _ := w.svc.AuditOwn(ctx, g, app.AuditQuery{})
@@ -103,17 +103,17 @@ func TestAGatedSendWaitsForTheOwnersApproval(t *testing.T) {
 
 func TestADeniedOrExpiredSendNeverGoesOut(t *testing.T) {
 	w, f, g := approvalWorld(t)
-	denied, _ := w.svc.ChatSend(ctx, g, "U1", "user:502", app.ChatSendRequest{Text: "one", IdempotencyKey: "d1"})
+	denied, _ := w.svc.ChatSend(w.as(g), g, "U1", "user:502", app.ChatSendRequest{Text: "one", IdempotencyKey: "d1"})
 	w.svc.HandlePress(ctx, cardBot, cardPress(t, f, false))
-	if st, _ := w.svc.ApprovalStatus(ctx, g, denied.ApprovalID, 0); st.State != approval.Denied || !strings.HasPrefix(f.editText, "❌") {
+	if st, _ := w.svc.ApprovalStatus(w.as(g), g, denied.ApprovalID, 0); st.State != approval.Denied || !strings.HasPrefix(f.editText, "❌") {
 		t.Errorf("denied: %+v %q", st, f.editText)
 	}
-	late, _ := w.svc.ChatSend(ctx, g, "U1", "user:502", app.ChatSendRequest{Text: "two", IdempotencyKey: "d2"})
+	late, _ := w.svc.ChatSend(w.as(g), g, "U1", "user:502", app.ChatSendRequest{Text: "two", IdempotencyKey: "d2"})
 	approve := cardPress(t, f, true)
 	w.clk.Add(11 * time.Minute)
 	w.svc.SweepApprovals(ctx)
 	w.svc.HandlePress(ctx, cardBot, approve)
-	if st, _ := w.svc.ApprovalStatus(ctx, g, late.ApprovalID, 0); st.State != approval.Expired || !strings.HasPrefix(f.editText, "⌛") {
+	if st, _ := w.svc.ApprovalStatus(w.as(g), g, late.ApprovalID, 0); st.State != approval.Expired || !strings.HasPrefix(f.editText, "⌛") {
 		t.Errorf("expired: %+v %q", st, f.editText)
 	}
 	if n := w.eng.SentTo("user:502"); n != 0 {
@@ -125,17 +125,17 @@ func TestOnlyTheListedChatsWaitAndCardsCannotBeForged(t *testing.T) {
 	w, f, g := approvalWorld(t)
 	g.SendTo = []string{"user:502", "user:501"}
 	g.ApproveChats = []string{"user:501"}
-	res, err := w.svc.ChatSend(ctx, g, "U1", "user:502", app.ChatSendRequest{Text: "free", IdempotencyKey: "c1"})
+	res, err := w.svc.ChatSend(w.as(g), g, "U1", "user:502", app.ChatSendRequest{Text: "free", IdempotencyKey: "c1"})
 	if err != nil || res.State == app.PendingApproval || w.eng.SentTo("user:502") != 1 {
 		t.Errorf("an ungated chat: %+v %v", res, err)
 	}
-	if res, _ := w.svc.ChatSend(ctx, g, "U1", "user:501", app.ChatSendRequest{Text: "gated", IdempotencyKey: "c2"}); res.State != app.PendingApproval {
+	if res, _ := w.svc.ChatSend(w.as(g), g, "U1", "user:501", app.ChatSendRequest{Text: "gated", IdempotencyKey: "c2"}); res.State != app.PendingApproval {
 		t.Errorf("a gated chat: %+v", res)
 	}
 	_ = f
 	// No pairing: a gated write is refused, not sent.
 	w.db.Exec(`DELETE FROM bot_owner`)
-	if _, err := w.svc.ChatSend(ctx, g, "U1", "user:501", app.ChatSendRequest{Text: "x", IdempotencyKey: "c3"}); !errors.Is(err, app.ErrUnsupported) {
+	if _, err := w.svc.ChatSend(w.as(g), g, "U1", "user:501", app.ChatSendRequest{Text: "x", IdempotencyKey: "c3"}); !errors.Is(err, app.ErrUnsupported) {
 		t.Errorf("without a paired owner: %v", err)
 	}
 }
@@ -152,10 +152,10 @@ func TestAnAgentCannotSendApprovalButtons(t *testing.T) {
 
 func TestAFloodWaitAfterApprovalFailsCleanlyAndAStuckApprovalIsClosed(t *testing.T) {
 	w, f, g := approvalWorld(t)
-	res, _ := w.svc.ChatSend(ctx, g, "U1", "user:502", app.ChatSendRequest{Text: "busy", IdempotencyKey: "fl1"})
+	res, _ := w.svc.ChatSend(w.as(g), g, "U1", "user:502", app.ChatSendRequest{Text: "busy", IdempotencyKey: "fl1"})
 	w.eng.FloodOnce("send_to", 120*time.Second)
 	w.svc.HandlePress(ctx, cardBot, cardPress(t, f, true))
-	st, _ := w.svc.ApprovalStatus(ctx, g, res.ApprovalID, 0)
+	st, _ := w.svc.ApprovalStatus(w.as(g), g, res.ApprovalID, 0)
 	if st.State != approval.Failed || st.Reason != "flood_wait" || !strings.Contains(f.editText, "wait 120 s") {
 		t.Errorf("after a flood wait: %+v %q", st, f.editText)
 	}
@@ -163,13 +163,13 @@ func TestAFloodWaitAfterApprovalFailsCleanlyAndAStuckApprovalIsClosed(t *testing
 		t.Errorf("%d sent", n)
 	}
 	// An approval left without an outcome is closed by the sweep.
-	stuck, _ := w.svc.ChatSend(ctx, g, "U1", "user:502", app.ChatSendRequest{Text: "stuck", IdempotencyKey: "fl2"})
+	stuck, _ := w.svc.ChatSend(w.as(g), g, "U1", "user:502", app.ChatSendRequest{Text: "stuck", IdempotencyKey: "fl2"})
 	if _, err := w.svc.Approvals.Decide(ctx, stuck.ApprovalID, approval.Approved, ""); err != nil {
 		t.Fatal(err)
 	}
 	w.clk.Add(6 * time.Minute)
 	w.svc.SweepApprovals(ctx)
-	if st, _ := w.svc.ApprovalStatus(ctx, g, stuck.ApprovalID, 0); st.State != approval.Failed || st.Reason != "interrupted" || !strings.Contains(f.editText, "stopped while sending") {
+	if st, _ := w.svc.ApprovalStatus(w.as(g), g, stuck.ApprovalID, 0); st.State != approval.Failed || st.Reason != "interrupted" || !strings.Contains(f.editText, "stopped while sending") {
 		t.Errorf("a stuck approval: %+v %q", st, f.editText)
 	}
 }
@@ -180,7 +180,7 @@ func TestApprovalInSavedMessagesByReply(t *testing.T) {
 	w.eng.ExtraChats = append(w.eng.ExtraChats, engine.Chat{ID: "user:500", Kind: "user", Title: "Saved Messages"})
 	g := app.Grant{Name: "helper", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats, app.ScopeSend},
 		SendTo: []string{"user:502", "user:500"}, Approve: []string{"send"}}
-	res, err := w.svc.ChatSend(ctx, g, "U1", "user:502", app.ChatSendRequest{Text: "see you at six", IdempotencyKey: "s1"})
+	res, err := w.svc.ChatSend(w.as(g), g, "U1", "user:502", app.ChatSendRequest{Text: "see you at six", IdempotencyKey: "s1"})
 	if err != nil || res.State != "pending_approval" {
 		t.Fatalf("parked: %+v %v", res, err)
 	}
@@ -191,22 +191,22 @@ func TestApprovalInSavedMessagesByReply(t *testing.T) {
 	// The agent cannot answer the card itself.
 	ungated := g
 	ungated.Approve = nil
-	if _, err := w.svc.ChatSend(ctx, ungated, "U1", "user:500", app.ChatSendRequest{Text: "ok", ReplyTo: card, IdempotencyKey: "s2"}); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.ChatSend(w.as(ungated), ungated, "U1", "user:500", app.ChatSendRequest{Text: "ok", ReplyTo: card, IdempotencyKey: "s2"}); !errors.Is(err, app.ErrForbidden) {
 		t.Errorf("an agent's ok: %v", err)
 	}
 	// The owner's reply carries it out on the next sweep.
 	w.eng.ChatMessages = map[string][]engine.ChatMessage{"user:500": {{ID: card + 1, Text: "OK", ReplyTo: card, Out: true}}}
 	w.svc.SweepApprovals(ctx)
-	st, _ := w.svc.ApprovalStatus(ctx, g, res.ApprovalID, 0)
+	st, _ := w.svc.ApprovalStatus(w.as(g), g, res.ApprovalID, 0)
 	if st.State != approval.Approved || w.eng.SentTo("user:502") != 1 {
 		t.Errorf("after ok: %+v, %d sent", st, w.eng.SentTo("user:502"))
 	}
 	// A no denies.
-	res2, _ := w.svc.ChatSend(ctx, g, "U1", "user:502", app.ChatSendRequest{Text: "or seven", IdempotencyKey: "s3"})
+	res2, _ := w.svc.ChatSend(w.as(g), g, "U1", "user:502", app.ChatSendRequest{Text: "or seven", IdempotencyKey: "s3"})
 	card2 := w.eng.LastSentID("user:500")
 	w.eng.ChatMessages["user:500"] = append(w.eng.ChatMessages["user:500"], engine.ChatMessage{ID: card2 + 1, Text: "no", ReplyTo: card2, Out: true})
 	w.svc.SweepApprovals(ctx)
-	if st, _ := w.svc.ApprovalStatus(ctx, g, res2.ApprovalID, 0); st.State != approval.Denied || w.eng.SentTo("user:502") != 1 {
+	if st, _ := w.svc.ApprovalStatus(w.as(g), g, res2.ApprovalID, 0); st.State != approval.Denied || w.eng.SentTo("user:502") != 1 {
 		t.Errorf("after no: %+v", st)
 	}
 }

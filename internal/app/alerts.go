@@ -94,7 +94,7 @@ func (s *Service) alertLoop(ctx context.Context, a engine.Account, rules []Alert
 		// The owner bot's own messages, alerts among them, never alert.
 		botChat := ""
 		if s.BotWriter != nil {
-			botChat = s.BotWriter.BotChat(s.OwnerBot)
+			botChat = s.BotWriter.BotChat(s.OwnerBots[a.Tenant])
 		}
 		for _, ch := range page.Changes {
 			if ch.Kind != engine.ChangeNew || ch.Message == nil || ch.Chat == botChat && botChat != "" {
@@ -110,7 +110,7 @@ func (s *Service) alertLoop(ctx context.Context, a engine.Account, rules []Alert
 		if len(lines) == 0 {
 			return nil
 		}
-		if err := s.tellOwner(ctx, alertText(lines)); err != nil {
+		if err := s.tellOwner(ctx, a.Tenant, alertText(lines)); err != nil {
 			log.Warn("alert not sent", "account", a.String(), "matches", len(lines), "err", err)
 		}
 		sleepCtx(ctx, alertGap)
@@ -174,13 +174,14 @@ func alertText(lines []string) string {
 	return out
 }
 
-// tellOwner sends the owner a message from the service itself, through the
-// owner bot.
-func (s *Service) tellOwner(ctx context.Context, text string) error {
-	if s.OwnerBot == (engine.Account{}) || s.BotWriter == nil || s.BotStore == nil {
+// tellOwner sends the owner of a tenant a message from the service itself,
+// through the tenant's owner bot.
+func (s *Service) tellOwner(ctx context.Context, tenant, text string) error {
+	bot, has := s.OwnerBots[tenant]
+	if !has || s.BotWriter == nil || s.BotStore == nil {
 		return fmt.Errorf("%w: no owner bot is running", ErrUnsupported)
 	}
-	owner, ok, err := s.BotStore.Owner(ctx, s.OwnerBot)
+	owner, ok, err := s.BotStore.Owner(ctx, bot)
 	if err != nil {
 		return err
 	}
@@ -191,7 +192,7 @@ func (s *Service) tellOwner(ctx context.Context, text string) error {
 	_, _ = rand.Read(b[:])
 	id := int64(binary.BigEndian.Uint64(b[:]) >> 1)
 	for _, part := range splitPlain(text) {
-		if _, err := s.BotWriter.SendTo(ctx, s.OwnerBot, owner, id, part, engine.SendOptions{}); err != nil {
+		if _, err := s.BotWriter.SendTo(ctx, bot, owner, id, part, engine.SendOptions{}); err != nil {
 			return err
 		}
 		id++

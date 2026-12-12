@@ -108,7 +108,14 @@ configuration, in that order.`,
              [--tenant ID] [--passcode-file FILE] [--tdata-account N] [--force]
 
 Copies an existing authorization into the account's own session file. Stop the
-service first: import does not run beside it. The credential is read from a file, never from the command line.`,
+service first: import does not run beside it. The credential is read from a file, never from the command line.
+
+An account stays the Telegram user it first was. --force lets it be another: it
+clears the account's pending approvals, research jobs and caches, and a bot's
+pairing with its owner, and sets the old session aside in a file beside it. With
+a source, that session takes its place: give it also if you imported it before
+and it was refused. --force alone is for a bot with a new token, or a new login
+with gramux login. The journal of sends, the audit log and downloads are kept.`,
 	"mcp": `gramux mcp [--url URL] [--token-file FILE] [--account ID] [--tools LIST]
 gramux mcp add CLIENT [--access NAME] [--name telegram] [--tools LIST] [--account ID]
                       [--dry-run] [--replace] [--file FILE] [--config FILE]
@@ -135,12 +142,17 @@ gramux access add NAME --account IDS [--profile read-only|reply|research|custom]
                   [--chats IDS | --all-chats] [--send-to IDS] [--sources LIST]
                   [--scopes LIST] [--bots LIST] [--allow-join] [--allow-deliver]
                   [--allow-files] [--rotate] [--replace-access] [--dry-run]
-gramux access revoke NAME [--force]
+                  [--tenant T]
+gramux access revoke NAME [--tenant T] [--force]
 
 Each access is a token for one agent. Its hash goes in the configuration and the
 token in tokens/NAME.token beside it, readable only by you. read-only lists
 chats and reads, searches and waits in the named chats. reply also sends to the
-named recipients. research searches the named public channels.`,
+named recipients. research searches the named public channels. When a name is in
+several tenants, --tenant says which access is meant.
+
+Changing an access's token, name or permissions ends what it asked for before:
+its research jobs, the writes that wait for approval and its OAuth clients.`,
 	"skill": `gramux skill install [--client codex,claude] [--dir DIR] [--force]
 gramux skill uninstall [--client codex,claude] [--dir DIR] [--force]
 
@@ -152,8 +164,9 @@ gramux oauth revoke CLIENT_ID
 
 Remote clients, such as claude.ai connectors, connect with OAuth when the
 configuration has "oauth": {"issuer": "https://your.address", "accesses":
-["claude"]}. Each asks you on Telegram, through your owner bot, which access it
-gets. list shows them; revoke ends a client's tokens at once.`,
+["claude"]}. Write TENANT/NAME for an access whose name is in two tenants. Each
+asks you on Telegram, through your owner bot, which access it gets, and has to
+ask again when that access changes. list shows them; revoke ends a client's tokens at once.`,
 	"alert": `gramux alert list [--config FILE]
 gramux alert add NAME --account ID --chats IDS|* [--from IDS] [--keywords LIST]
                  [--mentions] [--replace]

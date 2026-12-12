@@ -35,14 +35,19 @@ const (
 	DeliveryNone    = "none"    // the job was asked to send nothing
 	DeliveryPending = "pending" // parts are stored and not all settled
 	DeliveryFailed  = "failed"  // given up; the result is still readable
+	// DeliveryPartly: the job was stopped after some parts had arrived.
+	DeliveryPartly = "partly_sent"
 )
 
 // Worker runs research jobs. It implements jobs.Handler.
 type Worker struct {
 	Research engine.Research
-	Outbox   *outbox.Outbox
-	Limits   Limits
-	Now      func() time.Time
+	// Authority says whether a job's access still stands. Without one, none
+	// does.
+	Authority Authority
+	Outbox    *outbox.Outbox
+	Limits    Limits
+	Now       func() time.Time
 }
 
 var _ jobs.Handler = (*Worker)(nil)
@@ -145,8 +150,47 @@ func (w *Worker) pause(c *jobs.Claim, err error, capAtDeadline bool) (jobs.Outco
 	return jobs.WaitUntil(until, reason), true
 }
 
-// Step does the next piece of work of a held job.
+// allowed checks that the access that started a job still stands. It is asked
+// at the start of each step, and again directly before one joins or sends.
+func (w *Worker) allowed(ctx context.Context, j jobs.Job) error {
+	return stands(ctx, w.Authority, j.Tenant, j.Credential, j.GrantDigest)
+}
+
+// Step does the next piece of work of a held job. A job whose access ended
+// stops for good.
 func (w *Worker) Step(ctx context.Context, c *jobs.Claim) (jobs.Outcome, error) {
+	err := w.allowed(ctx, c.Job)
+	var out jobs.Outcome
+	if err == nil {
+		out, err = w.step(ctx, c)
+	}
+	if errors.Is(err, ErrAccessEnded) {
+		return jobs.Finished(jobs.Failed, whyEnded(c.Job.Credential)), c.Tx(ctx, func(tx *sql.Tx) error { return dropDelivery(ctx, tx, c.Job.ID) })
+	}
+	return out, err
+}
+
+// dropDelivery settles the delivery of a job that stops. The reason counts the
+// parts that arrived; one whose answer was lost may have arrived too.
+func dropDelivery(ctx context.Context, tx *sql.Tx, jobID string) error {
+	var parts, sent, doubt int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE o.state IN (?, ?)), count(*) FILTER (WHERE o.state = 'reserved' AND o.in_doubt_since <> 0 OR o.state = ?)
+		FROM job j JOIN outbox o ON o.tenant = j.tenant AND o.account = j.account AND o.key LIKE 'job/' || j.id || '/%'
+		WHERE j.id = ? AND j.delivery = ?`, outbox.Sent, outbox.AppliedNoReceipt, outbox.Uncertain, jobID, DeliveryPending).Scan(&parts, &sent, &doubt); err != nil || parts == 0 {
+		return err
+	}
+	state, reason := DeliveryFailed, "access_ended"
+	if sent > 0 {
+		state, reason = DeliveryPartly, fmt.Sprintf("access_ended: %d of %d parts were sent", sent, parts)
+	}
+	if doubt > 0 {
+		state = outbox.Uncertain
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE job SET delivery = ?, delivery_reason = ? WHERE id = ?`, state, reason, jobID)
+	return err
+}
+
+func (w *Worker) step(ctx context.Context, c *jobs.Claim) (jobs.Outcome, error) {
 	var req Request
 	if err := json.Unmarshal(c.Job.Request, &req); err != nil {
 		return jobs.Finished(jobs.Failed, "stored request is unreadable"), nil
@@ -204,7 +248,7 @@ func (w *Worker) open(ctx context.Context, c *jobs.Claim, a engine.Account, req 
 		if s.state != srcPending {
 			continue
 		}
-		if err := w.openOne(ctx, a, req, &s); err != nil {
+		if err := w.openOne(ctx, c.Job, a, req, &s); err != nil {
 			if out, ok := w.pause(c, err, true); ok {
 				return out, nil
 			}
@@ -215,7 +259,7 @@ func (w *Worker) open(ctx context.Context, c *jobs.Claim, a engine.Account, req 
 	return jobs.Again(), c.Tx(ctx, func(tx *sql.Tx) error { return setPhase(ctx, tx, c.Job.ID, phaseRead) })
 }
 
-func (w *Worker) openOne(ctx context.Context, a engine.Account, req Request, s *source) error {
+func (w *Worker) openOne(ctx context.Context, j jobs.Job, a engine.Account, req Request, s *source) error {
 	miss := func(reason, join string) error {
 		s.state, s.reason, s.join = Missing, reason, join
 		return nil
@@ -247,6 +291,9 @@ func (w *Worker) openOne(ctx context.Context, a engine.Account, req Request, s *
 			// one can shows on the first read.
 			s.state, s.join = srcOpen, "not_joined"
 			return nil
+		}
+		if err := w.allowed(ctx, j); err != nil {
+			return err
 		}
 		out, err := w.Research.Join(ctx, a, peer)
 		switch {
@@ -482,6 +529,9 @@ func (w *Worker) deliver(ctx context.Context, c *jobs.Claim, a engine.Account) (
 			return jobs.Outcome{}, fmt.Errorf("delivery part %d of job %s is not stored", n, c.Job.ID)
 		}
 		if out.State == outbox.Reserved {
+			if err := w.allowed(ctx, c.Job); err != nil {
+				return jobs.Outcome{}, err
+			}
 			if out, err = w.Outbox.Deliver(ctx, w.Research, a, key, ""); err != nil {
 				return jobs.Outcome{}, err
 			}

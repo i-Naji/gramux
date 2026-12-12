@@ -3,12 +3,18 @@ package httpapi_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/engine"
+	httpapi "github.com/i-Naji/gramux/internal/transport/admin"
 	. "github.com/i-Naji/gramux/internal/transport/transporttest"
 )
 
@@ -145,5 +151,59 @@ func TestBotHealthIsTheOwners(t *testing.T) {
 	}
 	if got := do(t, w, OwnerToken, "GET", "/admin/bots", nil); got.status != 200 {
 		t.Errorf("the owner: %d", got.status)
+	}
+}
+
+// unsure is an authority that cannot look a token up now, or knows it as
+// expired.
+type unsure struct {
+	Grants
+	err error
+}
+
+func (u unsure) Authenticate(string) (app.Principal, error) { return app.Principal{}, u.err }
+
+// A client throws a token away that gets a 401, so one that cannot be
+// checked gets another answer.
+func TestATokenThatCannotBeCheckedIsNotCalledWrong(t *testing.T) {
+	w := New(t)
+	for name, c := range map[string]struct {
+		err    error
+		status int
+		says   string
+	}{
+		"unknown":        {app.ErrUnknownToken, http.StatusUnauthorized, "a valid bearer token is required"},
+		"expired":        {&app.ExpiredError{At: time.Unix(0, 0)}, http.StatusUnauthorized, "this access expired at 1970-01-01T00:00:00Z"},
+		"not answerable": {errors.New("database is locked"), http.StatusServiceUnavailable, "try again"},
+	} {
+		w.Server = httptest.NewServer(httpapi.New(w.Service, unsure{w.Grants, c.err}, nil, w.DB))
+		r := do(t, w, OwnerToken, "GET", "/admin/accounts", nil)
+		w.Server.Close()
+		if r.status != c.status || !strings.Contains(r.raw, c.says) || strings.Contains(r.raw, "locked") {
+			t.Errorf("%s: %d %s", name, r.status, r.raw)
+		}
+	}
+}
+
+// The owner finds the cause in the log; the client's token is not there.
+func TestATokenThatCannotBeCheckedIsLogged(t *testing.T) {
+	w := New(t)
+	var log bytes.Buffer
+	w.Service.Log = slog.New(slog.NewTextHandler(&log, nil))
+	for _, c := range []struct {
+		err  error
+		want bool
+	}{{errors.New("database is locked"), true}, {app.ErrUnknownToken, false}} {
+		log.Reset()
+		h := httpapi.New(w.Service, unsure{w.Grants, c.err}, nil, w.DB)
+		req := httptest.NewRequest("GET", "/admin/accounts", nil)
+		req.Header.Set("Authorization", "Bearer "+OwnerToken)
+		h.ServeHTTP(httptest.NewRecorder(), req)
+		if got := strings.Contains(log.String(), "database is locked"); got != c.want {
+			t.Errorf("%v: the log has it: %v\n%s", c.err, got, log.String())
+		}
+		if s := log.String(); strings.Contains(s, OwnerToken) || strings.Contains(s, Credential(OwnerToken)[2:]) {
+			t.Errorf("the token is in the log:\n%s", s)
+		}
 	}
 }

@@ -317,6 +317,32 @@ END;
 	return err
 }
 
+// credentials ties what outlives a request to the credential that asked, and
+// an account to its Telegram user. What is there from before belongs to no
+// credential: tokens that OAuth issued end here, and approvals and jobs end
+// when the service comes to them.
+func credentials(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+CREATE TABLE account_identity (
+	tenant TEXT NOT NULL, account TEXT NOT NULL, tg_id INTEGER NOT NULL, kind TEXT NOT NULL, seen_at INTEGER NOT NULL,
+	PRIMARY KEY (tenant, account)
+);
+ALTER TABLE approval ADD COLUMN credential TEXT NOT NULL DEFAULT '';
+ALTER TABLE approval ADD COLUMN grant_digest TEXT NOT NULL DEFAULT '';
+ALTER TABLE job ADD COLUMN credential TEXT NOT NULL DEFAULT '';
+ALTER TABLE job ADD COLUMN grant_digest TEXT NOT NULL DEFAULT '';
+ALTER TABLE oauth_request ADD COLUMN family TEXT NOT NULL DEFAULT '';
+ALTER TABLE oauth_request ADD COLUMN access_credential TEXT NOT NULL DEFAULT '';
+ALTER TABLE oauth_request ADD COLUMN grant_digest TEXT NOT NULL DEFAULT '';
+ALTER TABLE oauth_token ADD COLUMN family TEXT NOT NULL DEFAULT '';
+ALTER TABLE oauth_token ADD COLUMN access_credential TEXT NOT NULL DEFAULT '';
+ALTER TABLE oauth_token ADD COLUMN grant_digest TEXT NOT NULL DEFAULT '';
+CREATE INDEX oauth_token_family ON oauth_token (family);
+UPDATE oauth_token SET revoked = 1;
+`)
+	return err
+}
+
 func hasTable(tx *sql.Tx, table string) (has bool, err error) {
 	err = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)`, table).Scan(&has)
 	return has, err
