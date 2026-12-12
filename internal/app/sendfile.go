@@ -3,9 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -13,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -126,92 +123,78 @@ func isFolder(dir string) bool {
 	return err == nil && info.IsDir()
 }
 
-// outFiles finds the files that a write names, with what tells each from
-// another. One that is carried out after its approval sends the copies that
+// outFiles finds the files that a write names. One that is carried out after its approval sends the copies that
 // waited with it.
-func (s *Service) outFiles(ctx context.Context, c *call, in ...FileSendRequest) (files []engine.OutFile, marks []string, err error) {
+func (s *Service) outFiles(ctx context.Context, c *call, in ...FileSendRequest) (files []engine.OutFile, err error) {
 	if files, waited, err := s.stagedFiles(ctx); err != nil || waited {
-		for _, m := range files {
-			marks = append(marks, m.Name+" "+strconv.FormatInt(m.Size, 10))
+		if err == nil && len(files) != len(in) {
+			err = errChanged
 		}
-		if m, _ := approvedFrom(ctx); err == nil {
-			for i, f := range m.held.Files {
-				marks[i] = f.SHA256
-			}
-			if len(files) != len(in) {
-				err = errChanged
-			}
-		}
-		return files, marks, err
+		return files, err
 	}
 	for _, f := range in {
-		file, mark, err := s.outFile(ctx, c.g, c.a, f)
+		file, err := s.outFile(ctx, c.g, c.a, f)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		files, marks = append(files, file), append(marks, mark)
+		files = append(files, file)
 	}
-	return files, marks, nil
+	return files, nil
 }
 
-// outFile finds what a request names, and what tells it from another file
-// for the journal: the digest of bytes given inline, or the path, size and
-// time of a file on disk, which is then read once, when it goes up. A file
-// that changed by then is not sent.
-func (s *Service) outFile(ctx context.Context, g Grant, a engine.Account, in FileSendRequest) (engine.OutFile, string, error) {
+// outFile finds what a request names. A file on disk that changes before it goes
+// up is not sent.
+func (s *Service) outFile(ctx context.Context, g Grant, a engine.Account, in FileSendRequest) (engine.OutFile, error) {
 	var f engine.OutFile
-	var mark string
 	switch {
 	case (in.Path == "") == (in.Data == ""):
-		return f, "", bad("path", "names a file of the files folder, or data carries one: one of the two")
+		return f, bad("path", "names a file of the files folder, or data carries one: one of the two")
 	case in.Data != "":
 		data, err := base64.StdEncoding.DecodeString(in.Data)
 		switch {
 		case err != nil:
-			return f, "", bad("data", "is not base64")
+			return f, bad("data", "is not base64")
 		case len(data) > MaxFileData:
-			return f, "", bad("data", "is larger than %d bytes; put the file in the files folder and give its path", MaxFileData)
+			return f, bad("data", "is larger than %d bytes; put the file in the files folder and give its path", MaxFileData)
 		case strings.TrimSpace(in.Name) == "":
-			return f, "", bad("name", "is required with data")
+			return f, bad("name", "is required with data")
 		}
-		sum := sha256.Sum256(data)
-		mark = hex.EncodeToString(sum[:])
 		f = engine.OutFile{Name: cleanName(in.Name), Size: int64(len(data)),
 			Open: func() (io.ReadCloser, error) { return inMemory{bytes.NewReader(data)}, nil }}
 		f.MimeType = mimeOf(f.Name, data[:min(len(data), 512)])
 	default:
 		if !g.Can(ScopeFiles) {
-			return f, "", ErrForbidden
+			return f, ErrForbidden
 		}
 		if s.FilesDir == "" {
-			return f, "", ErrUnsupported
+			return f, ErrUnsupported
 		}
 		dir, name, err := s.inFolder(ctx, g, a, in.Path)
 		if err != nil {
-			return f, "", err
+			return f, err
 		}
 		// The root refuses a path that leaves the folder, by "..", by an
 		// absolute name or by a link.
 		root, err := os.OpenRoot(dir)
 		if err != nil {
-			return f, "", errNoFile
+			return f, errNoFile
 		}
 		defer func() { _ = root.Close() }()
 		file, err := root.Open(name)
 		if err != nil {
-			return f, "", errNoFile
+			return f, errNoFile
 		}
 		defer func() { _ = file.Close() }()
 		info, err := file.Stat()
 		if err != nil || !info.Mode().IsRegular() {
-			return f, "", errNoFile
+			return f, errNoFile
 		}
 		max, err := s.fileLimit(ctx, a, true)
 		if err != nil {
-			return f, "", err
+			return f, err
 		}
 		if info.Size() > max {
-			return f, "", fmt.Errorf("%w: %d bytes, the limit is %d", engine.ErrTooLarge, info.Size(), max)
+			return f, fmt.Errorf("%w: %d bytes, the limit is %d", engine.ErrTooLarge, info.Size(), max)
 		}
 		head := make([]byte, 512)
 		n, _ := io.ReadFull(file, head)
@@ -219,7 +202,6 @@ func (s *Service) outFile(ctx context.Context, g Grant, a engine.Account, in Fil
 		if strings.TrimSpace(called) == "" {
 			called = filepath.Base(name)
 		}
-		mark = fmt.Sprintf("%s %d %d", in.Path, info.Size(), info.ModTime().UnixNano())
 		f = engine.OutFile{Name: cleanName(called), Size: info.Size(), MimeType: mimeOf(called, head[:n]),
 			Open: func() (io.ReadCloser, error) {
 				r, err := os.OpenRoot(dir)
@@ -239,7 +221,7 @@ func (s *Service) outFile(ctx context.Context, g Grant, a engine.Account, in Fil
 			}}
 	}
 	f.Kind = in.As
-	return f, mark, shape(&f)
+	return f, shape(&f)
 }
 
 // Telegram's limits for a round video.
@@ -316,7 +298,7 @@ func (s *Service) ChatSendFile(ctx context.Context, g Grant, account, chat strin
 	if err != nil {
 		return ActionResult{}, err
 	}
-	fs, marks, err := s.outFiles(ctx, c, in)
+	fs, err := s.outFiles(ctx, c, in)
 	if err != nil {
 		return ActionResult{}, err
 	}
@@ -329,62 +311,46 @@ func (s *Service) ChatSendFile(ctx context.Context, g Grant, account, chat strin
 	if err != nil || parked != nil {
 		return parkedAction(c, parked), err
 	}
-	request := struct {
-		Name, File, Caption string
-		Kind                string
-		ReplyTo             int
-		SendAt              time.Time `json:",omitzero"`
-	}{f.Name, marks[0], in.Caption, f.Kind, in.ReplyTo, in.SendAt}
+	fields.IdempotencyKey = ""
 	ups := s.uploads(c.a, chat, f)
-	return s.journaled(ctx, c, "file", in.IdempotencyKey, request, func(id int64) (ActionResult, error) {
-		up, err := ups(ctx)
-		if err == nil {
-			err = s.stillAsked(ctx) // the upload can have taken long
-		}
-		if err != nil {
-			return ActionResult{}, err
-		}
-		sent := ActionResult{ScheduledFor: in.SendAt}
-		err = s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
-			sent.MessageID, err = s.writer(c.a).SendFile(ctx, c.a, chat, id, up[0], in.Caption, o)
-			return sentNow(in.SendAt, sent.MessageID), err
-		})
-		return sent, err
-	})
+	return s.journaled(ctx, c, write{kind: "file", key: in.IdempotencyKey, fields: fields, result: ActionResult{ScheduledFor: in.SendAt}, ready: ups.ready,
+		send: func(ctx context.Context, id int64, _ message) (sent ActionResult, err error) {
+			return sent, s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
+				sent.MessageID, err = s.writer(c.a).SendFile(ctx, c.a, chat, id, ups.up[0], in.Caption, o)
+				return sentNow(in.SendAt, sent.MessageID), err
+			})
+		}})
 }
 
 // uploadsAtOnce is how many files of an album go up together.
 const uploadsAtOnce = 3
 
-// uploads returns a function that puts files on Telegram on its first call
-// and returns the same uploads on later ones, so a send asked again does
-// not upload again. A repeated key returns its outcome before any upload.
-func (s *Service) uploads(a engine.Account, chat string, files ...engine.OutFile) func(ctx context.Context) ([]engine.Upload, error) {
-	var ups []engine.Upload
-	return func(ctx context.Context) ([]engine.Upload, error) {
-		if ups != nil {
-			return ups, nil
-		}
+// uploads puts the files of a write on Telegram, before the message that shows
+// them.
+type uploads struct {
+	ready func(ctx context.Context) error
+	up    []engine.Upload // once ready returned no error
+}
+
+func (s *Service) uploads(a engine.Account, chat string, files ...engine.OutFile) *uploads {
+	ups := &uploads{}
+	ups.ready = func(ctx context.Context) error {
 		got := make([]engine.Upload, len(files))
 		group, ctx := errgroup.WithContext(ctx)
 		group.SetLimit(uploadsAtOnce)
 		for i, f := range files {
 			group.Go(func() error {
-				err := recovery.Do(s.Log, "upload", func() (err error) {
+				return recovery.Do(s.Log, "upload", func() (err error) {
 					got[i], err = s.writer(a).Upload(ctx, a, chat, f)
 					return err
 				})
-				if errors.Is(err, recovery.ErrPanic) {
-					// The message comes after its files.
-					err = fmt.Errorf("%w: %w", engine.ErrNotSent, err)
-				}
-				return err
 			})
 		}
 		if err := group.Wait(); err != nil {
-			return nil, err
+			return err
 		}
-		ups = got
-		return ups, nil
+		ups.up = got
+		return nil
 	}
+	return ups
 }

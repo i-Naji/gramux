@@ -144,7 +144,7 @@ func (s *Service) ChatDelete(ctx context.Context, g Grant, account, chat string,
 	if err != nil || parked != nil {
 		return parkedChange(c, in.IDs, parked), err
 	}
-	release, err := s.spend(ctx, c.g, a, caps.Delete, chat, len(in.IDs))
+	release, err := s.spend(ctx, c.g, a, caps.Delete, chat, len(in.IDs), "")
 	if err != nil {
 		return Changed{}, err
 	}
@@ -221,32 +221,29 @@ func (s *Service) ChatForward(ctx context.Context, g Grant, account, to string, 
 	if !g.Can(ScopeRead) || !g.readable(in.From) {
 		return ActionResult{}, ErrForbidden
 	}
+	copier, ok := s.Chats.(engine.Copier)
+	if in.Copy && !ok {
+		return ActionResult{}, ErrUnsupported
+	}
 	c.on(nil, 0)
 	c.touched = append(c.touched, touched{in.From, in.IDs, 0})
 	parked, err := s.gate(ctx, c, in, shown(in))
 	if err != nil || parked != nil {
 		return parkedAction(c, parked), err
 	}
-	request := struct {
-		From string
-		IDs  []int
-	}{in.From, in.IDs}
-	return s.journaled(ctx, c, "forward", in.IdempotencyKey, request, func(id int64) (ActionResult, error) {
-		var ids []int
-		err := s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
-			if !in.Copy {
-				ids, err = s.Chats.Forward(ctx, c.a, in.From, in.IDs, to, id)
-				return ids, err
-			}
-			copier, ok := s.Chats.(engine.Copier)
-			if !ok {
-				return nil, ErrUnsupported
-			}
-			ids, err = copier.Copy(ctx, c.a, in.From, in.IDs, to, id)
-			return ids, err
-		})
-		return ActionResult{MessageIDs: ids}, err
-	})
+	fields := in
+	fields.IdempotencyKey = ""
+	return s.journaled(ctx, c, write{kind: "forward", key: in.IdempotencyKey, fields: fields,
+		send: func(ctx context.Context, id int64, _ message) (sent ActionResult, err error) {
+			return sent, s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
+				if in.Copy {
+					sent.MessageIDs, err = copier.Copy(ctx, c.a, in.From, in.IDs, to, id)
+				} else {
+					sent.MessageIDs, err = s.Chats.Forward(ctx, c.a, in.From, in.IDs, to, id)
+				}
+				return sent.MessageIDs, err
+			})
+		}})
 }
 
 // formattedEditor is an engine that edits with formatting.

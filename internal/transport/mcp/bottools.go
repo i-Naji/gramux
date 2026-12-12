@@ -145,8 +145,8 @@ func approvalTool(s *toolbox, svc *app.Service, g app.Grant) {
 	tool(s, &mcp.Tool{
 		Name:  "approval_status",
 		Title: "Where an approval stands",
-		Description: "A write of this token waiting for the owner's approval: pending, approved (with its result), failed, " +
-			"denied or expired. Approved writes are carried out as asked; never send the same thing again yourself.",
+		Description: "A write of this token waiting for the owner's approval: pending, approved, carrying_out, done (with its result), " +
+			"partly_sent, uncertain, failed, denied or expired. Approved writes are carried out as asked; never send the same thing again yourself.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: no()},
 	}, func(ctx context.Context, in approvalArgs) (any, error) {
 		return svc.ApprovalStatus(ctx, g, in.ApprovalID, in.WaitSeconds)
@@ -190,7 +190,7 @@ func ownerTools(s *toolbox, svc *app.Service, g app.Grant) {
 		Name:  "ask_owner",
 		Title: "Ask the owner",
 		Description: "Asks the owner through their bot, with optional choices as buttons, and waits for a press or a typed " +
-			"reply. state waiting: ask again with the same idempotency_key to keep waiting; it is not asked twice.",
+			"reply. state waiting: ask again with the same idempotency_key to keep waiting; it is not asked twice. uncertain: the question may not have arrived.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: no(), OpenWorldHint: yes()},
 	}, func(ctx context.Context, in askArgs) (any, error) {
 		return svc.AskOwner(ctx, g, app.Ask{Question: in.Question, Options: in.Options, Format: in.Format,

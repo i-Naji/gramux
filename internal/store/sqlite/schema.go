@@ -101,10 +101,16 @@ CREATE TABLE bot_action (
 	id TEXT PRIMARY KEY, tenant TEXT NOT NULL, account TEXT NOT NULL, caller TEXT NOT NULL,
 	idem_key TEXT NOT NULL, kind TEXT NOT NULL, bot TEXT NOT NULL, request_hash TEXT NOT NULL,
 	random_id INTEGER NOT NULL, state TEXT NOT NULL, result TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL,
-	finished_at INTEGER NOT NULL DEFAULT 0
+	finished_at INTEGER NOT NULL DEFAULT 0, attempted_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX bot_action_caller_key ON bot_action (tenant, account, caller, idem_key) WHERE idem_key <> '';
 CREATE INDEX action_age ON bot_action (created_at);
+-- The messages of an action that sends several. The body goes when it is over.
+CREATE TABLE action_part (
+	action_id TEXT NOT NULL, idx INTEGER NOT NULL, body TEXT NOT NULL, state TEXT NOT NULL,
+	attempted_at INTEGER NOT NULL DEFAULT 0, msg_id INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (action_id, idx)
+) WITHOUT ROWID;
 CREATE TABLE audit (
 	id INTEGER PRIMARY KEY, at INTEGER NOT NULL,
 	tenant TEXT NOT NULL, account TEXT NOT NULL, caller TEXT NOT NULL, action TEXT NOT NULL,
@@ -116,10 +122,17 @@ CREATE INDEX audit_at ON audit (at);
 CREATE TABLE cap_use (
 	id INTEGER PRIMARY KEY, at INTEGER NOT NULL,
 	tenant TEXT NOT NULL, account TEXT NOT NULL, caller TEXT NOT NULL, class TEXT NOT NULL,
-	target TEXT NOT NULL DEFAULT '', fresh INTEGER NOT NULL DEFAULT 0, n INTEGER NOT NULL DEFAULT 1
+	target TEXT NOT NULL DEFAULT '', fresh INTEGER NOT NULL DEFAULT 0, n INTEGER NOT NULL DEFAULT 1,
+	action_id TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX cap_use_account ON cap_use (tenant, account, class, at);
 CREATE INDEX cap_use_caller ON cap_use (tenant, caller, class, at);
+CREATE UNIQUE INDEX cap_use_action ON cap_use (action_id) WHERE action_id <> '';
+-- The people an account wrote to. settled says that something arrived.
+CREATE TABLE cap_recipient (
+	tenant TEXT NOT NULL, account TEXT NOT NULL, target TEXT NOT NULL, at INTEGER NOT NULL, settled INTEGER NOT NULL,
+	PRIMARY KEY (tenant, account, target)
+);
 CREATE TABLE catch_up_mark (
 	tenant TEXT NOT NULL, caller TEXT NOT NULL, account TEXT NOT NULL, at INTEGER NOT NULL,
 	PRIMARY KEY (tenant, caller, account)
@@ -170,7 +183,7 @@ CREATE TABLE approval (
 	nonce TEXT NOT NULL, state TEXT NOT NULL, result TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '',
 	created INTEGER NOT NULL, expires INTEGER NOT NULL, decided INTEGER NOT NULL DEFAULT 0,
 	card_account TEXT NOT NULL DEFAULT '', card_chat TEXT NOT NULL DEFAULT '', card_msg INTEGER NOT NULL DEFAULT 0,
-	credential TEXT NOT NULL DEFAULT '', grant_digest TEXT NOT NULL DEFAULT ''
+	credential TEXT NOT NULL DEFAULT '', grant_digest TEXT NOT NULL DEFAULT '', action_id TEXT NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX approval_waiting ON approval (tenant, credential, payload_hash) WHERE state = 'pending';
 -- What the service sent to a person's own chat, where approval cards are

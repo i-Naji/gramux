@@ -28,6 +28,7 @@ var migrations = []Migration{
 	{5, "one waiting approval for each request", oneApproval},
 	{6, "where downloaded files came from", downloadedFiles},
 	{7, "a code to compare on the consent card", consentCode},
+	{8, "the parts of an action", actionParts},
 }
 
 // version is the schema version of this build.

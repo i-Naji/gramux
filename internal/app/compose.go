@@ -135,14 +135,13 @@ func (s *Service) CardSend(ctx context.Context, g Grant, account, chat string, i
 	}
 	request := in
 	request.IdempotencyKey = ""
-	return s.journaled(ctx, c, "card", in.IdempotencyKey, request, func(id int64) (ActionResult, error) {
-		sent := ActionResult{ScheduledFor: in.SendAt}
-		err := s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
-			sent.MessageID, sent.Value, err = s.Chats.SendCard(ctx, c.a, chat, id, in.Card, o)
-			return sentNow(in.SendAt, sent.MessageID), err
-		})
-		return sent, err
-	})
+	return s.journaled(ctx, c, write{kind: "card", key: in.IdempotencyKey, fields: request, result: ActionResult{ScheduledFor: in.SendAt},
+		send: func(ctx context.Context, id int64, _ message) (sent ActionResult, err error) {
+			return sent, s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
+				sent.MessageID, sent.Value, err = s.Chats.SendCard(ctx, c.a, chat, id, in.Card, o)
+				return sentNow(in.SendAt, sent.MessageID), err
+			})
+		}})
 }
 
 // ScheduledList returns the messages waiting to be sent to a chat of the

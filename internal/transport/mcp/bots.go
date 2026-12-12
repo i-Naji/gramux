@@ -80,7 +80,7 @@ func botTools(s *toolbox, svc *app.Service, g app.Grant) {
 		Title: "Press an inline button",
 		Description: "Presses a callback button of a bot's message and returns what changed. Only buttons marked pressable " +
 			"work. A press may place an order: press only what the person asked for. rejected: the keyboard changed, " +
-			"read again. uncertain: it may have arrived; read the chat, do not just press again.",
+			"read again. uncertain: Telegram has not confirmed it; messages shows what changed. Do not press again: the same key tells the outcome.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: yes(), OpenWorldHint: yes()},
 	}, func(ctx context.Context, in botPressArgs) (any, error) {
 		return svc.BotPress(ctx, g, in.Account, in.Bot, app.BotPress{

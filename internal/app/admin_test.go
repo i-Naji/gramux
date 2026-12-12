@@ -65,7 +65,7 @@ func TestAnAdminWriteCanWaitForTheOwner(t *testing.T) {
 		t.Errorf("after approval: %+v", w.eng.LastAdmin)
 	}
 	st, _ := w.svc.ApprovalStatus(w.as(g), g, res.ApprovalID, 0)
-	if st.State != approval.Approved {
+	if st.State != approval.Done {
 		t.Errorf("state: %+v", st)
 	}
 }

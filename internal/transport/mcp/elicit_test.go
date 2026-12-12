@@ -50,7 +50,7 @@ func TestThePersonApprovesInTheirOwnClient(t *testing.T) {
 		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"approve": true}}
 	}, &asked)
 	got, res := call(t, s, "send", map[string]any{"chat": "user:502", "text": "see you at six"})
-	if res.IsError || asked != 1 || got["state"] != "approved" || w.Engine.SentTo("user:502") != 1 {
+	if res.IsError || asked != 1 || got["state"] != "done" || w.Engine.SentTo("user:502") != 1 {
 		t.Fatalf("after approving in the client: asked %d, %v, %d sent", asked, got, w.Engine.SentTo("user:502"))
 	}
 	// A decline drops it.
@@ -85,7 +85,7 @@ func TestAnAccessThatMayApproveNowIsAskedInItsNextSession(t *testing.T) {
 		t.Fatalf("before: %v", got)
 	}
 	w.Service.ApprovalsByClient = func(app.Principal) bool { return true }
-	if got, _ := call(t, sessionClient(t, w, yes, &asked), "send", map[string]any{"chat": "user:502", "text": "see you at six, again"}); got["state"] != "approved" || asked != 1 {
+	if got, _ := call(t, sessionClient(t, w, yes, &asked), "send", map[string]any{"chat": "user:502", "text": "see you at six, again"}); got["state"] != "done" || asked != 1 {
 		t.Errorf("after: asked %d, %v", asked, got)
 	}
 }

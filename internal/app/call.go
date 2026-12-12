@@ -33,6 +33,7 @@ type call struct {
 	touched []touched
 	bot     string           // a bot that takes part, by name
 	files   []engine.OutFile // what it sends
+	marks   []fileMark       // what the files are, once that was read
 	passed  bool             // the gate let it through
 }
 
@@ -113,6 +114,9 @@ func botNamed(g Grant, bot string) (string, error) {
 func (s *Service) perform(ctx context.Context, c *call, do func(ctx context.Context) (sent []int, err error)) error {
 	if !c.passed {
 		return fmt.Errorf("%w: %w: %s", engine.ErrNotSent, errOperation, c.what)
+	}
+	if err := s.carrying(ctx, ""); err != nil {
+		return err
 	}
 	if c.op.Target != chatTarget {
 		_, err := do(ctx)

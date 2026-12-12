@@ -106,3 +106,74 @@ func TestNewRecipientsAndAccessCapsAreCountedApart(t *testing.T) {
 		t.Errorf("the next day: %v", err)
 	}
 }
+
+// A new recipient is a person. Whichever write to them fails, they stay
+// counted while another is open or has arrived.
+func TestTheChargeOfANewPersonStaysWithThem(t *testing.T) {
+	account := caps.Limits{NewPerDay: 1}
+	other := func(s *caps.Store) bool {
+		release, err := s.Reserve(ctx, send("a", "user:2"), account, caps.Limits{})
+		if err == nil {
+			release()
+		}
+		return err == nil
+	}
+	reserve := func(s *caps.Store) func() {
+		t.Helper()
+		release, err := s.Reserve(ctx, send("a", "user:1"), account, caps.Limits{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return release
+	}
+	s, _ := store(t)
+	first, second := reserve(s), reserve(s)
+	first()
+	if other(s) {
+		t.Error("a second new person, while a message to the first is open")
+	}
+	second()
+	if !other(s) {
+		t.Error("no new person, though nothing was sent to any")
+	}
+	s, c := store(t)
+	first, second = reserve(s), reserve(s)
+	if err := s.Arrived(ctx, send("a", "user:1")); err != nil {
+		t.Fatal(err)
+	}
+	second()
+	if other(s) {
+		t.Error("a second new person, though one was written to")
+	}
+	// They are no new person for 30 days, also if their first write goes.
+	first()
+	c.t = c.t.Add(29 * 24 * time.Hour)
+	if !other(s) {
+		t.Fatal("the cap did not free up")
+	}
+	reserve(s)
+	if !other(s) {
+		t.Error("someone known was counted as new")
+	}
+}
+
+func TestAnActionIsCountedOnceHoweverOftenItIsTakenUp(t *testing.T) {
+	s, _ := store(t)
+	sp := send("a", "user:1")
+	sp.Action = "x"
+	limit := caps.Limits{PerDay: 1}
+	if _, err := s.Reserve(ctx, sp, limit, caps.Limits{}); err != nil {
+		t.Fatal(err)
+	}
+	release, err := s.Reserve(ctx, sp, limit, caps.Limits{})
+	if err != nil {
+		t.Fatalf("taken up again: %v", err)
+	}
+	if _, err := s.Reserve(ctx, send("a", "user:1"), limit, caps.Limits{}); err == nil {
+		t.Error("another one passed the cap")
+	}
+	release()
+	if _, err := s.Reserve(ctx, send("a", "user:1"), limit, caps.Limits{}); err != nil {
+		t.Errorf("after it was refused: %v", err)
+	}
+}

@@ -159,19 +159,25 @@ func TestTheFirstOutcomeStands(t *testing.T) {
 	clk := testkit.NewClock()
 	s := approval.New(testkit.DB(t), clk.Now)
 	r := ask(t, s, request(clk, "h"))
-	if done, err := s.Finish(ctx, r.ID, approval.Approved, "{}", ""); done || err != nil {
+	if done, err := s.Finish(ctx, r.ID, approval.Done, "{}", ""); done || err != nil {
 		t.Errorf("an outcome before a decision: %v %v", done, err)
 	}
 	if _, _, err := s.Approve(ctx, r.ID); err != nil {
 		t.Fatal(err)
 	}
-	if done, err := s.Finish(ctx, r.ID, approval.Approved, `{"message_id":7}`, ""); !done || err != nil {
+	if done, err := s.CarryOut(ctx, r.ID, "act"); !done || err != nil {
+		t.Errorf("it begins: %v %v", done, err)
+	}
+	if done, err := s.Finish(ctx, r.ID, approval.Done, `{"message_id":7}`, ""); !done || err != nil {
 		t.Errorf("the outcome: %v %v", done, err)
 	}
 	if done, _ := s.Finish(ctx, r.ID, approval.Failed, "", "interrupted"); done {
 		t.Error("a second outcome took its place")
 	}
-	if got, _ := s.Get(ctx, r.ID); got.State != approval.Approved || got.Result != `{"message_id":7}` || got.Payload != "" {
+	if done, _ := s.CarryOut(ctx, r.ID, "other"); done {
+		t.Error("it began again after its end")
+	}
+	if got, _ := s.Get(ctx, r.ID); got.State != approval.Done || got.ActionID != "act" || got.Result != `{"message_id":7}` || got.Payload != "" {
 		t.Errorf("stored: %+v", got)
 	}
 }

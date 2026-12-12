@@ -2,123 +2,274 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"time"
 
 	"github.com/i-Naji/gramux/internal/actions"
 	"github.com/i-Naji/gramux/internal/caps"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/jobs"
 )
 
-// outcome is how a journaled send ended.
-type outcome int
-
-const (
-	delivered outcome = iota
-	// duplicate: Telegram refused the identifier as used, so an earlier
-	// attempt arrived; what it answered was lost.
-	duplicate
-	// uncertain: no answer said whether it arrived. The journal entry
-	// stays open, so the same key settles it.
-	uncertain
-	// partly: stopped after some messages of several went out. err is the
-	// *PartlySent.
-	partly
-)
-
-// deliver journals a request and sends it under the journal's identifier:
-// once, then once more when no answer said whether it arrived. Telegram
-// refuses a second copy under the same identifier. done is the stored
-// outcome when the key was used before; nothing is sent then. A refusal is
-// recorded and returned as err. After delivered, duplicate or partly the caller
-// stores the result with s.finish.
-func (s *Service) deliver(ctx context.Context, c *call, kind, key string, request any,
-	send func(id int64) error) (act actions.Action, done *ActionResult, o outcome, err error) {
-	g, a, target := c.g, c.a, c.target
-	if !c.passed {
-		return act, nil, delivered, fmt.Errorf("%w: %w: %s", engine.ErrNotSent, errOperation, c.what)
-	}
-	if s.Actions == nil {
-		return act, nil, delivered, ErrUnsupported
-	}
-	act, done, err = s.begin(ctx, g, a, kind, target, key, request)
-	if err != nil || done != nil {
-		return act, done, delivered, err
-	}
-	// A cap is checked only for what will be sent: a repeated key answers
-	// from the journal without counting.
-	release, err := s.spend(ctx, g, a, caps.Message, target, 1)
-	if err != nil {
-		return act, nil, delivered, s.refuse(ctx, act, err)
-	}
-	if err := s.jitter(ctx, a); err != nil {
-		release()
-		return act, nil, delivered, s.refuse(ctx, act, err)
-	}
-	defer func() {
-		if err != nil && o == delivered {
-			release() // refused: nothing went out
-		}
-	}()
-	if err = s.stillAsked(ctx); err != nil {
-		return act, nil, delivered, s.refuse(ctx, act, err)
-	}
-	var part *PartlySent
-	err = send(act.RandomID)
-	if err != nil && !errors.As(err, &part) && !notApplied(err) && !errors.Is(err, engine.ErrDuplicateSend) && ctx.Err() == nil && s.stillAsked(ctx) == nil {
-		err = send(act.RandomID)
-	}
-	switch {
-	case errors.As(err, &part):
-		return act, nil, partly, err
-	case err == nil:
-		return act, nil, delivered, nil
-	case errors.Is(err, engine.ErrDuplicateSend):
-		return act, nil, duplicate, nil
-	case notApplied(err):
-		return act, nil, delivered, s.refuse(ctx, act, err)
-	}
-	s.note(kind+": outcome unknown", err, "action", act.ID)
-	return act, nil, uncertain, nil
+// write is a send that goes through the journal. It is written down before it
+// goes out, and goes out under the journal's identifier, which Telegram
+// refuses a second time: so a key that is used again, or a try after a lost
+// answer, never sends a second copy.
+type write struct {
+	kind, key string
+	// fields are all that makes this request another one than the next, but
+	// its key. The files that go with it are added to them.
+	fields any
+	// texts are the messages of a text. Any other write is one request, and
+	// has none.
+	texts []message
+	// ready gets ready what the request needs, such as an upload, and is asked
+	// before the first one. Nothing was sent if it fails.
+	ready func(ctx context.Context) error
+	// send makes one request under an identifier: for m, where there are texts.
+	send func(ctx context.Context, id int64, m message) (ActionResult, error)
+	// result is what the answer says besides what send returns.
+	result ActionResult
 }
 
-// journaled is deliver for a send whose result is whole once it is sent:
-// a message, a file, an album, a forward, a poll.
-func (s *Service) journaled(ctx context.Context, c *call, kind, key string, request any,
-	send func(id int64) (ActionResult, error)) (ActionResult, error) {
-	target := c.target
-	var res ActionResult
-	act, done, o, err := s.deliver(ctx, c, kind, key, request, func(id int64) error {
-		r, err := send(id)
-		var part *PartlySent
-		if err == nil || errors.As(err, &part) {
-			res = r
-		}
-		return err
-	})
-	if done != nil {
-		if done.Chat == "" {
-			done.Chat = target // a receipt kept before Chat existed
-		}
-		if done.State == ActionPartly {
-			return *done, &PartlySent{Sent: done.MessageIDs, Total: done.Parts, Err: errStopped}
-		}
-		return *done, nil
+// answerKept is how long Telegram is trusted to know an identifier again.
+// After that a second request could make a second message.
+const answerKept = 24 * time.Hour
+
+// begin takes the action of a request in the journal, for this call alone. An
+// approved write that is taken up again goes on with the action it had.
+func (s *Service) begin(ctx context.Context, c *call, kind, key string, fields any) (*actions.Held, error) {
+	if !c.passed {
+		return nil, fmt.Errorf("%w: %w: %s", engine.ErrNotSent, errOperation, c.what)
 	}
-	if err != nil && o != partly {
+	if s.Actions == nil {
+		return nil, ErrUnsupported
+	}
+	if len(c.files) > 0 && c.marks == nil {
+		var err error
+		if c.marks, err = markFiles(ctx, c.files); err != nil {
+			return nil, err
+		}
+	}
+	request, _ := canonicalAction(c.what, c.a, c.target, struct {
+		Fields any
+		Files  []fileMark
+	}{fields, c.marks})
+	m, _ := approvedFrom(ctx)
+	h, err := s.Actions.Begin(ctx, actions.New{Tenant: c.a.Tenant, Account: c.a.User, Caller: c.g.Name, Key: key,
+		Kind: kind, Bot: c.target, Request: request, ID: m.run.actionID()})
+	switch {
+	case err == nil || errors.Is(err, jobs.ErrKeyReused):
+		return h, err
+	case ctx.Err() != nil:
+		// Another call is at the same request, and may well succeed.
+		return nil, fmt.Errorf("%w: the same request is still under way: %w", engine.ErrUnavailable, err)
+	}
+	return nil, fmt.Errorf("%w: %w", engine.ErrNotSent, err) // nothing is on record, so nothing is done
+}
+
+// before is the outcome of an action that is over, for a key that is used
+// again. ok is false when there is something left to do.
+func before(h *actions.Held, target string) (res ActionResult, ok bool, err error) {
+	if !h.Again || h.State == actions.Reserved {
+		return res, false, nil
+	}
+	if len(h.Result) > 0 {
+		if err := json.Unmarshal(h.Result, &res); err != nil {
+			return res, true, err
+		}
+	}
+	res.ActionID, res.Repeated = h.ID, true
+	if res.Chat == "" {
+		res.Chat = target // a receipt kept before Chat existed
+	}
+	switch {
+	case h.State == actions.Uncertain:
+		res.State, res.Bot = ActionUncertain, target
+	case res.State == ActionPartly: // of an older build, which did not keep the rest
+		return res, true, &PartlySent{Sent: res.MessageIDs, Total: res.Parts, Err: errStopped}
+	}
+	return res, true, nil
+}
+
+// journaled makes a write of the journal. Its result is whole once everything
+// is sent. If some messages of a text are not, the error is *PartlySent and the
+// same key sends the rest. The state is uncertain when no answer said whether
+// something arrived; the same key settles it, for a day.
+func (s *Service) journaled(ctx context.Context, c *call, w write) (ActionResult, error) {
+	h, err := s.begin(ctx, c, w.kind, w.key, w.fields)
+	if err != nil {
 		return ActionResult{}, err
 	}
-	res.ActionID, res.Bot, res.Chat, res.State = act.ID, target, target, ActionDone
-	if res.Messages == nil {
-		res.Messages = []ChatMessage{}
+	defer h.Release()
+	if res, over, err := before(h, c.target); over {
+		return res, err
 	}
-	switch o {
-	case uncertain:
-		res.State = ActionUncertain
+	parts, err := h.Plan(ctx, bodies(w.texts))
+	if err != nil {
+		return ActionResult{}, fmt.Errorf("%w: %w", engine.ErrNotSent, err)
+	}
+	res := w.result
+	res.ActionID, res.Bot, res.Chat, res.Messages = h.ID, c.target, c.target, []ChatMessage{}
+
+	release := func() {}
+	// unknown is the answer when something may have arrived.
+	unknown := func(cause error) (ActionResult, error) {
+		s.note(w.kind+": outcome unknown", cause, "action", h.ID)
+		res.State, res.RetryAfter = ActionUncertain, retryAfter(cause)
+		res.tell(h.Parts())
 		return res, nil
-	case partly:
-		res.State = ActionPartly // kept, so that the key does not send the first parts again
 	}
-	s.finish(ctx, act, res)
-	return res, err
+	// stop is the answer when part i was not taken.
+	stop := func(i int, cause error) (ActionResult, error) {
+		over, err := h.Refuse(context.WithoutCancel(ctx), i)
+		if err != nil {
+			s.note(w.kind+": recording a refusal", err, "action", h.ID)
+		}
+		if over {
+			release() // nothing went out
+			return ActionResult{}, cause
+		}
+		now := h.Parts()
+		if now[i].State == actions.Attempted { // an earlier request for it has no answer
+			return unknown(cause)
+		}
+		res.State = ActionPartly
+		res.tell(now)
+		return res, &PartlySent{Sent: arrived(now), Total: len(now), Err: cause}
+	}
+
+	next := len(parts)
+	for i, p := range parts {
+		if p.State == actions.Attempted && s.Now().Sub(p.Attempted) >= answerKept {
+			res.State = ActionUncertain
+			res.tell(parts)
+			s.finish(ctx, h, actions.Uncertain, res)
+			return res, nil
+		}
+		if !p.Over() {
+			next = min(next, i)
+		}
+	}
+	if next < len(parts) {
+		// A cap is checked only for what will be sent: a key that is used again
+		// answers from the journal without counting.
+		if release, err = s.spend(ctx, c.g, c.a, caps.Message, c.target, 1, h.ID); err != nil {
+			release = func() {}
+			return stop(next, err)
+		}
+		if err := s.jitter(ctx, c.a); err != nil {
+			return stop(next, err)
+		}
+		if w.ready != nil {
+			if err := w.ready(ctx); err != nil {
+				if !notApplied(err) {
+					err = fmt.Errorf("%w: %w", engine.ErrNotSent, err)
+				}
+				return stop(next, err)
+			}
+		}
+	}
+	for i := next; i < len(parts); i++ {
+		if parts[i].Over() {
+			continue
+		}
+		var m message
+		if len(w.texts) > 0 {
+			if err := json.Unmarshal(parts[i].Body, &m); err != nil {
+				return stop(i, fmt.Errorf("%w: %w", engine.ErrNotSent, err))
+			}
+		}
+		for again := false; ; again = true {
+			// The access has to stand at each request, not only at the first.
+			if err := s.stillAsked(ctx); err != nil {
+				return stop(i, err)
+			}
+			if err := s.carrying(ctx, h.ID); err != nil {
+				return stop(i, err)
+			}
+			if err := h.Attempt(ctx, i); err != nil {
+				return stop(i, fmt.Errorf("%w: %w", engine.ErrNotSent, err))
+			}
+			got, err := w.send(ctx, h.RandomID+int64(i), m)
+			if err == nil {
+				res.take(got)
+			}
+			switch {
+			case err == nil || errors.Is(err, engine.ErrDuplicateSend): // arrived now, or before
+				if err := h.PartDone(context.WithoutCancel(ctx), i, got.MessageID); err != nil {
+					s.note(w.kind+": recording a receipt", err, "action", h.ID)
+				}
+			case notApplied(err):
+				return stop(i, err)
+			default:
+				h.Unanswered(i)
+				if !again && ctx.Err() == nil {
+					continue // once more, under the same identifier
+				}
+				return unknown(err)
+			}
+			break
+		}
+	}
+	if err := s.arrived(ctx, c); err != nil {
+		s.note("caps: recording a recipient", err)
+	}
+	if len(w.texts) > 0 {
+		res.tell(h.Parts())
+	}
+	res.State, res.Parts = ActionDone, 0
+	s.finish(ctx, h, actions.Done, res)
+	return res, nil
+}
+
+// take adds what one request returned.
+func (r *ActionResult) take(got ActionResult) {
+	r.MessageID, r.MessageIDs, r.Value = got.MessageID, got.MessageIDs, got.Value
+}
+
+// tell says which messages of an action that sends several arrived.
+func (r *ActionResult) tell(parts []actions.Part) {
+	ids := arrived(parts)
+	r.MessageID, r.MessageIDs = first(ids), partsSent(ids, len(parts))
+	if len(parts) > 1 {
+		r.Parts = len(parts)
+	}
+}
+
+// arrived are the message ids of the parts that did, 0 for one whose receipt
+// was lost.
+func arrived(parts []actions.Part) []int {
+	var ids []int
+	for _, p := range parts {
+		if p.Over() {
+			ids = append(ids, p.MessageID)
+		}
+	}
+	return ids
+}
+
+// retryAfter is how long Telegram asked to wait, in seconds, or 0.
+func retryAfter(err error) int {
+	var flood engine.FloodWait
+	if errors.As(err, &flood) {
+		return int(math.Ceil(flood.Wait.Seconds()))
+	}
+	return 0
+}
+
+// finish stores how an action ended for a later call with the same key. It
+// has ended whether or not that record is written.
+func (s *Service) finish(ctx context.Context, h *actions.Held, state string, res ActionResult) {
+	res.Messages, res.Answer, res.Deleted, res.RetryAfter = nil, nil, nil, 0
+	body, err := json.Marshal(res)
+	if err == nil {
+		err = h.Finish(context.WithoutCancel(ctx), state, body)
+	}
+	if err != nil {
+		s.note("action: recording the outcome", err, "action", h.ID)
+	}
 }

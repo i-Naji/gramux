@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -32,43 +33,69 @@ func press(key string) actions.New {
 	return actions.New{Tenant: "T1", Account: "U1", Caller: "owner", Key: key, Kind: "press", Bot: "@shop_bot", Request: []byte(`{"msg":1}`)}
 }
 
-func begin(t *testing.T, s *actions.Store, n actions.New) (actions.Action, bool) {
+// begin takes an action and gives its key back at once.
+func begin(t *testing.T, s *actions.Store, n actions.New) (*actions.Held, bool) {
 	t.Helper()
-	a, again, err := s.Begin(ctx, n)
+	h, err := s.Begin(ctx, n)
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
-	return a, again
+	h.Release()
+	return h, h.Again
 }
 
-func TestAnActionIsClaimedOnce(t *testing.T) {
+func TestAKeyHasOneCallerAtATime(t *testing.T) {
 	s, _ := newStore(t)
-	a, again := begin(t, s, press("buy"))
-	if again || a.State != actions.Reserved {
-		t.Fatalf("a new action: %+v again=%v", a, again)
+	first, err := s.Begin(ctx, press("buy"))
+	if err != nil || first.Again || first.State != actions.Reserved || !first.Attempted.IsZero() {
+		t.Fatalf("a new action: %+v %v", first, err)
 	}
-	first, err := s.Claim(ctx, a.ID)
-	second, err2 := s.Claim(ctx, a.ID)
-	if err != nil || err2 != nil || !first || second {
-		t.Fatalf("two claims: %v %v (%v %v), want the first only", first, second, err, err2)
+	// One gives up, and takes nothing with it.
+	short, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
+	defer cancel()
+	if h, err := s.Begin(short, press("buy")); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("while another has the key: %+v %v", h, err)
 	}
-	same, again := begin(t, s, press("buy"))
-	if !again || same.ID != a.ID || !same.Attempted {
-		t.Errorf("the same key again: %+v again=%v, want the claimed action", same, again)
+	// Other keys, and calls without one, do not wait.
+	begin(t, s, press("sell"))
+	begin(t, s, press(""))
+	got := make(chan *actions.Held)
+	go func() {
+		h, err := s.Begin(ctx, press("buy"))
+		if err != nil {
+			t.Error(err)
+		}
+		got <- h
+	}()
+	if err := first.Attempt(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-got:
+		t.Fatal("two have the key")
+	case <-time.After(20 * time.Millisecond):
+	}
+	first.Release()
+	first.Release()
+	second := <-got
+	defer second.Release()
+	if !second.Again || second.ID != first.ID || second.Attempted.IsZero() {
+		t.Errorf("the next one sees %+v", second)
 	}
 }
 
 func TestAnOutcomeIsRecordedOnce(t *testing.T) {
 	s, _ := newStore(t)
 	a, _ := begin(t, s, press("buy"))
-	if err := s.Finish(ctx, a.ID, actions.Done, []byte(`{"n":1}`)); err != nil {
+	slow, _ := begin(t, s, press("buy"))
+	if err := a.Finish(ctx, actions.Done, []byte(`{"n":1}`)); err != nil {
 		t.Fatal(err)
 	}
-	// A slower call for the same action ends later, with less to say.
-	if err := s.Finish(ctx, a.ID, actions.Refused, nil); err != nil {
+	// A slower holder of the same action ends later, with less to say.
+	if err := slow.Finish(ctx, actions.Refused, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Finish(ctx, a.ID, actions.Done, []byte(`{"n":2}`)); err != nil {
+	if err := a.Finish(ctx, actions.Done, []byte(`{"n":2}`)); err != nil {
 		t.Fatal(err)
 	}
 	got, again := begin(t, s, press("buy"))
@@ -80,24 +107,24 @@ func TestAnOutcomeIsRecordedOnce(t *testing.T) {
 func TestARefusedActionCanOnlyRetryTheSameRequest(t *testing.T) {
 	s, _ := newStore(t)
 	a, _ := begin(t, s, press("buy"))
-	if err := s.Finish(ctx, a.ID, actions.Refused, nil); err != nil {
+	if over, err := a.Refuse(ctx, 0); !over || err != nil {
 		t.Fatal(err)
 	}
 	// A changed request needs its own key.
 	other := press("buy")
 	other.Request = []byte(`{"msg":2}`)
-	if _, _, err := s.Begin(ctx, other); !errors.Is(err, jobs.ErrKeyReused) {
+	if _, err := s.Begin(ctx, other); !errors.Is(err, jobs.ErrKeyReused) {
 		t.Fatal(err)
 	}
 	b, again := begin(t, s, press("buy"))
-	if again || b.State != actions.Reserved || b.Attempted {
+	if again || b.State != actions.Reserved || !b.Attempted.IsZero() {
 		t.Fatalf("a retry after a refusal: %+v again=%v, want a fresh action", b, again)
 	}
 	if b.RandomID == a.RandomID {
 		t.Error("the retry goes out under the refused attempt's identifier")
 	}
 	// From here the key names the retry.
-	if _, _, err := s.Begin(ctx, other); !errors.Is(err, jobs.ErrKeyReused) {
+	if _, err := s.Begin(ctx, other); !errors.Is(err, jobs.ErrKeyReused) {
 		t.Errorf("the first request again: %v, want key reused", err)
 	}
 }
@@ -110,9 +137,8 @@ func TestAKeyBelongsToItsCallerAndAccount(t *testing.T) {
 		"another account": {Tenant: "T1", Account: "U2", Caller: "owner", Key: "k", Kind: "send", Bot: "@x", Request: []byte(`1`)},
 		"another tenant":  {Tenant: "T2", Account: "U1", Caller: "owner", Key: "k", Kind: "send", Bot: "@x", Request: []byte(`1`)},
 	} {
-		b, again, err := s.Begin(ctx, n)
-		if err != nil || again || b.ID == a.ID {
-			t.Errorf("%s with the same key: %+v again=%v err=%v, want its own action", name, b, again, err)
+		if b, again := begin(t, s, n); again || b.ID == a.ID {
+			t.Errorf("%s with the same key: %+v again=%v, want its own action", name, b, again)
 		}
 	}
 }
@@ -144,9 +170,8 @@ func TestARepeatedKeyReturnsItsOwnCallersAction(t *testing.T) {
 		n    actions.New
 		want string
 	}{{mine, a.ID}, {theirs, b.ID}} {
-		got, again, err := s.Begin(ctx, c.n)
-		if err != nil || !again || got.ID != c.want {
-			t.Errorf("%s repeating its key: %+v again=%v %v, want action %s", c.n.Caller, got, again, err, c.want)
+		if got, again := begin(t, s, c.n); !again || got.ID != c.want {
+			t.Errorf("%s repeating its key: %+v again=%v, want action %s", c.n.Caller, got, again, c.want)
 		}
 	}
 }
@@ -157,7 +182,7 @@ func TestTheJournalKeepsReceiptAndCompletionTime(t *testing.T) {
 	n.Request = []byte(`{"Msg":7,"Row":0,"Col":1,"Expect":"1 month"}`)
 	a, _ := begin(t, s, n)
 	c.Add(17 * time.Second)
-	if err := s.Finish(ctx, a.ID, actions.Done, []byte(`{"state":"done"}`)); err != nil {
+	if err := a.Finish(ctx, actions.Done, []byte(`{"state":"done"}`)); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.Recent(ctx, "T1", "U1", 10)
@@ -189,5 +214,157 @@ func TestAnOpenActionHasNoEndTime(t *testing.T) {
 		if !e.Finished.IsZero() || e.Key != "" || e.State != actions.Reserved {
 			t.Errorf("open action: %+v", e)
 		}
+	}
+}
+
+func text(key string) actions.New {
+	n := press(key)
+	n.Kind = "message"
+	return n
+}
+
+func plan(t *testing.T, h *actions.Held, bodies ...string) []actions.Part {
+	t.Helper()
+	var parts []actions.Part
+	for _, b := range bodies {
+		parts = append(parts, actions.Part{Body: []byte(b)})
+	}
+	got, err := h.Plan(ctx, parts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func states(parts []actions.Part) (out []string) {
+	for _, p := range parts {
+		out = append(out, p.State)
+	}
+	return out
+}
+
+// What was planned first is what is sent, whatever a later call would plan.
+func TestThePartsOfAnActionStayAsTheyWerePlanned(t *testing.T) {
+	s, c := newStore(t)
+	h, _ := begin(t, s, text("k"))
+	plan(t, h, "one", "two", "three")
+	if err := errors.Join(h.Attempt(ctx, 0), h.PartDone(ctx, 0, 7), h.Attempt(ctx, 1)); err != nil {
+		t.Fatal(err)
+	}
+	c.Add(time.Hour)
+	h, again := begin(t, s, text("k"))
+	parts := plan(t, h, "all in one")
+	if !again || len(parts) != 3 || string(parts[2].Body) != "three" || parts[0].MessageID != 7 ||
+		!slices.Equal(states(parts), []string{actions.Sent, actions.Attempted, actions.Planned}) {
+		t.Fatalf("%+v", parts)
+	}
+	// The first request for a part counts, not the last.
+	if err := h.Attempt(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	h, _ = begin(t, s, text("k"))
+	if p := plan(t, h)[1]; c.Now().Sub(p.Attempted) != time.Hour {
+		t.Errorf("attempted at %v, now %v", p.Attempted, c.Now())
+	}
+	if err := errors.Join(h.Attempt(ctx, 1), h.PartDone(ctx, 1, 0), h.Attempt(ctx, 2), h.PartDone(ctx, 2, 9), h.Finish(ctx, actions.Done, nil)); err != nil {
+		t.Fatal(err)
+	}
+	_, parts, err := s.Look(ctx, h.ID)
+	if err != nil || !slices.Equal(states(parts), []string{actions.Sent, actions.NoReceipt, actions.Sent}) {
+		t.Errorf("at the end: %+v %v", parts, err)
+	}
+	for _, p := range parts {
+		if len(p.Body) != 0 {
+			t.Errorf("%q is kept", p.Body)
+		}
+	}
+}
+
+// A refusal means that nothing happened only if nothing else was asked.
+func TestARefusalEndsAnActionOnlyIfNothingWasAskedBefore(t *testing.T) {
+	for name, c := range map[string]struct {
+		before func(h *actions.Held) error
+		idx    int
+		over   bool
+		state  string // of the part afterwards
+	}{
+		"nothing before":     {func(h *actions.Held) error { return h.Attempt(ctx, 0) }, 0, true, ""},
+		"not even a request": {func(*actions.Held) error { return nil }, 0, true, ""},
+		"a part that arrived": {func(h *actions.Held) error {
+			return errors.Join(h.Attempt(ctx, 0), h.PartDone(ctx, 0, 1), h.Attempt(ctx, 1))
+		}, 1, false, actions.Planned},
+		"a request with no answer":   {func(h *actions.Held) error { return errors.Join(h.Attempt(ctx, 0), h.Attempt(ctx, 0)) }, 0, false, actions.Attempted},
+		"one known to be in doubt":   {func(h *actions.Held) error { err := h.Attempt(ctx, 0); h.Unanswered(0); return err }, 0, false, actions.Attempted},
+		"nothing asked for the next": {func(h *actions.Held) error { return errors.Join(h.Attempt(ctx, 0), h.PartDone(ctx, 0, 1)) }, 1, false, actions.Planned},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _ := newStore(t)
+			h, _ := begin(t, s, text("k"))
+			plan(t, h, "one", "two")
+			if err := c.before(h); err != nil {
+				t.Fatal(err)
+			}
+			over, err := h.Refuse(ctx, c.idx)
+			if err != nil || over != c.over {
+				t.Fatalf("over %v %v", over, err)
+			}
+			next, again := begin(t, s, text("k"))
+			if again == c.over || (next.RandomID == h.RandomID) == c.over {
+				t.Errorf("the key again: %+v again=%v", next, again)
+			}
+			if parts := plan(t, next, "x"); !c.over && parts[c.idx].State != c.state {
+				t.Errorf("the part is %s", parts[c.idx].State)
+			} else if c.over && string(parts[0].Body) != "x" {
+				t.Errorf("the plan of a refused action is still there: %+v", parts)
+			}
+		})
+	}
+}
+
+// Nothing that may have happened is forgotten: its key would be new again.
+func TestWhatIsNotOverIsKept(t *testing.T) {
+	s, c := newStore(t)
+	open, partly, doubt, done, idle := press("open"), text("partly"), press("doubt"), press("done"), press("idle")
+	h, _ := begin(t, s, open)
+	err := h.Attempt(ctx, 0)
+	h, _ = begin(t, s, partly)
+	plan(t, h, "one", "two")
+	err = errors.Join(err, h.Attempt(ctx, 0), h.PartDone(ctx, 0, 1))
+	h, _ = begin(t, s, doubt)
+	err = errors.Join(err, h.Attempt(ctx, 0), h.Finish(ctx, actions.Uncertain, nil))
+	h, _ = begin(t, s, done)
+	plan(t, h, "one")
+	err = errors.Join(err, h.Attempt(ctx, 0), h.Finish(ctx, actions.Done, nil))
+	begin(t, s, idle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Add(400 * 24 * time.Hour)
+	begin(t, s, press("now"))
+	for n, kept := range map[*actions.New]bool{&open: true, &partly: true, &doubt: true, &done: false, &idle: false} {
+		if _, again := begin(t, s, *n); again != kept {
+			t.Errorf("%s is kept: %v, want %v", n.Key, again, kept)
+		}
+	}
+}
+
+// A database that cannot be written to lets nothing happen unrecorded.
+func TestNothingIsAskedThatIsNotOnRecord(t *testing.T) {
+	db, err := sqlite.Open(filepath.Join(t.TempDir(), "service.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s := actions.NewStore(db, testkit.NewClock().Now)
+	h, _ := begin(t, s, text("k"))
+	plan(t, h, "one")
+	if _, err := db.Exec(`CREATE TRIGGER broken BEFORE UPDATE ON action_part BEGIN SELECT RAISE(FAIL, 'disk full'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Attempt(ctx, 0); err == nil {
+		t.Error("an attempt that is not on record")
+	}
+	if a, _, err := s.Look(ctx, h.ID); err != nil || !a.Attempted.IsZero() {
+		t.Errorf("half of it is: %+v %v", a, err)
 	}
 }

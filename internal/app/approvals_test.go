@@ -82,7 +82,7 @@ func TestAGatedSendWaitsForTheOwnersApproval(t *testing.T) {
 		t.Fatalf("after approval: %d sent", n)
 	}
 	st, err := w.svc.ApprovalStatus(w.as(g), g, res.ApprovalID, 0)
-	if err != nil || st.State != approval.Approved || !strings.Contains(string(st.Result), `"message_id"`) {
+	if err != nil || st.State != approval.Done || !strings.Contains(string(st.Result), `"message_id"`) {
 		t.Errorf("status: %+v %v", st, err)
 	}
 	if !strings.HasPrefix(f.editText, "✅") || !strings.Contains(f.editText, "Sent to user:502") || f.edited != nil {
@@ -164,14 +164,14 @@ func TestAFloodWaitAfterApprovalFailsCleanlyAndAStuckApprovalIsClosed(t *testing
 	if n := w.eng.SentTo("user:502"); n != 0 {
 		t.Errorf("%d sent", n)
 	}
-	// An approval left without an outcome is closed by the sweep.
+	// One that was approved and never begun does not wait for ever.
 	stuck, _ := w.svc.ChatSend(w.as(g), g, "U1", "user:502", app.ChatSendRequest{Text: "stuck", IdempotencyKey: "fl2"})
 	if _, done, err := w.svc.Approvals.Approve(ctx, stuck.ApprovalID); err != nil || !done {
 		t.Fatal(done, err)
 	}
-	w.clk.Add(6 * time.Minute)
+	w.clk.Add(11 * time.Minute)
 	w.svc.SweepApprovals(ctx)
-	if st, _ := w.svc.ApprovalStatus(w.as(g), g, stuck.ApprovalID, 0); st.State != approval.Failed || st.Reason != "interrupted" || !strings.Contains(f.editText, "stopped while sending") {
+	if st, _ := w.svc.ApprovalStatus(w.as(g), g, stuck.ApprovalID, 0); st.State != approval.Expired || !strings.Contains(f.editText, "Nothing was done") || w.eng.SentTo("user:502") != 0 {
 		t.Errorf("a stuck approval: %+v %q", st, f.editText)
 	}
 }
@@ -200,7 +200,7 @@ func TestApprovalInSavedMessagesByReply(t *testing.T) {
 	w.eng.ChatMessages = map[string][]engine.ChatMessage{"user:500": {{ID: card + 1, Text: "OK", ReplyTo: card, Out: true}}}
 	w.svc.SweepApprovals(ctx)
 	st, _ := w.svc.ApprovalStatus(w.as(g), g, res.ApprovalID, 0)
-	if st.State != approval.Approved || w.eng.SentTo("user:502") != 1 {
+	if st.State != approval.Done || w.eng.SentTo("user:502") != 1 {
 		t.Errorf("after ok: %+v, %d sent", st, w.eng.SentTo("user:502"))
 	}
 	// A no denies.

@@ -214,8 +214,11 @@ func dropDelivery(ctx context.Context, tx *sql.Tx, jobID string) error {
 	if sent > 0 {
 		state, reason = DeliveryPartly, fmt.Sprintf("access_ended: %d of %d parts were sent", sent, parts)
 	}
-	if doubt > 0 {
+	switch {
+	case doubt > 0:
 		state = outbox.Uncertain
+	case sent == parts:
+		state, reason = outbox.Sent, "" // the access ended after the last one
 	}
 	_, err := tx.ExecContext(ctx, `UPDATE job SET delivery = ?, delivery_reason = ? WHERE id = ?`, state, reason, jobID)
 	return err

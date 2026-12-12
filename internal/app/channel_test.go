@@ -197,7 +197,7 @@ func TestOnlyTheOwnersOwnReplyToTheCardCounts(t *testing.T) {
 	}
 	w.saidInSaved(engine.ChatMessage{ID: 9004, Text: "Ok!", ReplyTo: card, Out: true})
 	w.svc.SweepApprovals(ctx)
-	if r := w.state(id); r.State != approval.Approved || w.eng.SentTo("user:502") != 1 {
+	if r := w.state(id); r.State != approval.Done || w.eng.SentTo("user:502") != 1 {
 		t.Errorf("the owner's answer: %+v", r)
 	}
 }
@@ -534,7 +534,7 @@ func TestDecisionsFromAllSidesGiveOneOutcome(t *testing.T) {
 		}
 		wg.Wait()
 		r, sent := w.state(id), w.eng.SentTo("user:502")
-		if sent > 1 || (sent == 1) != (r.State == approval.Approved) {
+		if sent > 1 || (sent == 1) != (r.State == approval.Done) {
 			t.Errorf("round %d: %d sent, the request is %s", round, sent, r.State)
 		}
 		if round%3 == 0 && r.State != approval.Expired {
@@ -568,7 +568,7 @@ func TestAPressThatCannotBeSavedIsToldToTheOwner(t *testing.T) {
 	}
 	mend()
 	w.svc.HandlePress(ctx, cardBot, press)
-	if r := w.state(res.ApprovalID); r.State != approval.Approved || w.eng.SentTo("user:502") != 1 {
+	if r := w.state(res.ApprovalID); r.State != approval.Done || w.eng.SentTo("user:502") != 1 {
 		t.Errorf("pressed again: %+v", r)
 	}
 }
@@ -580,7 +580,7 @@ func TestACardDoesNotSayDoneWhenNobodyKnows(t *testing.T) {
 	}
 	w.eng.LoseSendAnswers(2)
 	w.svc.HandlePress(ctx, cardBot, cardPress(t, f, true))
-	if strings.Contains(f.editText, "done") || !strings.Contains(f.editText, "did not say") {
+	if strings.Contains(f.editText, "and done") || !strings.Contains(f.editText, "uncertain") || !strings.Contains(f.editText, "did not say") {
 		t.Errorf("the card: %q", f.editText)
 	}
 }

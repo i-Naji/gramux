@@ -200,13 +200,15 @@ func TestAPressTheBotLeavesUnansweredReturnsOnceTheChatChanged(t *testing.T) {
 	in := app.BotPress{MessageID: m.ID, Row: b.Row, Column: b.Column, Expect: "Plans", IdempotencyKey: "open-plans"}
 	var res app.ActionResult
 	within(t, 5*time.Second, func() { res, err = w.svc.BotPress(ctx, talker, "U1", shop, in) })
-	if err != nil || res.State != app.ActionDone || res.Answer == nil || !res.Answer.NoAnswer {
-		t.Fatalf("press: %+v %v, want done with no answer", res, err)
+	if err != nil || res.State != app.ActionUncertain || res.Answer == nil || !res.Answer.NoAnswer {
+		t.Fatalf("press: %+v %v, want what changed, with no answer yet", res, err)
 	}
 	if len(res.Messages) != 1 || res.Messages[0].Text != "Plans:" {
 		t.Errorf("the changed menu: %+v", res.Messages)
 	}
-	// The same key returns that outcome; nothing is pressed again.
+	// It is done once Telegram says so. The same key returns that, and nothing
+	// is pressed again.
+	quiet.giveUp()
 	again, err := w.svc.BotPress(ctx, talker, "U1", shop, in)
 	if err != nil || !again.Repeated || again.State != app.ActionDone {
 		t.Errorf("the same press again: %+v %v", again, err)
@@ -269,7 +271,7 @@ func logged(w *world) *logBuffer {
 	return buf
 }
 
-// A press reported done on the chat's evidence may still fail at Telegram.
+// A press reported on the chat's evidence may still fail at Telegram.
 // That has to be on record.
 func TestAFailureAfterAnEarlyAnswerIsLogged(t *testing.T) {
 	w, _ := botWorld(t)
@@ -288,12 +290,12 @@ func TestAFailureAfterAnEarlyAnswerIsLogged(t *testing.T) {
 	within(t, 5*time.Second, func() {
 		res, err = w.svc.BotPress(ctx, talker, "U1", shop, app.BotPress{MessageID: m.ID, Row: b.Row, Column: b.Column, Expect: "Plans"})
 	})
-	if err != nil || res.State != app.ActionDone {
+	if err != nil || res.State != app.ActionUncertain {
 		t.Fatalf("press: %+v %v", res, err)
 	}
 	quiet.giveUp()
 	deadline := time.Now().Add(5 * time.Second)
-	for !strings.Contains(log.String(), "after it was reported done") {
+	for !strings.Contains(log.String(), "after it was reported uncertain") {
 		if time.Now().After(deadline) {
 			t.Fatalf("the late failure is not in the log:\n%s", log.String())
 		}

@@ -68,31 +68,15 @@ func (s *Service) sendOwner(ctx context.Context, c *call, owner string, kind str
 	if err != nil {
 		return ActionResult{}, err
 	}
-	request := struct {
+	fields := struct {
 		Text, Format string
 		Buttons      [][]engine.OutButton `json:",omitempty"`
 	}{in.Text, in.Format, in.Buttons}
-	return s.journaled(ctx, c, kind, in.IdempotencyKey, request, func(id int64) (ActionResult, error) {
-		var ids []int
-		for i, part := range parts {
-			o := engine.SendOptions{Entities: part.Entities}
-			if i == len(parts)-1 {
-				o.Buttons = in.Buttons
-			}
-			if err := s.nextPart(ctx, ids, len(parts)); err != nil {
-				return partial(ids, len(parts)), err
-			}
-			msgID, err := s.BotWriter.SendTo(ctx, c.a, owner, id+int64(i), part.Text, o)
-			switch {
-			case errors.Is(err, engine.ErrDuplicateSend) && i > 0:
-				msgID = 0
-			case err != nil:
-				return ActionResult{}, err
-			}
-			ids = append(ids, msgID)
-		}
-		return ActionResult{MessageID: first(ids), MessageIDs: partsSent(ids, len(parts))}, nil
-	})
+	return s.journaled(ctx, c, write{kind: kind, key: in.IdempotencyKey, fields: fields, texts: messages(parts, engine.SendOptions{}, in.Buttons),
+		send: func(ctx context.Context, id int64, m message) (ActionResult, error) {
+			msgID, err := s.BotWriter.SendTo(ctx, c.a, owner, id, m.Text, m.Options)
+			return ActionResult{MessageID: msgID}, err
+		}})
 }
 
 // NotifyOwner sends the owner a message through the owner bot.
@@ -117,7 +101,7 @@ type Ask struct {
 // AskView is where a question stands.
 type AskView struct {
 	AskID  int    `json:"ask_id"` // the question's message id
-	State  string `json:"state"`  // answered or waiting
+	State  string `json:"state"`  // answered, waiting, or uncertain: it may not have arrived
 	Choice string `json:"choice,omitempty"`
 	Index  *int   `json:"option,omitempty"`
 	Text   string `json:"text,omitempty"` // a typed answer
@@ -157,6 +141,11 @@ func (s *Service) AskOwner(ctx context.Context, g Grant, in Ask) (view AskView, 
 	asked := res.MessageID
 	if len(res.MessageIDs) > 0 {
 		asked = res.MessageIDs[len(res.MessageIDs)-1] // the part with the buttons
+	}
+	if asked == 0 {
+		// It may not have arrived, or nobody knows its number. What the owner
+		// wrote before must not pass for the answer.
+		return AskView{State: ActionUncertain}, nil
 	}
 	view = AskView{AskID: asked, State: "waiting"}
 	deadline := time.Now().Add(time.Duration(in.WaitSeconds) * time.Second)

@@ -206,18 +206,15 @@ func (s *Service) PollSend(ctx context.Context, g Grant, account, chat string, i
 		return parkedAction(c, parked), err
 	}
 	p := engine.OutPoll{Question: in.Question, Options: in.Options, Multiple: in.Multiple, Quiz: in.Quiz, Correct: in.Correct, Public: in.Public}
-	request := struct {
-		engine.OutPoll
-		SendAt time.Time `json:",omitzero"`
-	}{p, in.SendAt}
-	return s.journaled(ctx, c, "poll", in.IdempotencyKey, request, func(id int64) (ActionResult, error) {
-		sent := ActionResult{ScheduledFor: in.SendAt}
-		err := s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
-			sent.MessageID, err = s.writer(a).SendPoll(ctx, a, chat, id, p, o)
-			return sentNow(in.SendAt, sent.MessageID), err
-		})
-		return sent, err
-	})
+	request := in
+	request.IdempotencyKey = ""
+	return s.journaled(ctx, c, write{kind: "poll", key: in.IdempotencyKey, fields: request, result: ActionResult{ScheduledFor: in.SendAt},
+		send: func(ctx context.Context, id int64, _ message) (sent ActionResult, err error) {
+			return sent, s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
+				sent.MessageID, err = s.writer(a).SendPoll(ctx, a, chat, id, p, o)
+				return sentNow(in.SendAt, sent.MessageID), err
+			})
+		}})
 }
 
 // VoteRequest chooses answers of a poll by index; none takes the vote back.
@@ -396,7 +393,7 @@ func (s *Service) AlbumSend(ctx context.Context, g Grant, account, chat string, 
 			return ActionResult{}, bad("files", "carry at most %d bytes as data together", MaxFileData)
 		}
 	}
-	files, marks, err := s.outFiles(ctx, c, in.Files...)
+	files, err := s.outFiles(ctx, c, in.Files...)
 	if err != nil {
 		var input *InputError
 		if errors.As(err, &input) {
@@ -417,26 +414,13 @@ func (s *Service) AlbumSend(ctx context.Context, g Grant, account, chat string, 
 	if err != nil || parked != nil {
 		return parkedAction(c, parked), err
 	}
-	request := struct {
-		Files   []string
-		Caption string
-		ReplyTo int
-		SendAt  time.Time `json:",omitzero"`
-	}{marks, in.Caption, in.ReplyTo, in.SendAt}
+	fields.IdempotencyKey = ""
 	ups := s.uploads(a, chat, files...)
-	return s.journaled(ctx, c, "album", in.IdempotencyKey, request, func(id int64) (ActionResult, error) {
-		up, err := ups(ctx)
-		if err == nil {
-			err = s.stillAsked(ctx) // the uploads can have taken long
-		}
-		if err != nil {
-			return ActionResult{}, err
-		}
-		sent := ActionResult{ScheduledFor: in.SendAt}
-		err = s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
-			sent.MessageIDs, err = s.Chats.SendAlbum(ctx, a, chat, id, up, in.Caption, o)
-			return sentNow(in.SendAt, sent.MessageIDs...), err
-		})
-		return sent, err
-	})
+	return s.journaled(ctx, c, write{kind: "album", key: in.IdempotencyKey, fields: fields, result: ActionResult{ScheduledFor: in.SendAt}, ready: ups.ready,
+		send: func(ctx context.Context, id int64, _ message) (sent ActionResult, err error) {
+			return sent, s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
+				sent.MessageIDs, err = s.Chats.SendAlbum(ctx, a, chat, id, ups.up, in.Caption, o)
+				return sentNow(in.SendAt, sent.MessageIDs...), err
+			})
+		}})
 }

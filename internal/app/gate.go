@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf16"
 
@@ -22,6 +23,48 @@ type approvedKey struct{}
 type approved struct {
 	approval.Request
 	held held
+	run  *run
+}
+
+// run is how far the carrying out of a request has come.
+type run struct {
+	mu     sync.Mutex
+	begun  bool   // Telegram is asked from here on, or was before a restart
+	action string // the journal's action that does it, or ""
+}
+
+func (r *run) actionID() string {
+	if r == nil {
+		return ""
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.action
+}
+
+// carrying puts on record, before the first request to Telegram for an approved
+// write, that it begins, and which action of the journal does it. After a crash
+// that tells what may have happened. Nothing may be asked when it fails. For a
+// call that carries out no approval it does nothing.
+func (s *Service) carrying(ctx context.Context, action string) error {
+	m, ok := approvedFrom(ctx)
+	if !ok {
+		return nil
+	}
+	m.run.mu.Lock()
+	defer m.run.mu.Unlock()
+	if m.run.begun && (action == "" || action == m.run.action) {
+		return nil
+	}
+	ok, err := s.Approvals.CarryOut(ctx, m.ID, action)
+	switch {
+	case err != nil:
+		return fmt.Errorf("%w: %w", engine.ErrNotSent, err)
+	case !ok:
+		return fmt.Errorf("%w: the approval is over", engine.ErrNotSent)
+	}
+	m.run.begun, m.run.action = true, action
+	return nil
 }
 
 func approvedFrom(ctx context.Context) (approved, bool) {
@@ -156,6 +199,7 @@ func (s *Service) hold(ctx context.Context, c *call, payload any, preview string
 		if err != nil {
 			return nil, err
 		}
+		c.marks = marks
 		if digest(marks) != m.PayloadHash {
 			return nil, errChanged
 		}

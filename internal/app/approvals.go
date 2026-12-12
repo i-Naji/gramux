@@ -5,14 +5,17 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/i-Naji/gramux/internal/actions"
 	"github.com/i-Naji/gramux/internal/approval"
 	"github.com/i-Naji/gramux/internal/botstore"
 	"github.com/i-Naji/gramux/internal/engine"
@@ -172,6 +175,11 @@ func (s *Service) decide(ctx context.Context, r approval.Request, yes bool) erro
 		s.editCard(ctx, r, "❌ Denied. Nothing was done.")
 		return nil
 	}
+	// The sweep leaves it alone from here on.
+	if _, busy := s.atWork.LoadOrStore(r.ID, true); busy {
+		return nil
+	}
+	defer s.atWork.Delete(r.ID)
 	now, done, err := s.Approvals.Approve(ctx, r.ID)
 	if err != nil {
 		return err
@@ -182,62 +190,185 @@ func (s *Service) decide(ctx context.Context, r approval.Request, yes bool) erro
 	if now.CardMessage == 0 {
 		now.CardAccount, now.CardChat, now.CardMessage = r.CardAccount, r.CardChat, r.CardMessage
 	}
-	s.carryOutApproved(ctx, g, a, now)
+	s.carryOutApproved(ctx, g, a, now, &run{})
 	return nil
 }
 
 // carryOutApproved does what was approved and tells the owner what came of it.
-func (s *Service) carryOutApproved(ctx context.Context, g Grant, a engine.Account, r approval.Request) {
-	defer s.unstage(r.ID)
+// after says how far it had come when the service stopped.
+func (s *Service) carryOutApproved(ctx context.Context, g Grant, a engine.Account, r approval.Request, after *run) {
 	// Carried out within a call's time, like any agent's call: a flood
 	// wait longer than that comes back as an error instead of a silent
 	// wait.
 	h, unread := heldOf(r)
-	run, cancel := context.WithTimeout(context.WithValue(ctx, approvedKey{}, approved{r, h}), carryOutTime)
+	now, cancel := context.WithTimeout(context.WithValue(ctx, approvedKey{}, approved{r, h, after}), carryOutTime)
 	defer cancel()
 	var result any
-	err := s.stillAsked(run)
+	err := s.stillAsked(now)
 	if err == nil {
 		err = unread
 	}
 	if err == nil {
 		// Sending can wait for the account to connect: say so at once.
-		s.editCard(ctx, r, "⏳ Approved, sending…")
-		result, err = s.carryOut(run, g, r) // which looks again right before it acts
+		s.editCard(ctx, r, "⏳ Approved, carrying it out…")
+		result, err = s.carryOut(now, g, r) // which looks again right before it acts
 	}
-	raw, _ := json.Marshal(result)
-	finish := func(audited error, state, result, reason, card string) {
-		s.audit("approval approved", g, a, audited, "chat", r.Chat, "action", r.ID)
-		if done, err := s.Approvals.Finish(ctx, r.ID, state, result, reason); err != nil {
-			s.note("approval: recording the outcome", err, "approval", r.ID)
-		} else if !done {
-			return // closed as interrupted meanwhile, and the card says so
-		}
-		s.editCard(ctx, r, card)
+	if ctx.Err() != nil && (err != nil || isUncertain(result)) {
+		return // the service stops. The next one comes back to it.
 	}
+	s.conclude(ctx, g, a, r, s.outcome(ctx, r, after, result, err))
+}
+
+// ending is how an approved request ended.
+type ending struct {
+	state, reason string
+	result        any
+	card          string
+	audited       error
+}
+
+// outcome tells what came of carrying a request out. What may have happened is
+// never called a failure.
+func (s *Service) outcome(ctx context.Context, r approval.Request, at *run, result any, err error) ending {
+	at.mu.Lock()
+	begun, action := at.begun, at.action
+	at.mu.Unlock()
 	var part *PartlySent
+	if err != nil && !errors.As(err, &part) && begun {
+		if action != "" {
+			// What stopped it now is not the whole story: the journal has it.
+			if e, some := s.settled(ctx, action); some {
+				return e
+			}
+		} else if !notApplied(err) {
+			s.note("approval: outcome unknown", err, "approval", r.ID)
+			return uncertainEnding(nil)
+		}
+	}
 	switch {
-	// What the access itself stopped is told as that.
-	case errors.As(err, &part):
-		finish(err, approval.Failed, string(raw), ActionPartly, "⚠️ Stopped: "+part.count()+", because "+part.why()+".")
+	case part != nil:
+		return partlyEnding(result, part)
 	case errors.Is(err, ErrAccessEnded):
-		finish(err, approval.Failed, "", approval.AccessEnded, "🚫 Nothing was done: "+whyEnded(r.Credential)+".")
+		return ending{approval.Failed, approval.AccessEnded, nil, "🚫 Nothing was done: " + whyEnded(r.Credential) + ".", err}
 	case isChanged(err):
-		finish(err, approval.Failed, "", approval.Changed, "🚫 Nothing was done: what was approved is not what would be done now. The agent can ask again.")
+		return ending{approval.Failed, approval.Changed, nil, "🚫 Nothing was done: what was approved is not what would be done now. The agent can ask again.", err}
 	case errors.Is(err, errUnchecked):
-		finish(err, approval.Failed, "", Code(err), "⚠️ Approved, but nothing was sent: whether the access still stands could not be checked. The agent can ask again.")
+		return ending{approval.Failed, Code(err), nil, "⚠️ Approved, but nothing was sent: whether the access still stands could not be checked. The agent can ask again.", err}
 	case err != nil:
 		p := Explain(err)
-		note := "⚠️ Approved, but it failed: " + p.Code
+		card := "⚠️ Approved, but it failed: " + p.Code + ". Nothing was done."
 		if p.RetryAfter > 0 {
-			note = fmt.Sprintf("⚠️ Approved, but Telegram asked to wait %d s before sending. Nothing was sent; the agent can ask again later.", p.RetryAfter)
+			card = fmt.Sprintf("⚠️ Approved, but Telegram asked to wait %d s before sending. Nothing was sent; the agent can ask again later.", p.RetryAfter)
 		}
-		finish(nil, approval.Failed, string(raw), p.Code, note)
+		return ending{approval.Failed, p.Code, nil, card, nil}
 	case isUncertain(result):
-		finish(nil, approval.Approved, string(raw), ActionUncertain, "⚠️ Approved, but Telegram did not say whether it arrived. Look in the chat before it is asked for again.")
-	default:
-		finish(nil, approval.Approved, string(raw), "", "✅ Approved and done."+doneWhere(result))
+		return uncertainEnding(result)
 	}
+	return ending{approval.Done, "", result, "✅ Approved and done." + doneWhere(result), nil}
+}
+
+func uncertainEnding(result any) ending {
+	card := "⚠️ Approved, but uncertain: Telegram did not say whether it was done. Look before it is asked for again."
+	if res, ok := result.(ActionResult); ok && len(res.MessageIDs) > 0 && res.Parts > 0 {
+		card = fmt.Sprintf("⚠️ Approved, but uncertain: %d of %d messages were sent, and Telegram did not say whether the next one was. Look in the chat before it is asked for again.", len(res.MessageIDs), res.Parts)
+	}
+	return ending{approval.Uncertain, ActionUncertain, result, card, nil}
+}
+
+func partlyEnding(result any, part *PartlySent) ending {
+	return ending{approval.PartlySent, Code(part.Err), result, "⚠️ Approved, but only partly sent: " + part.count() + ", because " + part.why() + ". The agent can ask for the rest with the same request.", part}
+}
+
+// settled is how the journal's action of a request stands, for a request that
+// is not under way. some is false while nothing happened, also if it was
+// refused.
+func (s *Service) settled(ctx context.Context, action string) (e ending, some bool) {
+	act, parts, err := s.Actions.Look(ctx, action)
+	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			s.note("approval: reading its action", err, "action", action)
+		}
+		return uncertainEnding(nil), true
+	}
+	var res ActionResult
+	_ = json.Unmarshal(act.Result, &res)
+	res.ActionID = act.ID
+	switch {
+	case act.State == actions.Refused || act.Attempted.IsZero():
+		return ending{}, false
+	case act.State == actions.Done:
+		return ending{approval.Done, "", res, "✅ Approved and done." + doneWhere(res), nil}, true
+	}
+	res.tell(parts)
+	if act.State == actions.Reserved && !slices.ContainsFunc(parts, func(p actions.Part) bool { return p.State == actions.Attempted }) {
+		res.State = ActionPartly
+		return partlyEnding(res, &PartlySent{Sent: arrived(parts), Total: len(parts), Err: errStopped}), true
+	}
+	res.State = ActionUncertain
+	return uncertainEnding(res), true
+}
+
+// conclude records how an approved request ended, and says it on the card. The
+// first end stands.
+func (s *Service) conclude(ctx context.Context, g Grant, a engine.Account, r approval.Request, e ending) {
+	ctx = context.WithoutCancel(ctx)
+	defer s.unstage(r.ID)
+	raw := []byte{}
+	if e.result != nil {
+		raw, _ = json.Marshal(e.result)
+	}
+	s.audit("approval approved", g, a, e.audited, "chat", r.Chat, "action", r.ID)
+	if done, err := s.Approvals.Finish(ctx, r.ID, e.state, string(raw), e.reason); err != nil {
+		s.note("approval: recording the outcome", err, "approval", r.ID)
+	} else if !done {
+		return // ended meanwhile, and the card says so
+	}
+	s.editCard(ctx, r, e.card)
+}
+
+// resume comes back to a request that was approved before the service stopped.
+// What was not begun is carried out, if there is still time. A send of the
+// journal goes on where it was, under its own identifiers. Of anything else
+// that was begun nobody knows what came of it, so it is not done again.
+func (s *Service) resume(ctx context.Context, r approval.Request) {
+	if _, busy := s.atWork.LoadOrStore(r.ID, true); busy {
+		return
+	}
+	defer s.atWork.Delete(r.ID)
+	r, err := s.Approvals.Get(ctx, r.ID) // it can have ended since it was listed
+	if err != nil || r.State != approval.Approved && r.State != approval.CarryingOut {
+		return
+	}
+	var g Grant
+	if err := json.Unmarshal([]byte(r.Grant), &g); err != nil {
+		s.note("approval: its access cannot be read", err, "approval", r.ID)
+	}
+	a := engine.Account{Tenant: r.Tenant, User: r.Account}
+	at := &run{begun: r.State == approval.CarryingOut, action: r.ActionID}
+	if at.begun {
+		act, parts, err := s.Actions.Look(ctx, at.action)
+		switch {
+		case errors.Is(err, sql.ErrNoRows): // not a write of the journal
+			s.conclude(ctx, g, a, r, uncertainEnding(nil))
+			return
+		case err != nil:
+			s.note("approval: reading its action", err, "approval", r.ID)
+			return // the next sweep looks again
+		case act.State == actions.Refused:
+			s.conclude(ctx, g, a, r, ending{approval.Failed, "interrupted", nil, "⚠️ Approved, but it was refused, and the service stopped before it could say why. Nothing was done; the agent can ask again.", nil})
+			return
+		case act.State != actions.Reserved || act.Kind == "press" && !act.Attempted.IsZero():
+			e, _ := s.settled(ctx, at.action)
+			s.conclude(ctx, g, a, r, e)
+			return
+		}
+		at.begun = slices.ContainsFunc(parts, func(p actions.Part) bool { return p.State != actions.Planned })
+	}
+	if !at.begun && !s.Now().Before(r.Expires) {
+		s.conclude(ctx, g, a, r, ending{approval.Expired, "not begun in time", nil, "⌛ Expired. You approved it, but the service stopped before it began. Nothing was done.", nil})
+		return
+	}
+	s.carryOutApproved(ctx, g, a, r, at)
 }
 
 // isUncertain reports whether nobody knows if what was approved arrived.
@@ -321,21 +452,17 @@ func cardOf(r approval.Request) string {
 // carryOutTime bounds carrying out an approved write.
 const carryOutTime = 45 * time.Second
 
-// SweepApprovals expires requests past their time, and closes approved ones
-// that the service stopped while carrying out. Run it now and then.
+// SweepApprovals expires requests past their time, and comes back to approved
+// ones that the service stopped before they ended. Run it now and then.
 func (s *Service) SweepApprovals(ctx context.Context) {
 	if s.Approvals == nil {
 		return
 	}
-	if stuck, err := s.Approvals.Unfinished(ctx, s.Now().Add(-5*time.Minute)); err == nil {
-		for _, r := range stuck {
-			if done, err := s.Approvals.Finish(ctx, r.ID, approval.Failed, "", "interrupted"); err != nil || !done {
-				continue
-			}
-			var g Grant
-			_ = json.Unmarshal([]byte(r.Grant), &g)
-			s.audit("approval approved", g, engine.Account{Tenant: r.Tenant, User: r.Account}, nil, "chat", r.Chat, "action", r.ID)
-			s.editCard(ctx, r, "⚠️ Approved, but the service stopped while sending. Check whether it arrived before asking again.")
+	if open, err := s.Approvals.Unfinished(ctx); err != nil {
+		s.logWarn("approved requests not read", "err", err)
+	} else {
+		for _, r := range open {
+			s.resume(ctx, r)
 		}
 	}
 	// Posting a card takes less than this, also when it has to be taken back.
@@ -372,7 +499,7 @@ type ApprovalView struct {
 }
 
 // ApprovalStatus returns one of the caller's own approvals, waiting up to
-// seconds for a decision.
+// seconds for its end.
 func (s *Service) ApprovalStatus(ctx context.Context, g Grant, id string, seconds int) (ApprovalView, error) {
 	if s.Approvals == nil {
 		return ApprovalView{}, ErrUnsupported
@@ -397,7 +524,7 @@ func (s *Service) ApprovalStatus(ctx context.Context, g Grant, id string, second
 				return ApprovalView{}, err
 			}
 		}
-		if r.State != approval.Pending || !time.Now().Before(deadline) {
+		if !r.Open() || !time.Now().Before(deadline) {
 			v := ApprovalView{Request: r}
 			if r.Result != "" {
 				v.Result = json.RawMessage(r.Result)

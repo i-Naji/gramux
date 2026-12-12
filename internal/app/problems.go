@@ -35,11 +35,16 @@ func (e *PartlySent) why() string {
 		return whyEnded("known")
 	case errors.Is(e.Err, errUnchecked):
 		return "whether the access still stands could not be checked"
+	case retryAfter(e.Err) > 0:
+		return fmt.Sprintf("Telegram asked to wait %d s", retryAfter(e.Err))
+	case !errors.Is(e.Err, errStopped):
+		return "the next one was not taken: " + problems[Code(e.Err)].message
 	}
 	return "it was stopped before the rest"
 }
 
-// errStopped stands for the reason of an earlier attempt, which is not kept.
+// errStopped stands for a reason that is not known, because the service stopped
+// or an older build did not keep it.
 var errStopped = errors.New("app: stopped before the rest")
 
 // Problem is what a caller is told about a failure: a stable code, words for
@@ -158,6 +163,13 @@ func Explain(err error) Problem {
 	switch {
 	case errors.As(err, &part):
 		p.Message = fmt.Sprintf("%s (message ids %v), because %s", part.count(), part.Sent, part.why())
+		p.RetryAfter = retryAfter(part.Err)
+		if !errors.Is(part.Err, errStopped) {
+			p.Action = "to send the rest, make the same request again with the same idempotency_key, which skips what was sent. A new key would send all of it again"
+			if p.RetryAfter > 0 {
+				p.Action = fmt.Sprintf("wait %d s. Then, %s", p.RetryAfter, p.Action)
+			}
+		}
 	case errors.As(err, &other):
 		p.Action = "do not retry: this is for the owner, who can sign in as the user it was. " + other.Advice()
 	case errors.Is(err, engine.ErrReserved):

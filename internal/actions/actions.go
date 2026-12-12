@@ -8,8 +8,13 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,9 +24,20 @@ import (
 
 // States of an action.
 const (
-	Reserved = "reserved" // written; the outcome is not known yet
-	Done     = "done"
-	Refused  = "refused" // Telegram or a check refused it: nothing happened
+	// Reserved: written, and not over. Nothing was asked of Telegram while
+	// Attempted is zero.
+	Reserved  = "reserved"
+	Done      = "done"
+	Refused   = "refused"   // Telegram or a check refused it: nothing happened
+	Uncertain = "uncertain" // nobody will know any more whether it happened
+)
+
+// States of a part.
+const (
+	Planned   = "planned"    // nothing was asked of Telegram that may have arrived
+	Attempted = "attempted"  // asked, and no answer said what came of it
+	Sent      = "sent"       // it arrived
+	NoReceipt = "no_receipt" // it arrived, and its message id was lost
 )
 
 // New describes an action about to be taken.
@@ -30,24 +46,41 @@ type New struct {
 	Key                     string // the caller's idempotency key, or empty
 	Kind, Bot               string
 	Request                 []byte // canonical request, compared on reuse of a key
+	// ID, when set, is the action to go on with, whatever its key.
+	ID string
 }
 
 // Action is a stored action.
 type Action struct {
 	ID       string
+	Kind     string
 	State    string
-	RandomID int64 // the identifier a send goes out under
-	// Attempted is true once a caller claimed the action to carry it out.
-	Attempted bool
+	RandomID int64 // the identifier a send goes out under, and its parts under those after it
+	// Attempted is when Telegram was first asked for something that may have
+	// happened, or zero.
+	Attempted time.Time
 	Result    []byte
 }
 
-// Kept is how long an action, and so its key, is remembered.
+// Part is one message of an action that sends several, or the whole of any
+// other action.
+type Part struct {
+	Body      []byte // all that is sent, until the action is over
+	State     string
+	Attempted time.Time // the first time that nobody answered
+	MessageID int
+}
+
+// Over reports whether a part arrived.
+func (p Part) Over() bool { return p.State == Sent || p.State == NoReceipt }
+
+// Kept is how long an action, and so its key, is remembered after it is over.
+// One that is not over, though something was asked of Telegram, is kept for
+// good: its key must not be new again.
 const Kept = 30 * 24 * time.Hour
 
-const claimed = "attempted"
-
-// Store keeps actions in the service database.
+// Store keeps actions in the service database. One process has the database,
+// and one Store of it the journal.
 type Store struct {
 	db  *sqlite.DB
 	now func() time.Time
@@ -55,6 +88,13 @@ type Store struct {
 	mu        sync.Mutex
 	pruned    time.Time
 	retention time.Duration
+	held      map[[4]string]*turn // by tenant, account, caller and key
+}
+
+// turn is a key in use. Whoever puts something in free holds it.
+type turn struct {
+	free    chan struct{}
+	callers int
 }
 
 // NewStore returns the journal.
@@ -67,7 +107,37 @@ func NewStoreWithRetention(db *sqlite.DB, now func() time.Time, retention time.D
 	if retention <= 0 {
 		retention = Kept
 	}
-	return &Store{db: db, now: now, retention: retention}
+	return &Store{db: db, now: now, retention: retention, held: map[[4]string]*turn{}}
+}
+
+// lock takes a key for one caller. Another waits, until its context ends.
+func (s *Store) lock(ctx context.Context, n New) (release func(), err error) {
+	if n.Key == "" {
+		return func() {}, nil
+	}
+	key := [4]string{n.Tenant, n.Account, n.Caller, n.Key}
+	s.mu.Lock()
+	t := s.held[key]
+	if t == nil {
+		t = &turn{free: make(chan struct{}, 1)}
+		s.held[key] = t
+	}
+	t.callers++
+	s.mu.Unlock()
+	leave := func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if t.callers--; t.callers == 0 {
+			delete(s.held, key)
+		}
+	}
+	select {
+	case t.free <- struct{}{}:
+		return func() { <-t.free; leave() }, nil
+	case <-ctx.Done():
+		leave()
+		return nil, ctx.Err()
+	}
 }
 
 // prune checks the expiry index at most once an hour.
@@ -82,21 +152,26 @@ func (s *Store) prune(ctx context.Context) error {
 	if !due {
 		return nil
 	}
-	_, err := s.db.ExecContext(ctx, `DELETE FROM bot_action WHERE created_at < ?`, now.Add(-s.retention).Unix())
-	return err
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM bot_action WHERE created_at < ? AND (state IN (?, ?) OR attempted_at = 0)`,
+			now.Add(-s.retention).Unix(), Done, Refused); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM action_part WHERE NOT EXISTS (SELECT 1 FROM bot_action a WHERE a.id = action_id)`)
+		return err
+	})
 }
 
-func (s *Store) get(ctx context.Context, n New) (a Action, hash string, err error) {
-	var result string
-	err = s.db.QueryRowContext(ctx, `SELECT id, state, random_id, result, request_hash FROM bot_action
-		WHERE tenant = ? AND account = ? AND caller = ? AND idem_key <> '' AND idem_key = ?`, n.Tenant, n.Account, n.Caller, n.Key).
-		Scan(&a.ID, &a.State, &a.RandomID, &result, &hash)
-	if a.State == Reserved {
-		a.Attempted = result == claimed
-	} else {
-		a.Result = []byte(result)
+func (s *Store) inTx(ctx context.Context, do func(tx *sql.Tx) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
 	}
-	return a, hash, err
+	defer func() { _ = tx.Rollback() }()
+	if err := do(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // Known reports whether a caller used a key before for something that was
@@ -107,78 +182,295 @@ func (s *Store) Known(ctx context.Context, tenant, account, caller, key string) 
 	return known, err
 }
 
-// Begin records an action, or returns the one already recorded under the
-// same key of the same caller and account; again is true for the latter. A
-// key is its caller's own: another caller cannot hold or guess it. An
-// identical retry after a refusal starts a fresh attempt. A key that names a different request
-// answers jobs.ErrKeyReused. Without a key every call is a new action.
-func (s *Store) Begin(ctx context.Context, n New) (a Action, again bool, err error) {
+// querier is a database or a transaction.
+type querier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// find reads an action, and its parts if it has any.
+func find(ctx context.Context, q querier, where string, args ...any) (a Action, bot, hash string, parts []Part, err error) {
+	var result string
+	var attempted int64
+	err = q.QueryRowContext(ctx, `SELECT id, kind, state, random_id, attempted_at, result, bot, request_hash FROM bot_action WHERE `+where, args...).
+		Scan(&a.ID, &a.Kind, &a.State, &a.RandomID, &attempted, &result, &bot, &hash)
+	if err != nil {
+		return Action{}, "", "", nil, err
+	}
+	a.Attempted, a.Result = at(attempted), []byte(result)
+	rows, err := q.QueryContext(ctx, `SELECT body, state, attempted_at, msg_id FROM action_part WHERE action_id = ? ORDER BY idx`, a.ID)
+	if err != nil {
+		return Action{}, "", "", nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var p Part
+		var body string
+		var attempted int64
+		if err := rows.Scan(&body, &p.State, &attempted, &p.MessageID); err != nil {
+			return Action{}, "", "", nil, err
+		}
+		p.Body, p.Attempted = []byte(body), at(attempted)
+		parts = append(parts, p)
+	}
+	return a, bot, hash, parts, rows.Err()
+}
+
+// at is a time as it is stored: seconds, and 0 for none.
+func at(unix int64) time.Time {
+	if unix == 0 {
+		return time.Time{}
+	}
+	return time.Unix(unix, 0).UTC()
+}
+
+// Look returns an action with its parts, as they are on record. Its error is
+// sql.ErrNoRows if there is none.
+func (s *Store) Look(ctx context.Context, id string) (Action, []Part, error) {
+	a, _, _, parts, err := find(ctx, s.db, `id = ?`, id)
+	if err == nil && len(parts) == 0 {
+		parts = []Part{whole(a)}
+	}
+	return a, parts, err
+}
+
+// whole is the only part of an action that has none on record.
+func whole(a Action) Part {
+	p := Part{State: Planned, Attempted: a.Attempted}
+	switch {
+	case a.State == Done:
+		p.State = NoReceipt
+	case !a.Attempted.IsZero():
+		p.State = Attempted
+	}
+	return p
+}
+
+// Held is an action that one caller is at. Nobody else gets its key until
+// Release.
+type Held struct {
+	Action
+	// Again is true when the key was used before for the same request, and not
+	// refused.
+	Again bool
+
+	s       *Store
+	release func()
+	parts   []Part
+	stored  bool         // the parts are on record
+	first   map[int]bool // the parts whose first attempt is this caller's, and the last it made
+}
+
+// oldForm marks the digest of a request from before database version 8, which
+// left out some of its fields.
+const oldForm = "v1:"
+
+// Begin records an action, or returns the one already recorded under the same
+// key of the same caller and account. It locks the key before it reads or
+// changes anything: a second caller waits, within its context, and then sees
+// the outcome. A key is its caller's own: another caller cannot hold or guess
+// it. An identical retry after a refusal starts a fresh attempt. A key that
+// names a different request answers jobs.ErrKeyReused. Without a key every
+// call is a new action.
+func (s *Store) Begin(ctx context.Context, n New) (_ *Held, err error) {
 	if err := s.prune(ctx); err != nil {
-		return Action{}, false, err
+		return nil, err
 	}
 	raw := make([]byte, 24)
 	if _, err := rand.Read(raw); err != nil {
-		return Action{}, false, err
+		return nil, err
 	}
 	id := hex.EncodeToString(raw[:16])
 	random := int64(binary.BigEndian.Uint64(raw[16:]) >> 1)
 	sum := sha256.Sum256(append([]byte(n.Kind+"\x00"+n.Bot+"\x00"), n.Request...))
-	hash := hex.EncodeToString(sum[:])
-	res, err := s.db.ExecContext(ctx, `INSERT INTO bot_action (id, tenant, account, caller, idem_key, kind, bot,
-		request_hash, random_id, state, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)
-		ON CONFLICT (tenant, account, caller, idem_key) WHERE idem_key <> '' DO NOTHING`,
-		id, n.Tenant, n.Account, n.Caller, n.Key, n.Kind, n.Bot, hash, random, Reserved, s.now().Unix())
+	hash := "v2:" + hex.EncodeToString(sum[:])
+	release, err := s.lock(ctx, n)
 	if err != nil {
-		return Action{}, false, err
+		return nil, err
 	}
-	if inserted, err := res.RowsAffected(); err != nil {
-		return Action{}, false, err
-	} else if inserted == 1 {
-		return Action{ID: id, State: Reserved, RandomID: random}, false, nil
-	}
-	// The key is taken. If what holds it was refused, this request takes
-	// it over; of two callers doing so at once, one wins.
-	res, err = s.db.ExecContext(ctx, `UPDATE bot_action SET state = ?, result = '', kind = ?, bot = ?, request_hash = ?,
-		random_id = ?, created_at = ?, finished_at = 0
-		WHERE tenant = ? AND account = ? AND caller = ? AND idem_key <> '' AND idem_key = ? AND state = ? AND request_hash = ?`,
-		Reserved, n.Kind, n.Bot, hash, random, s.now().Unix(), n.Tenant, n.Account, n.Caller, n.Key, Refused, hash)
-	if err != nil {
-		return Action{}, false, err
-	}
-	took, err := res.RowsAffected()
-	if err != nil {
-		return Action{}, false, err
-	}
-	a, stored, err := s.get(ctx, n)
-	if err != nil {
-		return Action{}, false, err
-	}
-	if stored != hash {
-		return Action{}, false, jobs.ErrKeyReused
-	}
-	return a, took == 0, nil
+	h := &Held{s: s, release: sync.OnceFunc(release), first: map[int]bool{}}
+	defer func() {
+		if err != nil {
+			h.Release()
+		}
+	}()
+	return h, s.inTx(ctx, func(tx *sql.Tx) error {
+		where, args := `id = ?`, []any{n.ID}
+		if n.ID == "" {
+			where, args = `tenant = ? AND account = ? AND caller = ? AND idem_key <> '' AND idem_key = ?`, []any{n.Tenant, n.Account, n.Caller, n.Key}
+		}
+		a, bot, stored, parts, err := find(ctx, tx, where, args...)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			h.Action = Action{ID: id, Kind: n.Kind, State: Reserved, RandomID: random}
+			_, err := tx.ExecContext(ctx, `INSERT INTO bot_action (id, tenant, account, caller, idem_key, kind, bot,
+				request_hash, random_id, state, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+				id, n.Tenant, n.Account, n.Caller, n.Key, n.Kind, n.Bot, hash, random, Reserved, s.now().Unix())
+			return err
+		case err != nil:
+			return err
+		case strings.HasPrefix(stored, oldForm) && a.Kind == n.Kind && bot == n.Bot:
+			// Whether it is the same request cannot be told any more.
+		case stored != hash:
+			return jobs.ErrKeyReused
+		}
+		if a.State != Refused {
+			h.Action, h.Again, h.parts, h.stored = a, true, parts, len(parts) > 0
+			return nil
+		}
+		h.Action = Action{ID: a.ID, Kind: a.Kind, State: Reserved, RandomID: random}
+		if _, err := tx.ExecContext(ctx, `UPDATE bot_action SET state = ?, result = '', request_hash = ?, random_id = ?, created_at = ?, finished_at = 0, attempted_at = 0
+			WHERE id = ?`, Reserved, hash, random, s.now().Unix(), a.ID); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `DELETE FROM action_part WHERE action_id = ?`, a.ID)
+		return err
+	})
 }
 
-// Claim marks an action as being carried out, and reports whether this
-// caller is the one who may. It is for an action Telegram cannot tell from
-// its repeat: whoever does not get the claim must not act.
-func (s *Store) Claim(ctx context.Context, id string) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE bot_action SET result = ? WHERE id = ? AND state = ? AND result = ''`,
-		claimed, id, Reserved)
-	if err != nil {
-		return false, err
+// Plan puts the parts of an action on record, whole, or returns those that are
+// there already: a retry sends what the first try would have. Without parts
+// the action is a single one, which needs no record of its own.
+func (h *Held) Plan(ctx context.Context, parts []Part) ([]Part, error) {
+	if len(h.parts) == 0 {
+		if len(parts) == 0 || !h.Attempted.IsZero() {
+			h.parts = []Part{whole(h.Action)}
+			return h.Parts(), nil
+		}
+		if err := h.s.inTx(ctx, func(tx *sql.Tx) error {
+			for i, p := range parts {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO action_part (action_id, idx, body, state) VALUES (?, ?, ?, ?)`, h.ID, i, string(p.Body), Planned); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		for _, p := range parts {
+			h.parts = append(h.parts, Part{Body: p.Body, State: Planned})
+		}
+		h.stored = true
 	}
-	n, err := res.RowsAffected()
-	return n == 1, err
+	return h.Parts(), nil
 }
 
-// Finish records how an action ended. The first outcome stands: one that
-// arrives after it changes nothing.
-func (s *Store) Finish(ctx context.Context, id, state string, result []byte) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE bot_action SET state = ?, result = ?, finished_at = ? WHERE id = ? AND state = ?`,
-		state, string(result), s.now().Unix(), id, Reserved)
+// Parts are the parts as they stand.
+func (h *Held) Parts() []Part { return slices.Clone(h.parts) }
+
+// Attempt records that a part is about to be asked of Telegram. Call it
+// directly before each request; idx is 0 for an action that is a single one.
+// After an error nothing may be asked.
+func (h *Held) Attempt(ctx context.Context, idx int) error {
+	if h.State != Reserved {
+		return fmt.Errorf("actions: %s is over", h.ID)
+	}
+	if len(h.parts) == 0 {
+		h.parts = []Part{whole(h.Action)}
+	}
+	p := &h.parts[idx]
+	if p.State == Attempted {
+		h.first[idx] = false // an earlier request may have arrived
+		return nil
+	}
+	now := h.s.now().UTC().Truncate(time.Second)
+	if err := h.s.inTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE bot_action SET attempted_at = CASE WHEN attempted_at = 0 THEN ? ELSE attempted_at END WHERE id = ? AND state = ?`,
+			now.Unix(), h.ID, Reserved)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return errors.Join(err, fmt.Errorf("actions: %s is not open", h.ID))
+		}
+		return h.keep(ctx, tx, idx, Part{State: Attempted, Attempted: now})
+	}); err != nil {
+		return err
+	}
+	if h.Attempted.IsZero() {
+		h.Attempted = now
+	}
+	p.State, p.Attempted, h.first[idx] = Attempted, now, true
+	return nil
+}
+
+// keep writes where a part stands, if the parts are on record.
+func (h *Held) keep(ctx context.Context, tx *sql.Tx, idx int, p Part) error {
+	if !h.stored {
+		return nil
+	}
+	var attempted int64
+	if !p.Attempted.IsZero() {
+		attempted = p.Attempted.Unix()
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE action_part SET state = ?, attempted_at = ?, msg_id = ? WHERE action_id = ? AND idx = ?`,
+		p.State, attempted, p.MessageID, h.ID, idx)
 	return err
 }
+
+// PartDone records that a part arrived, as msgID, or 0 when its receipt was
+// lost. The part counts as arrived for this caller also when that cannot be
+// written down; the next one asks Telegram again, under the same identifier.
+func (h *Held) PartDone(ctx context.Context, idx, msgID int) error {
+	p := &h.parts[idx]
+	p.State, p.MessageID = Sent, msgID
+	if msgID == 0 {
+		p.State = NoReceipt
+	}
+	if !h.stored {
+		return nil // the action's own end says it
+	}
+	return h.s.inTx(ctx, func(tx *sql.Tx) error { return h.keep(ctx, tx, idx, *p) })
+}
+
+// Unanswered says that nobody knows what came of the last request for a part:
+// a refusal of the next one is not the whole story then.
+func (h *Held) Unanswered(idx int) { h.first[idx] = false }
+
+// Refuse records that the last request for a part did nothing, or that none
+// was made. If nothing else was ever asked for the action, nothing happened:
+// it is over as Refused, and an identical request starts anew.
+func (h *Held) Refuse(ctx context.Context, idx int) (over bool, err error) {
+	if len(h.parts) == 0 {
+		h.parts = []Part{whole(h.Action)}
+	}
+	p := &h.parts[idx]
+	taken := p.State == Attempted && h.first[idx]
+	if taken {
+		p.State, p.Attempted = Planned, time.Time{}
+	}
+	if !slices.ContainsFunc(h.parts, func(p Part) bool { return p.State != Planned }) {
+		return true, h.Finish(ctx, Refused, nil)
+	}
+	if !taken {
+		return false, nil
+	}
+	return false, h.s.inTx(ctx, func(tx *sql.Tx) error { return h.keep(ctx, tx, idx, *p) })
+}
+
+// Finish records how an action ended, and forgets the text of its parts. The
+// first outcome stands: one that arrives after it changes nothing.
+func (h *Held) Finish(ctx context.Context, state string, result []byte) error {
+	if h.State != Reserved {
+		return nil
+	}
+	h.State, h.Result = state, result
+	return h.s.inTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE bot_action SET state = ?, result = ?, finished_at = ? WHERE id = ? AND state = ?`,
+			state, string(result), h.s.now().Unix(), h.ID, Reserved)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE action_part SET body = '' WHERE action_id = ?`, h.ID)
+		return err
+	})
+}
+
+// Release gives the key to the next caller. Calling it again does nothing.
+func (h *Held) Release() { h.release() }
 
 // Entry is one line of the record of who did what.
 type Entry struct {

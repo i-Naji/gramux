@@ -2,10 +2,8 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/i-Naji/gramux/internal/jobs"
 	"reflect"
 	"regexp"
 	"strings"
@@ -112,6 +110,9 @@ type ActionResult struct {
 	// have been when State is partly_sent.
 	MessageIDs []int `json:"message_ids,omitempty"`
 	Parts      int   `json:"parts,omitempty"`
+	// RetryAfter, with State uncertain, is how long Telegram asked to wait
+	// before the same key can settle it.
+	RetryAfter int `json:"retry_after_seconds,omitempty"`
 	// ApprovalID, with State pending_approval, is the owner's approval the
 	// write waits for until Expires: see approval_status.
 	ApprovalID string    `json:"approval_id,omitempty"`
@@ -379,62 +380,14 @@ func (s *Service) BotRead(ctx context.Context, g Grant, account, bot string, o B
 	return view, nil
 }
 
-// notApplied reports whether err says for certain that nothing reached the
-// bot.
+// notApplied reports whether err says for certain that nothing was done: an
+// answer of Telegram's, or a check before anything was asked.
 func notApplied(err error) bool {
 	var flood engine.FloodWait
-	return errors.As(err, &flood) || errors.Is(err, engine.ErrRejected) || errors.Is(err, engine.ErrNotFound) ||
+	var input *InputError
+	return errors.As(err, &flood) || errors.As(err, &input) || errors.Is(err, ErrUnsupported) || errors.Is(err, engine.ErrRejected) || errors.Is(err, engine.ErrNotFound) ||
 		errors.Is(err, engine.ErrDenied) || errors.Is(err, engine.ErrNotAuthorized) || errors.Is(err, engine.ErrNotSent) ||
 		errors.Is(err, engine.ErrLimited) || errors.Is(err, engine.ErrReserved) || errors.Is(err, ErrAccessEnded)
-}
-
-// begin journals an action. done is set when the stored outcome answers the
-// request without acting.
-func (s *Service) begin(ctx context.Context, g Grant, a engine.Account, kind, bot, key string, request any) (act actions.Action, done *ActionResult, err error) {
-	body, err := json.Marshal(request)
-	if err != nil {
-		return act, nil, err
-	}
-	act, again, err := s.Actions.Begin(ctx, actions.New{
-		Tenant: a.Tenant, Account: a.User, Caller: g.Name, Key: key, Kind: kind, Bot: bot, Request: body,
-	})
-	if err != nil {
-		// Nothing was recorded, so nothing is done.
-		if !errors.Is(err, jobs.ErrKeyReused) {
-			err = fmt.Errorf("%w: %w", engine.ErrNotSent, err)
-		}
-		return act, nil, err
-	}
-	if !again || act.State != actions.Done {
-		return act, nil, nil
-	}
-	var res ActionResult
-	if err := json.Unmarshal(act.Result, &res); err != nil {
-		return act, nil, err
-	}
-	res.Repeated = true
-	return act, &res, nil
-}
-
-// refuse records that an action did nothing, which permits an identical retry, and
-// returns the cause.
-func (s *Service) refuse(ctx context.Context, act actions.Action, cause error) error {
-	return errors.Join(cause, s.Actions.Finish(context.WithoutCancel(ctx), act.ID, actions.Refused, nil))
-}
-
-// finish stores a completed action for a later call with the same key. The
-// action is done whether or not that record is written.
-func (s *Service) finish(ctx context.Context, act actions.Action, res ActionResult) {
-	res.Messages = nil
-	res.Answer = nil
-	res.Deleted = nil
-	body, err := json.Marshal(res)
-	if err == nil {
-		err = s.Actions.Finish(context.WithoutCancel(ctx), act.ID, actions.Done, body)
-	}
-	if err != nil {
-		s.note("bot action: recording the outcome", err)
-	}
 }
 
 func (s *Service) note(what string, err error, attrs ...any) {
@@ -483,38 +436,34 @@ func (s *Service) BotSend(ctx context.Context, g Grant, account, bot string, in 
 	// The end of the chat as it is before the send: what differs afterwards
 	// is the bot's doing. A failed look only means nothing is compared.
 	var before []engine.ChatMessage
-	var lookErr error
+	lookErr := errors.New("app: not looked")
 	var w *watch
 	defer func() {
 		if w != nil {
 			w.stop()
 		}
 	}()
-	request := struct {
-		Text, Param string
-		Start       bool
-	}{in.Text, in.StartParam, in.Start}
-	act, done, o, err := s.deliver(ctx, c, "send", in.IdempotencyKey, request, func(id int64) (err error) {
-		if w == nil {
+	fields.IdempotencyKey = ""
+	res, err = s.journaled(ctx, c, write{kind: "send", key: in.IdempotencyKey, fields: fields,
+		ready: func(ctx context.Context) (err error) {
 			if w, err = s.watchBot(ctx, a, name); err != nil {
-				return fmt.Errorf("%w: %w", engine.ErrNotSent, err)
+				return err
 			}
 			before, lookErr = s.Chats.BotMessages(ctx, a, name, 0, botPage)
-		}
-		if in.Start {
-			res.MessageID, err = s.Chats.StartBot(ctx, a, name, id, in.StartParam)
-		} else {
-			res.MessageID, err = s.Chats.SendToBot(ctx, a, name, id, in.Text)
-		}
-		return err
-	})
-	if done != nil {
-		return *done, nil
+			return nil
+		},
+		send: func(ctx context.Context, id int64, _ message) (sent ActionResult, err error) {
+			if in.Start {
+				sent.MessageID, err = s.Chats.StartBot(ctx, a, name, id, in.StartParam)
+			} else {
+				sent.MessageID, err = s.Chats.SendToBot(ctx, a, name, id, in.Text)
+			}
+			return sent, err
+		}})
+	res.Chat = ""
+	if err != nil || res.Repeated {
+		return res, err
 	}
-	if err != nil {
-		return ActionResult{}, err
-	}
-	res.ActionID, res.State, res.Bot = act.ID, ActionDone, name
 	from := 0
 	if len(before) >= botPage {
 		from = before[0].ID - 1
@@ -522,12 +471,11 @@ func (s *Service) BotSend(ctx context.Context, g Grant, account, bot string, in 
 	look := func() ([]engine.ChatMessage, error) { return s.Chats.BotMessages(ctx, a, name, from, maxBotPage) }
 	// An earlier attempt did reach the bot when Telegram calls this one a
 	// duplicate. Its message ID was lost with the answer.
-	isDuplicate := o == duplicate
+	isDuplicate := res.State == ActionDone && res.MessageID == 0
 	tail := func(ms []engine.ChatMessage) []engine.ChatMessage { return ms[max(0, len(ms)-5):] }
-	if o == uncertain {
+	if res.State == ActionUncertain {
 		// Still unknown. The record stays open, so the same key sends
 		// under the same identifier and settles it.
-		res.State = ActionUncertain
 		ms, _ := look()
 		res.Messages = chatMessages(tail(ms))
 		res.LastID = lastID(res.Messages, 0)
@@ -568,7 +516,6 @@ func (s *Service) BotSend(ctx context.Context, g Grant, account, bot string, in 
 		res.Messages, err = []ChatMessage{}, nil
 	}
 	res.LastID = lastID(res.Messages, res.MessageID)
-	s.finish(ctx, act, res)
 	return res, nil
 }
 
@@ -633,20 +580,28 @@ func (s *Service) BotPress(ctx context.Context, g Grant, account, bot string, in
 	if err != nil || parked != nil {
 		return parkedAction(c, parked), err
 	}
-	act, done, err := s.begin(ctx, g, a, "press", name, in.IdempotencyKey, struct {
-		Msg, Row, Col int
-		Expect        string
-	}{in.MessageID, in.Row, in.Column, in.Expect})
-	if err != nil || done != nil {
-		if done != nil {
-			return *done, nil
-		}
+	request := in
+	request.IdempotencyKey, request.WaitSeconds = "", 0
+	h, err := s.begin(ctx, c, "press", in.IdempotencyKey, request)
+	if err != nil {
 		return ActionResult{}, err
+	}
+	// The press holds its key until Telegram has answered, or will not: also
+	// after this call returned.
+	var pressing bool
+	defer func() {
+		if !pressing {
+			h.Release()
+		}
+	}()
+	if res, over, err := before(h, name); over {
+		res.Chat = ""
+		return res, err
 	}
 	around := func() ([]engine.ChatMessage, error) {
 		return s.Chats.BotMessages(ctx, a, name, max(0, in.MessageID-1-pressLookBack), maxBotPage)
 	}
-	res = ActionResult{ActionID: act.ID, State: ActionDone, Bot: name}
+	res = ActionResult{ActionID: h.ID, State: ActionDone, Bot: name}
 	// Telegram cannot tell a press from its repeat. A press that may have
 	// landed is reported as it is, with the chat, and never made again.
 	uncertain := func() (ActionResult, error) {
@@ -656,36 +611,41 @@ func (s *Service) BotPress(ctx context.Context, g Grant, account, bot string, in
 		res.LastID = lastID(res.Messages, 0)
 		return res, nil
 	}
-	if act.Attempted {
+	if !h.Attempted.IsZero() {
 		return uncertain()
 	}
-	before, err := around()
-	if err != nil {
-		if !notApplied(err) {
-			err = fmt.Errorf("%w: %w", engine.ErrNotSent, err)
+	// refuse ends a press that was not made, which permits another try.
+	refuse := func(cause error) (ActionResult, error) {
+		if !notApplied(cause) {
+			cause = fmt.Errorf("%w: %w", engine.ErrNotSent, cause)
 		}
-		return ActionResult{}, s.refuse(ctx, act, err)
+		if _, err := h.Refuse(context.WithoutCancel(ctx), 0); err != nil {
+			s.note("bot press: recording a refusal", err, "action", h.ID)
+		}
+		return ActionResult{}, cause
 	}
-	if err := s.stillAsked(ctx); err != nil {
-		return ActionResult{}, s.refuse(ctx, act, err)
-	}
-	// Of the calls that hold this key, one gets to press.
-	mine, err := s.Actions.Claim(ctx, act.ID)
+	was, err := around()
 	if err != nil {
-		return ActionResult{}, fmt.Errorf("%w: %w", engine.ErrNotSent, err)
-	}
-	if !mine {
-		return uncertain()
+		return refuse(err)
 	}
 	w, err := s.watchBot(ctx, a, name)
 	if err != nil {
-		return ActionResult{}, s.refuse(ctx, act, fmt.Errorf("%w: %w", engine.ErrNotSent, err))
+		return refuse(err)
 	}
 	defer w.stop()
+	if err := s.stillAsked(ctx); err != nil {
+		return refuse(err)
+	}
+	if err := s.carrying(ctx, h.ID); err != nil {
+		return refuse(err)
+	}
+	if err := h.Attempt(ctx, 0); err != nil {
+		return refuse(err)
+	}
 	// Telegram keeps a press open until the bot answers it, and gives up
 	// only after many seconds. The press therefore runs beside this call,
-	// which may return on what the chat shows. What Telegram says after
-	// that is logged.
+	// which may return on what the chat shows. The journal takes what Telegram
+	// says, whenever that is.
 	var (
 		mu     sync.Mutex
 		left   string // the state this call returned with, once it has
@@ -693,11 +653,13 @@ func (s *Service) BotPress(ctx context.Context, g Grant, account, bot string, in
 		told   = make(chan struct{}) // closed once answer holds Telegram's word
 	)
 	late := func(reported string, err error) {
-		s.note("bot press: failed after it was reported "+reported, err, "action", act.ID)
+		s.note("bot press: failed after it was reported "+reported, err, "action", h.ID)
 	}
 	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pressLimit)
+	pressing = true
 	go func() {
 		defer cancel()
+		defer h.Release()
 		var ans engine.CallbackAnswer
 		// A panic counts as an unknown outcome, like a lost answer.
 		err := recovery.Do(s.Log, "bot press", func() (err error) {
@@ -706,6 +668,14 @@ func (s *Service) BotPress(ctx context.Context, g Grant, account, bot string, in
 				return nil, err
 			})
 		})
+		switch {
+		case err == nil:
+			s.finish(pctx, h, actions.Done, ActionResult{ActionID: h.ID, State: ActionDone, Bot: name, LastID: in.MessageID})
+		case notApplied(err):
+			if _, err := h.Refuse(context.WithoutCancel(pctx), 0); err != nil {
+				s.note("bot press: recording a refusal", err, "action", h.ID)
+			}
+		}
 		mu.Lock()
 		if left != "" && err != nil {
 			late(left, err)
@@ -742,18 +712,18 @@ func (s *Service) BotPress(ctx context.Context, g Grant, account, bot string, in
 		leave(ActionUncertain)
 		return uncertain()
 	}
+	_, carrying := approvedFrom(ctx)
 	rest := time.Duration(wait(in.WaitSeconds, defaultBotWait)) * time.Second
 	for !answered {
-		// No answer yet. Errors come back at once, so by now Telegram has
-		// taken the press and is waiting for the bot. If the chat shows
-		// the bot acting, that is the outcome.
-		if ms, err := around(); err == nil {
-			if changed, deleted := diff(before, ms); len(changed)+len(deleted) > 0 {
-				leave(ActionDone)
-				res.Answer = &engine.CallbackAnswer{NoAnswer: true}
+		// No answer yet. What changes in the chat is worth returning at once,
+		// but it can be anyone's doing: the press is done when Telegram says
+		// so. The owner, who approved it, is told the end of it.
+		if ms, err := around(); err == nil && !carrying {
+			if changed, deleted := diff(was, ms); len(changed)+len(deleted) > 0 {
+				leave(ActionUncertain)
+				res.State, res.Answer = ActionUncertain, &engine.CallbackAnswer{NoAnswer: true}
 				res.Messages, res.Deleted = chatMessages(changed), deleted
 				res.LastID = lastID(res.Messages, in.MessageID)
-				s.finish(ctx, act, res)
 				return res, nil
 			}
 		}
@@ -771,25 +741,24 @@ func (s *Service) BotPress(ctx context.Context, g Grant, account, bot string, in
 	}
 	if got.err != nil {
 		if notApplied(got.err) {
-			return ActionResult{}, s.refuse(ctx, act, got.err)
+			return ActionResult{}, got.err
 		}
-		s.note("bot press: outcome unknown", got.err, "action", act.ID)
+		s.note("bot press: outcome unknown", got.err, "action", h.ID)
 		return uncertain()
 	}
 	res.Answer = &got.ans
 	// A notice is not the end of it: a bot may answer and then send or
 	// change a message. The wait is the caller's either way.
 	ms, err := w.poll(ctx, rest, around, func(ms []engine.ChatMessage) bool {
-		changed, deleted := diff(before, ms)
+		changed, deleted := diff(was, ms)
 		return len(changed)+len(deleted) > 0
 	})
 	if err == nil {
-		changed, deleted := diff(before, ms)
+		changed, deleted := diff(was, ms)
 		res.Messages, res.Deleted = chatMessages(changed), deleted
 	} else {
 		res.Messages, err = []ChatMessage{}, nil
 	}
 	res.LastID = lastID(res.Messages, in.MessageID)
-	s.finish(ctx, act, res)
 	return res, nil
 }

@@ -19,10 +19,15 @@ import (
 // States of a request.
 const (
 	Pending  = "pending"
-	Approved = "approved" // being carried out, or done: see Result
-	Failed   = "failed"   // approved, but carrying it out failed; or ended unanswered
-	Denied   = "denied"
-	Expired  = "expired"
+	Approved = "approved" // and nothing was done yet
+	// CarryingOut: Telegram is asked, or was when the service stopped.
+	CarryingOut = "carrying_out"
+	Done        = "done"
+	PartlySent  = "partly_sent" // some messages of several arrived
+	Uncertain   = "uncertain"   // nobody knows whether it was done
+	Failed      = "failed"      // nothing was done
+	Denied      = "denied"
+	Expired     = "expired"
 )
 
 // Reasons of requests that ended without an answer.
@@ -61,11 +66,13 @@ type Request struct {
 	// Both are empty in a request from before they were kept.
 	Credential  string `json:"-"`
 	GrantDigest string `json:"-"`
+	// ActionID is the action of the journal that carries it out, if one does.
+	ActionID string `json:"-"`
 }
 
 // Open reports whether something is still to come of the request.
 func (r Request) Open() bool {
-	return r.State == Pending || r.State == Approved && r.Result == "" && r.Reason == ""
+	return r.State == Pending || r.State == Approved || r.State == CarryingOut
 }
 
 // Store keeps requests in the service database.
@@ -86,14 +93,14 @@ func random(n int) string {
 }
 
 const columns = `id, tenant, account, caller, action, chat, payload, payload_hash, grant_json, nonce,
-	state, result, reason, created, expires, decided, card_account, card_chat, card_msg, credential, grant_digest`
+	state, result, reason, created, expires, decided, card_account, card_chat, card_msg, credential, grant_digest, action_id`
 
 func scan(row interface{ Scan(dest ...any) error }) (Request, error) {
 	var r Request
 	var created, expires, decided int64
 	if err := row.Scan(&r.ID, &r.Tenant, &r.Account, &r.Caller, &r.Action, &r.Chat, &r.Payload, &r.PayloadHash, &r.Grant, &r.Nonce,
 		&r.State, &r.Result, &r.Reason, &created, &expires, &decided, &r.CardAccount, &r.CardChat, &r.CardMessage,
-		&r.Credential, &r.GrantDigest); err != nil {
+		&r.Credential, &r.GrantDigest, &r.ActionID); err != nil {
 		return Request{}, err
 	}
 	r.Created, r.Expires = time.Unix(created, 0).UTC(), time.Unix(expires, 0).UTC()
@@ -246,11 +253,17 @@ func (s *Store) DropCardless(ctx context.Context, before time.Time) error {
 	return err
 }
 
-// Finish records what carrying out an approved request gave. The first
-// outcome stands.
+// CarryOut records that an approved request begins now, and the action of the
+// journal that does it, or "" for a write without one. It reports whether the
+// request was there to begin: only then may anything be done.
+func (s *Store) CarryOut(ctx context.Context, id, action string) (bool, error) {
+	return s.change(ctx, `UPDATE approval SET state = 'carrying_out', action_id = ? WHERE id = ? AND state IN ('approved', 'carrying_out')`, action, id)
+}
+
+// Finish records how an approved request ended. The first end stands.
 func (s *Store) Finish(ctx context.Context, id, state, result, reason string) (bool, error) {
 	return s.change(ctx, `UPDATE approval SET state = ?, result = ?, reason = ?, payload = ''
-		WHERE id = ? AND state = 'approved' AND result = '' AND reason = ''`, state, result, reason, id)
+		WHERE id = ? AND state IN ('approved', 'carrying_out')`, state, result, reason, id)
 }
 
 func (s *Store) change(ctx context.Context, query string, args ...any) (bool, error) {
@@ -267,10 +280,9 @@ func (s *Store) Overdue(ctx context.Context) ([]Request, error) {
 	return s.list(ctx, `state = 'pending' AND expires <= ?`, s.now().Unix())
 }
 
-// Unfinished returns approved requests decided before a time that have no
-// outcome: the service stopped while carrying them out.
-func (s *Store) Unfinished(ctx context.Context, before time.Time) ([]Request, error) {
-	return s.list(ctx, `state = 'approved' AND result = '' AND reason = '' AND decided > 0 AND decided < ?`, before.Unix())
+// Unfinished returns the requests that were approved and have not ended.
+func (s *Store) Unfinished(ctx context.Context) ([]Request, error) {
+	return s.list(ctx, `state IN ('approved', 'carrying_out')`)
 }
 
 // PendingCards are the requests waiting for an answer whose card was sent.

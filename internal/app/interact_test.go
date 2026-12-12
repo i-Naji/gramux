@@ -295,8 +295,13 @@ func TestTwoPressesAtOnceUnderOneKeyPressOnce(t *testing.T) {
 	buy := plans(t, w, "buy")
 	var inner app.ActionResult
 	var innerErr error
-	lossy.before = func() { inner, innerErr = w.svc.BotPress(ctx, talker, "U1", shop, buy) }
+	done := make(chan struct{})
+	lossy.before = func() {
+		go func() { defer close(done); inner, innerErr = w.svc.BotPress(ctx, talker, "U1", shop, buy) }()
+		time.Sleep(20 * time.Millisecond) // it waits for this one by then
+	}
 	outer, err := w.svc.BotPress(ctx, talker, "U1", shop, buy)
+	<-done
 	if err != nil || innerErr != nil {
 		t.Fatalf("the two presses: %v, %v", err, innerErr)
 	}

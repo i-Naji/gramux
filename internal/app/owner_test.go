@@ -212,3 +212,17 @@ func TestAlertsGoOnAfterAPanic(t *testing.T) {
 	cancel()
 	<-done
 }
+
+// Without the number of the question nobody can tell an answer to it from what
+// the owner wrote before.
+func TestAQuestionThatMayNotHaveArrivedTakesNoAnswer(t *testing.T) {
+	for name, errs := range map[string][]error{"no answer from Telegram": {errReset, errReset}, "a lost receipt": {errReset, engine.ErrDuplicateSend}} {
+		w, f := ownerWorld(t)
+		ownerSays(t, w, 5, "yes, of course")
+		f.fail = func(n int, _ int64, _ string) error { return errs[min(n, len(errs))-1] }
+		v, err := w.svc.AskOwner(w.as(agentWithOwner), agentWithOwner, app.Ask{Question: "Delete it all?", IdempotencyKey: "q"})
+		if err != nil || v.State != "uncertain" || v.Text != "" {
+			t.Errorf("%s: %+v %v", name, v, err)
+		}
+	}
+}

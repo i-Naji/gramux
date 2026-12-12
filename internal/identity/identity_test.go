@@ -49,7 +49,7 @@ func TestAnAccountStaysTheUserItFirstWas(t *testing.T) {
 // What is kept of an account when its name is given to another user: the
 // journal, the audit log and what counts against the caps are history, and
 // decided approvals belong to it.
-var history = []string{"audit", "bot_action", "cap_use", "approval"}
+var history = []string{"audit", "bot_action", "action_part", "cap_use", "cap_recipient", "approval"}
 
 // Tables that hold nothing of an account.
 var notOfAccounts = []string{"oauth_client", "oauth_request", "oauth_choice", "oauth_token"}
@@ -229,5 +229,27 @@ func TestForgettingAnAccountThatWasNeverSeen(t *testing.T) {
 	// The configuration says that this one is a bot.
 	if cleared, err := s.Forget(ctx, bot, true, at); err != nil || cleared.Known || rowsOf(t, db, "owner_status") != 0 {
 		t.Errorf("a bot: %+v %v, %d status messages", cleared, err, rowsOf(t, db, "owner_status"))
+	}
+}
+
+// What the old user began is neither finished nor repeated by the new one.
+func TestForgettingAnAccountEndsItsOpenWrites(t *testing.T) {
+	db := testkit.DB(t)
+	if _, err := db.Exec(`INSERT INTO bot_action (id, tenant, account, caller, idem_key, kind, bot, request_hash, random_id, state, created_at, attempted_at) VALUES
+			('begun', 'T', 'A', 'c', 'k1', 'message', 'user:1', 'h', 1, 'reserved', 1, 1), ('planned', 'T', 'A', 'c', 'k2', 'message', 'user:1', 'h', 2, 'reserved', 1, 0), ('other', 'T', 'B', 'c', 'k1', 'message', 'user:1', 'h', 3, 'reserved', 1, 1);
+		INSERT INTO action_part (action_id, idx, body, state) VALUES ('begun', 0, 'x', 'sent'), ('begun', 1, 'x', 'planned'), ('planned', 0, 'x', 'planned'), ('other', 0, 'x', 'planned')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := identity.New(db).Forget(t.Context(), engine.Account{Tenant: "T", User: "A"}, false, time.Unix(9, 0)); err != nil {
+		t.Fatal(err)
+	}
+	for query, want := range map[string]string{
+		`SELECT group_concat(id || ':' || state, ' ') FROM (SELECT * FROM bot_action ORDER BY id)`:                    "begun:uncertain other:reserved planned:reserved",
+		`SELECT group_concat(action_id || ':' || body, ' ') FROM (SELECT * FROM action_part ORDER BY action_id, idx)`: "begun: begun: other:x",
+	} {
+		var got string
+		if err := db.QueryRow(query).Scan(&got); err != nil || got != want {
+			t.Errorf("%q %v, want %q", got, err, want)
+		}
 	}
 }

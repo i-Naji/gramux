@@ -102,6 +102,8 @@ type Service struct {
 	// bot's token says about one that never connected, or 0. Either may be nil.
 	Identities *identity.Store
 	BotID      func(a engine.Account) int64
+	// atWork are the approvals that a call is at, by id.
+	atWork sync.Map
 	// saved orders what is done in Saved Messages, where cards are answered.
 	saved turns
 	// Marks keeps where each caller's catch-up ended.

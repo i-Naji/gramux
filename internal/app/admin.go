@@ -94,7 +94,7 @@ func (s *Service) Admin(ctx context.Context, g Grant, account string, op engine.
 	}
 	fields := op
 	if op.Op == "story_post" {
-		fs, _, err := s.outFiles(ctx, c, FileSendRequest{Path: op.Path, Data: op.Data, Name: op.Name})
+		fs, err := s.outFiles(ctx, c, FileSendRequest{Path: op.Path, Data: op.Data, Name: op.Name})
 		if err != nil {
 			return AdminResult{}, err
 		}
@@ -119,7 +119,7 @@ func (s *Service) Admin(ctx context.Context, g Grant, account string, op engine.
 	if op.Op == "sticker_send" || op.Op == "story_post" {
 		// These send like messages, and count like them.
 		var spent error
-		if release, spent = s.spend(ctx, g, a, caps.Message, op.Chat, 1); spent != nil {
+		if release, spent = s.spend(ctx, g, a, caps.Message, op.Chat, 1, ""); spent != nil {
 			return AdminResult{}, spent
 		}
 	}

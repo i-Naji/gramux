@@ -28,15 +28,22 @@ type fakeBotWriter struct {
 	lastText string
 	commands []engine.BotCommand
 	after    func() // runs after each message
+	// fail, when set, is asked what comes of the n-th message.
+	fail func(n int, id int64, text string) error
 }
 
-func (f *fakeBotWriter) SendTo(_ context.Context, a engine.Account, chat string, _ int64, text string, o engine.SendOptions) (int, error) {
+func (f *fakeBotWriter) SendTo(_ context.Context, a engine.Account, chat string, id int64, text string, o engine.SendOptions) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.after != nil {
 		defer f.after()
 	}
 	f.sends++
+	if f.fail != nil {
+		if err := f.fail(f.sends, id, text); err != nil {
+			return 0, err
+		}
+	}
 	f.buttons, f.lastBot, f.lastChat, f.lastText = o.Buttons, a, chat, text
 	return 900 + f.sends, nil
 }

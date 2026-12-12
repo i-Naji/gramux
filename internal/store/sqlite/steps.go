@@ -390,6 +390,39 @@ func consentCode(tx *sql.Tx) error {
 	return err
 }
 
+// actionParts lets the journal keep what was asked of Telegram, part by part.
+// What was open before may have been sent at any time since, so it is never
+// sent again. The digests of requests from before left out fields, and are
+// marked as such. An approval gets the states that its outcome used to stand
+// for; one without an outcome was cut off in the middle.
+func actionParts(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+ALTER TABLE bot_action ADD COLUMN attempted_at INTEGER NOT NULL DEFAULT 0;
+UPDATE bot_action SET request_hash = 'v1:' || request_hash;
+UPDATE bot_action SET attempted_at = max(created_at, 1), state = 'uncertain', result = '' WHERE state = 'reserved';
+CREATE TABLE action_part (
+	action_id TEXT NOT NULL, idx INTEGER NOT NULL, body TEXT NOT NULL, state TEXT NOT NULL,
+	attempted_at INTEGER NOT NULL DEFAULT 0, msg_id INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (action_id, idx)
+) WITHOUT ROWID;
+
+ALTER TABLE cap_use ADD COLUMN action_id TEXT NOT NULL DEFAULT '';
+CREATE UNIQUE INDEX cap_use_action ON cap_use (action_id) WHERE action_id <> '';
+CREATE TABLE cap_recipient (
+	tenant TEXT NOT NULL, account TEXT NOT NULL, target TEXT NOT NULL, at INTEGER NOT NULL, settled INTEGER NOT NULL,
+	PRIMARY KEY (tenant, account, target)
+);
+INSERT INTO cap_recipient SELECT tenant, account, target, max(at), 1 FROM cap_use WHERE class = 'message' AND target LIKE 'user:%' GROUP BY tenant, account, target;
+
+ALTER TABLE approval ADD COLUMN action_id TEXT NOT NULL DEFAULT '';
+UPDATE approval SET state = 'uncertain' WHERE state = 'approved' AND reason <> '';
+UPDATE approval SET state = 'done' WHERE state = 'approved' AND result <> '';
+UPDATE approval SET state = 'uncertain', reason = 'interrupted', payload = '' WHERE state = 'approved';
+UPDATE approval SET state = 'partly_sent' WHERE state = 'failed' AND reason = 'partly_sent';
+`)
+	return err
+}
+
 func hasTable(tx *sql.Tx, table string) (has bool, err error) {
 	err = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)`, table).Scan(&has)
 	return has, err

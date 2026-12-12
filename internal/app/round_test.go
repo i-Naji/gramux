@@ -15,6 +15,7 @@ import (
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/fake"
 	"github.com/i-Naji/gramux/internal/jobs"
+	"github.com/i-Naji/gramux/internal/outbox"
 )
 
 // A database that cannot be read says nothing about an access: a job tries
@@ -121,7 +122,7 @@ func TestALongMessageStopsWhenItsAccessEnds(t *testing.T) {
 		w.svc.HandlePress(ctx, cardBot, cardPress(t, f, true))
 		r, _ := w.svc.Approvals.Get(ctx, res.ApprovalID)
 		approved := entry(t, w, "approval approved")
-		check(t, w, r.Result, r.Reason, approved.Outcome)
+		check(t, w, r.Result, r.State, approved.Outcome)
 		for _, e := range []audit.Entry{approved, entry(t, w, "chat send")} {
 			if e.Outcome != "partly_sent" || !strings.Contains(e.Reason, "1 of 4") || e.MessageIDs == "" {
 				t.Errorf("audited: %+v", e)
@@ -142,15 +143,13 @@ func TestALongMessageStopsWhenItsAccessEnds(t *testing.T) {
 		if !errors.As(err, &part) || len(part.Sent) != 1 || part.Total != 4 || !strings.Contains(app.Explain(err).Text(), "1 of 4") {
 			t.Fatalf("the answer: %v", err)
 		}
-		// The key tells the same again, and sends nothing: whoever has the
-		// name now does not repeat the first part.
+		// The key sends the rest for whoever has the name now, if they may, and
+		// never the first part again.
+		w.svc.Chats = w.eng
 		again, err := w.svc.ChatSend(w.login("second", sender), sender, "U1", "user:502", req)
-		if !errors.As(err, &part) || !again.Repeated {
-			t.Fatalf("the key again: %+v %v", again, err)
+		if err != nil || again.State != app.ActionDone || len(again.MessageIDs) != 4 || w.eng.SentTo("user:502") != 4 {
+			t.Fatalf("the key again: %+v %v, %d sent", again, err, w.eng.SentTo("user:502"))
 		}
-		raw, _ := json.Marshal(again)
-		e := entry(t, w, "chat send") // the repeat
-		check(t, w, string(raw), "partly_sent", e.Outcome)
 	})
 	t.Run("the check fails", func(t *testing.T) {
 		w := sendWorld(t)
@@ -404,5 +403,30 @@ func TestAStoppedDeliverySaysHowMuchArrived(t *testing.T) {
 	}
 	if got.State != app.DeliveryPartly || !strings.Contains(got.Reason, "access_ended") || !strings.Contains(got.Reason, "1 of ") {
 		t.Errorf("the delivery: %+v", got)
+	}
+}
+
+// One whose parts all arrived is sent, though its job was stopped before it
+// could say so.
+func TestADeliveryThatArrivedWholeIsSent(t *testing.T) {
+	w := newWorld(t)
+	w.worker.Limits.PartUnits = 400
+	job, _, err := w.svc.Start(w.login("first", owner), owner, w.base())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.drain()
+	// The service stopped after the last part, and the access ended meanwhile.
+	if _, err := w.db.Exec(`UPDATE job SET state = 'waiting', delivery = 'pending', finished_at = 0, next_run_at = 0`); err != nil {
+		t.Fatal(err)
+	}
+	w.auth.revoke("t:first")
+	w.drain()
+	got := w.status(owner, job.ID)
+	if got.Delivery.State != outbox.Sent || got.Delivery.Reason != "" || len(w.eng.Delivered()) < 2 {
+		t.Errorf("%s %q, %d parts arrived", got.Delivery.State, got.Delivery.Reason, len(w.eng.Delivered()))
+	}
+	if got.State != jobs.Failed {
+		t.Fatalf("the job was not stopped, so this tests nothing: %s", got.State)
 	}
 }

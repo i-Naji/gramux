@@ -9,6 +9,8 @@ package caps
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -46,6 +48,14 @@ type Spend struct {
 	// Known says the target is never a new recipient: the account's own
 	// chat, or a bot's owner.
 	Known bool
+	// Action is the journal's id of what is written, or "". An action is
+	// counted once, however often it is taken up again.
+	Action string
+}
+
+// person reports whether the target can be a new recipient.
+func (s Spend) person() bool {
+	return s.Class == Message && !s.Known && strings.HasPrefix(s.Target, "user:")
 }
 
 // Exceeded is a cap that a write would pass.
@@ -109,7 +119,12 @@ func (s *Store) windows(sp Spend, account, access Limits, fresh bool) []window {
 }
 
 // Reserve counts a write unless it would pass a cap, which it returns as
-// *Exceeded. release gives the place back when the write was not made.
+// *Exceeded. release gives the place back when the write was not made. An
+// action that is counted already is not counted again.
+//
+// A person written to for the first time is one new recipient, whichever write
+// to them it is counted with: it stays counted while any of them is open or
+// has arrived.
 func (s *Store) Reserve(ctx context.Context, sp Spend, account, access Limits) (release func(), err error) {
 	if sp.Count <= 0 {
 		sp.Count = 1
@@ -117,14 +132,28 @@ func (s *Store) Reserve(ctx context.Context, sp Spend, account, access Limits) (
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	fresh := false
-	if sp.Class == Message && !sp.Known && strings.HasPrefix(sp.Target, "user:") {
-		var known int
-		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM cap_use WHERE tenant = ? AND account = ? AND class = 'message' AND target = ? AND at > ?`,
-			sp.Tenant, sp.Account, sp.Target, now.Add(-Memory).Unix()).Scan(&known); err != nil {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if sp.Action != "" {
+		var id int64
+		err := tx.QueryRowContext(ctx, `SELECT id FROM cap_use WHERE action_id = ?`, sp.Action).Scan(&id)
+		if err == nil {
+			return s.giveBack(sp, id), nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
-		fresh = known == 0
+	}
+	old := now.Add(-Memory).Unix()
+	fresh := false
+	if sp.person() {
+		if err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS (SELECT 1 FROM cap_recipient WHERE tenant = ? AND account = ? AND target = ? AND at > ?)`,
+			sp.Tenant, sp.Account, sp.Target, old).Scan(&fresh); err != nil {
+			return nil, err
+		}
 	}
 	for _, w := range s.windows(sp, account, access, fresh) {
 		if w.limit <= 0 {
@@ -133,7 +162,7 @@ func (s *Store) Reserve(ctx context.Context, sp Spend, account, access Limits) (
 		since := now.Add(-w.span).Unix()
 		var used int
 		var oldest int64
-		if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(n), 0), COALESCE(MIN(at), 0) FROM cap_use WHERE `+w.where+` AND at > ?`,
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(n), 0), COALESCE(MIN(at), 0) FROM cap_use WHERE `+w.where+` AND at > ?`,
 			append(append([]any{}, w.args...), since)...).Scan(&used, &oldest); err != nil {
 			return nil, err
 		}
@@ -145,18 +174,72 @@ func (s *Store) Reserve(ctx context.Context, sp Spend, account, access Limits) (
 			return nil, &Exceeded{Cap: w.name, Limit: w.limit, Of: w.of, ResetAt: reset}
 		}
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT INTO cap_use (at, tenant, account, caller, class, target, fresh, n) VALUES (?,?,?,?,?,?,?,?)`,
-		now.Unix(), sp.Tenant, sp.Account, sp.Caller, sp.Class, sp.Target, fresh, sp.Count)
+	res, err := tx.ExecContext(ctx, `INSERT INTO cap_use (at, tenant, account, caller, class, target, fresh, n, action_id) VALUES (?,?,?,?,?,?,?,?,?)`,
+		now.Unix(), sp.Tenant, sp.Account, sp.Caller, sp.Class, sp.Target, fresh, sp.Count, sp.Action)
 	if err != nil {
 		return nil, err
 	}
-	id, _ := res.LastInsertId()
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM cap_use WHERE at < ?`, now.Add(-Memory).Unix())
+	id, err := res.LastInsertId()
+	if err != nil {
+		return nil, err
+	}
+	if fresh {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO cap_recipient (tenant, account, target, at, settled) VALUES (?, ?, ?, ?, 0)
+			ON CONFLICT DO UPDATE SET at = excluded.at, settled = 0`, sp.Tenant, sp.Account, sp.Target, now.Unix()); err != nil {
+			return nil, err
+		}
+	}
+	for _, table := range []string{"cap_use", "cap_recipient"} {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE at < ?`, old); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.giveBack(sp, id), nil
+}
+
+// giveBack returns what uncounts a write that was not made. If it was the one
+// that its recipient was counted with, another write to them takes that over.
+func (s *Store) giveBack(sp Spend, id int64) func() {
 	return func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_, _ = s.db.ExecContext(ctx, `DELETE FROM cap_use WHERE id = ?`, id)
-	}, nil
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = tx.Rollback() }()
+		var fresh bool
+		if err := tx.QueryRowContext(ctx, `DELETE FROM cap_use WHERE id = ? RETURNING fresh`, id).Scan(&fresh); err != nil {
+			return
+		}
+		if fresh {
+			const others = `SELECT id FROM cap_use WHERE tenant = ? AND account = ? AND class = 'message' AND target = ? ORDER BY at, id LIMIT 1`
+			if _, err := tx.ExecContext(ctx, `UPDATE cap_use SET fresh = 1 WHERE id = (`+others+`)`, sp.Tenant, sp.Account, sp.Target); err != nil {
+				return
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM cap_recipient WHERE tenant = ? AND account = ? AND target = ? AND settled = 0 AND NOT EXISTS (`+others+`)`,
+				sp.Tenant, sp.Account, sp.Target, sp.Tenant, sp.Account, sp.Target); err != nil {
+				return
+			}
+		}
+		_ = tx.Commit()
+	}
+}
+
+// Arrived records that a write reached its recipient, who is no new one for
+// the next 30 days.
+func (s *Store) Arrived(ctx context.Context, sp Spend) error {
+	if !sp.person() {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO cap_recipient (tenant, account, target, at, settled) VALUES (?, ?, ?, ?, 1)
+		ON CONFLICT DO UPDATE SET at = excluded.at, settled = 1`, sp.Tenant, sp.Account, sp.Target, s.now().Unix())
+	return err
 }
 
 // Use is where one cap stands.

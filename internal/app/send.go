@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -90,47 +89,15 @@ func (s *Service) ChatSend(ctx context.Context, g Grant, account, chat string, i
 	if err != nil || parked != nil {
 		return parkedAction(c, parked), err
 	}
-	request := struct {
-		Text    string
-		ReplyTo int                  `json:",omitempty"`
-		SendAt  time.Time            `json:",omitzero"`
-		Buttons [][]engine.OutButton `json:",omitempty"`
-		Format  string               `json:",omitempty"`
-		SendAs  string               `json:",omitempty"`
-	}{in.Text, in.ReplyTo, in.SendAt, in.Buttons, in.Format, in.SendAs}
-	return s.journaled(ctx, c, "message", in.IdempotencyKey, request, func(id int64) (ActionResult, error) {
-		// The parts go out one after another under identifiers derived from
-		// the journal's, so a retry finds the parts already sent.
-		var ids []int
-		for i, part := range parts {
-			// What was checked holds for every part; the first answers the
-			// message replied to, and the last carries the buttons.
-			po := o
-			po.Entities = part.Entities
-			if i > 0 {
-				po.ReplyTo = 0
-			}
-			if i == len(parts)-1 {
-				po.Buttons = in.Buttons
-			}
-			if err := s.nextPart(ctx, ids, len(parts)); err != nil {
-				return partial(ids, len(parts)), err
-			}
-			msgID := 0
-			err := s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
-				msgID, err = s.writer(c.a).SendTo(ctx, c.a, chat, id+int64(i), part.Text, po)
-				return sentNow(in.SendAt, msgID), err
+	fields := in
+	fields.IdempotencyKey = ""
+	return s.journaled(ctx, c, write{kind: "message", key: in.IdempotencyKey, fields: fields, texts: messages(parts, o, in.Buttons),
+		result: ActionResult{ScheduledFor: in.SendAt}, send: func(ctx context.Context, id int64, m message) (sent ActionResult, err error) {
+			return sent, s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
+				sent.MessageID, err = s.writer(c.a).SendTo(ctx, c.a, chat, id, m.Text, m.Options)
+				return sentNow(in.SendAt, sent.MessageID), err
 			})
-			switch {
-			case errors.Is(err, engine.ErrDuplicateSend) && i > 0:
-				msgID = 0 // sent by an earlier attempt
-			case err != nil:
-				return ActionResult{MessageID: first(ids), MessageIDs: partsSent(ids, len(parts))}, err
-			}
-			ids = append(ids, msgID)
-		}
-		return ActionResult{MessageID: first(ids), MessageIDs: partsSent(ids, len(parts)), ScheduledFor: in.SendAt}, nil
-	})
+		}})
 }
 
 // messageFacts says, a line each, what the owner has to know of a message
@@ -184,23 +151,6 @@ func first(ids []int) int {
 		return 0
 	}
 	return ids[0]
-}
-
-// nextPart looks again whether the access stands before a part that is not the
-// first, which deliver looked at.
-func (s *Service) nextPart(ctx context.Context, sent []int, total int) error {
-	if len(sent) == 0 {
-		return nil
-	}
-	if err := s.stillAsked(ctx); err != nil {
-		return &PartlySent{Sent: sent, Total: total, Err: err}
-	}
-	return nil
-}
-
-// partial is the result of a text that was stopped after some of its parts.
-func partial(sent []int, total int) ActionResult {
-	return ActionResult{MessageID: first(sent), MessageIDs: partsSent(sent, total), Parts: total}
 }
 
 // partsSent lists the ids of a send that went out in several parts.
