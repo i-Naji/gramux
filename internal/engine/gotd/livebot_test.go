@@ -421,3 +421,157 @@ func TestABotKeepsInlineQueriesAndGroupChanges(t *testing.T) {
 		t.Errorf("events:\n%q\nwant\n%q", got, want)
 	}
 }
+
+// pairingCode starts a bot that nobody owns and returns the code of its link.
+func pairingCode(t *testing.T, r *botRig) string {
+	t.Helper()
+	testkit.Eventually(t, "the bot connected", func() bool {
+		st, err := r.live.LoginStatus(ctx, t1)
+		return err == nil && st.Reason == "not_paired"
+	})
+	st, err := r.live.StartLogin(ctx, t1)
+	if err != nil || st.State != engine.LoginScan {
+		t.Fatalf("pairing link: %+v %v", st, err)
+	}
+	return strings.TrimPrefix(st.URL, "https://t.me/gramux_test_bot?start=")
+}
+
+// says is a message to the bot from a person, in a chat.
+func says(from int64, sender, peer tg.PeerClass, text string) tg.UpdatesClass {
+	u := &tg.User{ID: from, FirstName: "Someone"}
+	u.SetAccessHash(from*7 + 3)
+	return &tg.Updates{Users: []tg.UserClass{u}, Updates: []tg.UpdateClass{
+		&tg.UpdateNewMessage{Message: &tg.Message{ID: 1, FromID: sender, PeerID: peer, Message: text}}}}
+}
+
+// Who sees the code in a group, or reads it there, is not its owner.
+func TestABotIsPairedInAPrivateChatOnly(t *testing.T) {
+	r := serveBot(t, &botConn{})
+	code := pairingCode(t, r)
+	bob := &tg.PeerUser{UserID: 502}
+	for name, u := range map[string]tg.UpdatesClass{
+		"a group":                            says(502, bob, &tg.PeerChat{ChatID: 601}, "/start "+code),
+		"a supergroup":                       says(502, bob, &tg.PeerChannel{ChannelID: 701}, "/start "+code),
+		"a chat with another person":         says(502, bob, &tg.PeerUser{UserID: 501}, "/start "+code),
+		"a message in the name of a channel": says(502, &tg.PeerChannel{ChannelID: 701}, &tg.PeerUser{UserID: 502}, "/start "+code),
+	} {
+		_ = r.live.Updates(t1).Handle(ctx, u)
+		if o, paired, _ := r.lane.Store.BotOwner(ctx, t1); paired {
+			t.Fatalf("paired with %d by %s", o.ID, name)
+		}
+	}
+	// Neither those nor a wrong code use the code up.
+	_ = r.live.Updates(t1).Handle(ctx, says(502, nil, bob, "/start "+code+"x"))
+	_ = r.live.Updates(t1).Handle(ctx, says(501, nil, &tg.PeerUser{UserID: 501}, "/start "+code))
+	if o, paired, _ := r.lane.Store.BotOwner(ctx, t1); !paired || o.ID != 501 {
+		t.Errorf("the owner in private: %+v %v", o, paired)
+	}
+}
+
+func TestOfTwoPeopleWithTheCodeOneIsPaired(t *testing.T) {
+	for range 5 {
+		r := serveBot(t, &botConn{})
+		code := pairingCode(t, r)
+		var ready, wg sync.WaitGroup
+		ready.Add(2)
+		for _, id := range []int64{501, 502} {
+			wg.Go(func() {
+				ready.Done()
+				ready.Wait()
+				_ = r.live.Updates(t1).Handle(ctx, says(id, nil, &tg.PeerUser{UserID: id}, "/start "+code))
+			})
+		}
+		wg.Wait()
+		o, paired, err := r.lane.Store.BotOwner(ctx, t1)
+		if err != nil || !paired {
+			t.Fatalf("nobody is paired: %v", err)
+		}
+		for _, id := range []int64{501, 502} {
+			if told := strings.Contains(r.conn.srv.LastText(id), "Paired with Gramux"); told != (o.ID == id) {
+				t.Errorf("user %d is the owner, and user %d was told %v", o.ID, id, told)
+			}
+		}
+	}
+}
+
+// A code that was made while someone else paired does not take the bot from
+// them.
+func TestAPairedBotKeepsItsOwner(t *testing.T) {
+	r := serveBot(t, &botConn{})
+	code := pairingCode(t, r)
+	if err := r.lane.Store.SetBotOwner(ctx, t1, state.Owner{ID: 501, PairedAt: r.at()}); err != nil {
+		t.Fatal(err)
+	}
+	_ = r.live.Updates(t1).Handle(ctx, says(502, nil, &tg.PeerUser{UserID: 502}, "/start "+code))
+	if o, _, _ := r.lane.Store.BotOwner(ctx, t1); o.ID != 501 {
+		t.Errorf("the owner is now %d", o.ID)
+	}
+	if got := r.conn.srv.LastText(502); strings.Contains(got, "Paired") {
+		t.Errorf("another person was told %q", got)
+	}
+}
+
+// Message numbers outside channels are shared by all of a bot's chats, and
+// what is in one of them says nothing about the others. The bot deletes only
+// what it is on record to have sent there.
+func TestABotDeletesOnlyWhatItSentToTheChat(t *testing.T) {
+	r := serveBot(t, &botConn{})
+	r.live.BotStore = botstore.New(r.lane.DB, r.at, 0)
+	testkit.Eventually(t, "the bot connected", func() bool { return r.live.BotUsername(t1) != "" })
+	if err := r.lane.Store.SetBotOwner(ctx, t1, state.Owner{ID: 501, PairedAt: r.at()}); err != nil {
+		t.Fatal(err)
+	}
+	alice := &tg.User{ID: 501, FirstName: "Alice"}
+	alice.SetAccessHash(501*7 + 3)
+	if err := gotd.KeepBotUpdateForTest(ctx, r.live, t1, &tg.Updates{Users: []tg.UserClass{alice}, Chats: []tg.ChatClass{&tg.Chat{ID: 601, Title: "Family"}}, Updates: []tg.UpdateClass{
+		&tg.UpdateNewMessage{Message: &tg.Message{ID: 20, FromID: &tg.PeerUser{UserID: 501}, PeerID: &tg.PeerUser{UserID: 501}, Message: "hi", Date: int(r.at().Unix())}},
+		&tg.UpdateNewMessage{Message: &tg.Message{ID: 21, FromID: &tg.PeerUser{UserID: 501}, PeerID: &tg.PeerChat{ChatID: 601}, Message: "/menu", Date: int(r.at().Unix())}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	send := func(chat string, random int64) int {
+		t.Helper()
+		id, err := r.live.SendTo(ctx, t1, chat, random, "card", engine.SendOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	mine, second, elsewhere := send("user:501", 70), send("user:501", 71), send("chat:601", 72)
+	for name, ids := range map[string][]int{
+		"the owner's message":            {20},
+		"one it never saw":               {9999},
+		"its own of another chat":        {elsewhere},
+		"its own and one of the owner's": {mine, 20},
+	} {
+		if err := r.live.DeleteMessages(ctx, t1, "user:501", ids); !errors.Is(err, engine.ErrRejected) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if n := r.conn.srv.Calls()["delete"]; n != 0 {
+		t.Fatalf("%d messages were deleted", n)
+	}
+	if err := r.live.DeleteMessages(ctx, t1, "user:501", []int{mine, second}); err != nil {
+		t.Errorf("its own: %v", err)
+	}
+	if err := r.live.DeleteMessages(ctx, t1, "user:501", []int{mine}); !errors.Is(err, engine.ErrRejected) {
+		t.Errorf("one that is deleted already: %v", err)
+	}
+}
+
+// The number at the start of a token says which user a bot is, also before it
+// ever connected.
+func TestABotsIDIsKnownFromItsToken(t *testing.T) {
+	token := filepath.Join(t.TempDir(), "bot.token")
+	if err := os.WriteFile(token, []byte(botToken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gone := engine.Account{Tenant: "T1", User: "gone"}
+	l := &gotd.Live{Bots: map[engine.Account]gotd.BotAccount{t1: {TokenFile: token}, gone: {TokenFile: token + ".gone"}}}
+	if got := l.BotID(t1); got != 900 {
+		t.Errorf("the bot is %d", got)
+	}
+	if got := l.BotID(gone); got != 0 {
+		t.Errorf("a bot without its token is %d", got)
+	}
+}

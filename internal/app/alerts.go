@@ -2,8 +2,6 @@ package app
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/binary"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -188,9 +186,7 @@ func (s *Service) tellOwner(ctx context.Context, tenant, text string) error {
 	if !ok {
 		return fmt.Errorf("%w: the owner bot has no paired owner", ErrUnsupported)
 	}
-	var b [8]byte
-	_, _ = rand.Read(b[:])
-	id := int64(binary.BigEndian.Uint64(b[:]) >> 1)
+	id := randomID()
 	for _, part := range splitPlain(text) {
 		if _, err := s.BotWriter.SendTo(ctx, bot, owner, id, part, engine.SendOptions{}); err != nil {
 			return err

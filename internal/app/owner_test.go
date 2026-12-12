@@ -14,6 +14,7 @@ import (
 	"github.com/i-Naji/gramux/internal/botstore"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/fake"
+	"github.com/i-Naji/gramux/internal/identity"
 )
 
 var ownerBot = engine.Account{Tenant: "T1", User: "mybot"}
@@ -28,6 +29,8 @@ func ownerWorld(t *testing.T) (*world, *fakeBotWriter) {
 	if _, err := w.db.Exec(`INSERT INTO bot_owner (tenant, account, owner_id, paired_at) VALUES ('T1', 'mybot', 42, 1)`); err != nil {
 		t.Fatal(err)
 	}
+	w.svc.Identities = identity.New(w.db)
+	w.isUser(ownerBot, 800)
 	return w, f
 }
 

@@ -25,6 +25,7 @@ var migrations = []Migration{
 	{2, "compact receipts", compactReceipts},
 	{3, "every table in every database", everyTable},
 	{4, "credentials and account identities", credentials},
+	{5, "one waiting approval for each request", oneApproval},
 }
 
 // version is the schema version of this build.

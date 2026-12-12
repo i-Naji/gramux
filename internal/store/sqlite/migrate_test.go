@@ -218,7 +218,8 @@ func TestAnUpgradedDatabaseEqualsANewOne(t *testing.T) {
 			}
 			rows = slices.DeleteFunc(rows, func(r string) bool {
 				return strings.HasPrefix(r, "bot_action.request = ") || // version 2 drops it
-					strings.HasPrefix(r, "oauth_token.revoked = ") // version 4 revokes them all
+					strings.HasPrefix(r, "oauth_token.revoked = ") || // version 4 revokes them all
+					strings.HasPrefix(r, "oauth_request.nonce = ") // version 5 drops it
 			})
 			now := sqlitetest.Contents(t, db.DB)
 			if lost := sqlitetest.Missing(now, rows); len(lost) > 0 {
@@ -241,6 +242,55 @@ func TestAnUpgradedDatabaseEqualsANewOne(t *testing.T) {
 				t.Errorf("the backup lacks %q", lost)
 			}
 		})
+	}
+}
+
+// Older databases can hold the same write several times, from several
+// moments, also from before there were credentials.
+func TestTheUpgradeKeepsTheNewestOfEqualRequests(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "service.db")
+	sqlitetest.Old{Version: 2, Features: sqlitetest.Features{Normal: true, Bots: true}}.Write(t, path)
+	if _, err := sqlite.MigrateWith(ctx, path, sqlite.Migrations[:4]); err != nil {
+		t.Fatal(err)
+	}
+	old := sqlitetest.OpenFile(t, path)
+	row := func(id, tenant, credential, hash, state string, created int) {
+		t.Helper()
+		if _, err := old.Exec(`INSERT INTO approval (id, tenant, account, caller, action, chat, payload, payload_hash, nonce, state, created, expires, credential)
+			VALUES (?, ?, 'U', 'a', 'send', 'user:1', 'secret', ?, 'n', ?, ?, 99999999999, ?)`, id, tenant, hash, state, created, credential); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row("first", "T", "", "h", "pending", 10)
+	row("second", "T", "", "h", "pending", 30)
+	row("third", "T", "", "h", "pending", 20)
+	row("theirs", "T", "t:1", "h", "pending", 10)
+	row("theirs again", "T", "t:1", "h", "pending", 10) // in the same second: the later row
+	row("elsewhere", "T2", "", "h", "pending", 5)
+	row("another", "T", "", "h2", "pending", 5)
+	row("denied", "T", "", "h", "denied", 40)
+	row("denied too", "T", "", "h", "denied", 41)
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sqlite.Migrate(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	db := testkit.DBAt(t, path)
+	for id, want := range map[string]string{"first": "failed", "second": "pending", "third": "failed", "theirs": "failed",
+		"theirs again": "pending", "elsewhere": "pending", "another": "pending", "denied": "denied", "denied too": "denied"} {
+		var state, reason, payload string
+		var decided int64
+		if err := db.QueryRow(`SELECT state, reason, payload, decided FROM approval WHERE id = ?`, id).Scan(&state, &reason, &payload, &decided); err != nil || state != want {
+			t.Errorf("%s: %s %v, want %s", id, state, err, want)
+		}
+		if want == "failed" && (reason != "asked_again" || payload != "" || decided == 0) {
+			t.Errorf("%s: %q, payload %q, decided %d", id, reason, payload, decided)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO approval (id, tenant, account, caller, action, chat, payload_hash, nonce, state, created, expires)
+		VALUES ('one more', 'T', 'U', 'a', 'send', 'user:1', 'h', 'n', 'pending', 1, 2)`); err == nil {
+		t.Error("the same request waits twice")
 	}
 }
 

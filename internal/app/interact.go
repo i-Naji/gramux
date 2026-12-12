@@ -143,8 +143,18 @@ func (g Grant) bot(name string) bool {
 	return false
 }
 
-// botAccess checks that the grant may use the account to talk to the bot.
-func (s *Service) botAccess(g Grant, account, bot string) (engine.Account, string, error) {
+// botAccess checks that the grant may use the account to act on the bot. No
+// grant does for the service's own bots: see reserved.
+func (s *Service) botAccess(ctx context.Context, g Grant, account, bot string) (engine.Account, string, error) {
+	a, name, err := s.botListed(g, account, bot)
+	if err == nil {
+		err = s.reservedBot(ctx, a, name)
+	}
+	return a, name, err
+}
+
+// botListed checks that the grant may use the account with the bot.
+func (s *Service) botListed(g Grant, account, bot string) (engine.Account, string, error) {
 	a := engine.Account{Tenant: g.Tenant, User: account}
 	if !g.Can(ScopeInteract) || !g.account(account) || !s.Accounts[a] {
 		return a, "", ErrForbidden
@@ -368,7 +378,7 @@ func diff(before, after []engine.ChatMessage) (changed []engine.ChatMessage, del
 // BotRead returns the chat with a bot.
 func (s *Service) BotRead(ctx context.Context, g Grant, account, bot string, o BotReadOptions) (view BotView, err error) {
 	began := time.Now()
-	a, name, err := s.botAccess(g, account, bot)
+	a, name, err := s.botListed(g, account, bot)
 	defer func() {
 		s.record("bot read", g, a, began, err, "bot", named(name, bot), "messages", len(view.Messages))
 	}()
@@ -409,7 +419,7 @@ func notApplied(err error) bool {
 	var flood engine.FloodWait
 	return errors.As(err, &flood) || errors.Is(err, engine.ErrRejected) || errors.Is(err, engine.ErrNotFound) ||
 		errors.Is(err, engine.ErrDenied) || errors.Is(err, engine.ErrNotAuthorized) || errors.Is(err, engine.ErrNotSent) ||
-		errors.Is(err, engine.ErrLimited) || errors.Is(err, ErrAccessEnded)
+		errors.Is(err, engine.ErrLimited) || errors.Is(err, engine.ErrReserved) || errors.Is(err, ErrAccessEnded)
 }
 
 // begin journals an action. done is set when the stored outcome answers the
@@ -471,7 +481,7 @@ func (s *Service) note(what string, err error, attrs ...any) {
 // back within the wait.
 func (s *Service) BotSend(ctx context.Context, g Grant, account, bot string, in BotSend) (res ActionResult, err error) {
 	began := time.Now()
-	a, name, err := s.botAccess(g, account, bot)
+	a, name, err := s.botAccess(ctx, g, account, bot)
 	what := "bot send"
 	if in.Start {
 		what = "bot start"
@@ -600,7 +610,7 @@ type pressed struct {
 // the messages that changed, arrived or were deleted.
 func (s *Service) BotPress(ctx context.Context, g Grant, account, bot string, in BotPress) (res ActionResult, err error) {
 	began := time.Now()
-	a, name, err := s.botAccess(g, account, bot)
+	a, name, err := s.botAccess(ctx, g, account, bot)
 	defer func() {
 		s.record("bot press", g, a, began, err, "bot", named(name, bot), "action", res.ActionID,
 			"message", in.MessageID, "row", in.Row, "column", in.Column, "repeated", res.Repeated, "state", res.State)

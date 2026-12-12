@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -78,6 +79,16 @@ func botID(token string) int64 {
 		return 0
 	}
 	return id
+}
+
+// BotID is the Telegram user of a bot account as its token says, or 0. It is
+// there also before the bot first connected.
+func (l *Live) BotID(a engine.Account) int64 {
+	token, err := readBotToken(l.Bots[a].TokenFile)
+	if err != nil {
+		return 0
+	}
+	return botID(token)
 }
 
 // lockPath is the host-wide lock of one bot token: whoever holds it is the
@@ -257,13 +268,16 @@ func (l *Live) now() time.Time {
 	return time.Now()
 }
 
-// botStart is a /start message to a bot: who sent it and its parameter.
+// botStart is a /start message to a bot in private: who sent it and its
+// parameter.
 type botStart struct {
 	from  *tg.User
 	param string
 }
 
-// starts finds the /start messages in an update.
+// starts finds the /start messages that people wrote to the bot in private, in
+// an update. In a group others see the code, and a message there can be written
+// in another name.
 func starts(u tg.UpdatesClass) []botStart {
 	var list []tg.UpdateClass
 	var users []tg.UserClass
@@ -300,21 +314,17 @@ func starts(u tg.UpdatesClass) []botStart {
 		if !ok {
 			continue
 		}
-		var from int64
-		switch peer := m.FromID.(type) {
-		case *tg.PeerUser:
-			from = peer.UserID
-		case nil:
-			if pu, ok := m.PeerID.(*tg.PeerUser); ok {
-				from = pu.UserID
-			}
-		}
-		if from == 0 {
+		chat, ok := m.PeerID.(*tg.PeerUser)
+		if !ok {
 			continue
 		}
-		usr := byID[from]
+		// Telegram leaves the sender out where it is who the chat is with.
+		if sender, ok := m.FromID.(*tg.PeerUser); m.FromID != nil && (!ok || sender.UserID != chat.UserID) {
+			continue
+		}
+		usr := byID[chat.UserID]
 		if usr == nil {
-			usr = &tg.User{ID: from}
+			usr = &tg.User{ID: chat.UserID}
 		}
 		out = append(out, botStart{from: usr, param: p})
 	}
@@ -337,15 +347,9 @@ func (l *Live) pairFrom(ctx context.Context, a engine.Account, u tg.UpdatesClass
 	if len(found) == 0 {
 		return
 	}
-	s := l.account(a, true)
-	s.mu.Lock()
-	p, bot := s.pair, s.bot
-	s.mu.Unlock()
-	if p == nil || bot == nil || !l.now().Before(p.expires) {
-		return
-	}
 	for _, st := range found {
-		if st.param != p.code {
+		p, bot := l.takePairing(a, st.param)
+		if p == nil {
 			continue
 		}
 		name := strings.TrimSpace(st.from.FirstName + " " + st.from.LastName)
@@ -354,14 +358,12 @@ func (l *Live) pairFrom(ctx context.Context, a engine.Account, u tg.UpdatesClass
 		}
 		o := state.Owner{ID: st.from.ID, Name: name, PairedAt: l.now()}
 		if err := l.Store.SetBotOwner(ctx, a, o); err != nil {
+			if !errors.Is(err, state.ErrHasOwner) {
+				l.returnPairing(a, p) // it paired nobody
+			}
 			l.log().Error("pairing not saved", "account", a.String(), "err", err)
 			return
 		}
-		s.mu.Lock()
-		if s.pair == p {
-			s.pair = nil // a code works once
-		}
-		s.mu.Unlock()
 		l.log().Info("bot paired", "account", a.String(), "owner", "user:"+strconv.FormatInt(o.ID, 10))
 		peer := &tg.InputPeerUser{UserID: st.from.ID}
 		if h, ok := st.from.GetAccessHash(); ok {
@@ -381,6 +383,31 @@ func (l *Live) pairFrom(ctx context.Context, a engine.Account, u tg.UpdatesClass
 			l.log().Warn("pairing reply not sent", "account", a.String(), "err", err)
 		}
 		return
+	}
+}
+
+// takePairing returns the waiting pairing if the code is its, and takes it: of
+// several people who send the code, the first is paired. A wrong code leaves
+// it.
+func (l *Live) takePairing(a engine.Account, code string) (*pairing, *botState) {
+	s := l.account(a, true)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.pair
+	if p == nil || s.bot == nil || !l.now().Before(p.expires) || subtle.ConstantTimeCompare([]byte(code), []byte(p.code)) != 1 {
+		return nil, nil
+	}
+	s.pair = nil
+	return p, s.bot
+}
+
+// returnPairing undoes takePairing, unless there is a new link by now.
+func (l *Live) returnPairing(a engine.Account, p *pairing) {
+	s := l.account(a, true)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pair == nil {
+		s.pair = p
 	}
 }
 

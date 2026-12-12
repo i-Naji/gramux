@@ -32,6 +32,7 @@ import (
 	"github.com/i-Naji/gramux/internal/engine/gotd"
 	"github.com/i-Naji/gramux/internal/engine/gotd/state"
 	"github.com/i-Naji/gramux/internal/fixture"
+	"github.com/i-Naji/gramux/internal/identity"
 	"github.com/i-Naji/gramux/internal/jobs"
 	"github.com/i-Naji/gramux/internal/marks"
 	"github.com/i-Naji/gramux/internal/mirror"
@@ -183,7 +184,8 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 		svc.ApprovalsByClient = cfg.Approvals != nil && cfg.Approvals.Elicit
 		svc.ApprovalWindow = cfg.ApprovalWindow()
 		svc.OwnerBots, svc.ApprovalBots = cfg.BotsOf(cfg.OwnerBot), cfg.BotsOf(cfg.ApprovalBot)
-		if len(svc.ApprovalBots) > 0 {
+		svc.Identities, svc.BotID = identity.New(db), inst.live.BotID
+		if len(svc.ApprovalBots)+len(svc.OwnerBots) > 0 {
 			inst.live.OnApprovalPress = svc.HandlePress
 		}
 	}
@@ -218,13 +220,10 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 	var remote *oauth.Server
 	if offers := cfg.OAuthAccesses(); len(offers) > 0 {
 		remote = &oauth.Server{DB: db, Issuer: strings.TrimSuffix(cfg.OAuth.Issuer, "/"), Accesses: cfg.OAuthAccesses,
-			Ask: func(ctx context.Context, r oauth.Request, choices []string) error {
-				return svc.AskOAuth(ctx, r.ID, r.Nonce, r.ClientName, r.RedirectURI, choices)
+			Ask: func(ctx context.Context, r oauth.Request, choices []app.Choice) error {
+				return svc.AskOAuth(ctx, r.ClientName, r.RedirectURI, choices)
 			}}
 		svc.OAuth, svc.OAuthTenant = remote, offers[0].Tenant
-		for _, p := range offers {
-			svc.OAuthAccesses = append(svc.OAuthAccesses, p.Access)
-		}
 		authority.OAuth = remote
 	}
 	inst.mcp = mcpapi.New(svc)

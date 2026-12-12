@@ -52,7 +52,7 @@ func TestAnAccountStaysTheUserItFirstWas(t *testing.T) {
 var history = []string{"audit", "bot_action", "cap_use", "approval"}
 
 // Tables that hold nothing of an account.
-var notOfAccounts = []string{"oauth_client", "oauth_request", "oauth_token"}
+var notOfAccounts = []string{"oauth_client", "oauth_request", "oauth_choice", "oauth_token"}
 
 // fill puts a row of an account, Telegram user and tenant in every table.
 // Anything else in it is the same for all, but the ids.

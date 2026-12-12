@@ -17,6 +17,7 @@ import (
 	"github.com/i-Naji/gramux/internal/botstore"
 	"github.com/i-Naji/gramux/internal/caps"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/identity"
 	"github.com/i-Naji/gramux/internal/jobs"
 	"github.com/i-Naji/gramux/internal/marks"
 )
@@ -78,12 +79,10 @@ type Service struct {
 	// caps nothing.
 	Caps        *caps.Store
 	AccountCaps map[engine.Account]caps.Limits
-	// OAuth takes the owner's answers to remote clients asking to connect;
-	// OAuthAccesses are the accesses offered, in the order of the buttons,
-	// all of OAuthTenant, whose owner bot asks.
-	OAuth         OAuthDecider
-	OAuthAccesses []string
-	OAuthTenant   string
+	// OAuth takes the owner's answers to remote clients asking to connect.
+	// The accesses offered are all of OAuthTenant, whose owner bot asks.
+	OAuth       OAuthDecider
+	OAuthTenant string
 	// ApprovalsByClient lets a caller's own MCP client ask the person to
 	// approve, where the client can; the card waits as well.
 	ApprovalsByClient bool
@@ -91,8 +90,12 @@ type Service struct {
 	// account's own Saved Messages, answered by a reply, instead of
 	// through the approval bot.
 	ApprovalsInSaved bool
-	// gramuxSent holds messages Gramux sent to accounts' own chats.
-	gramuxSent sync.Map
+	// Identities says which Telegram user an account is, and BotID what a
+	// bot's token says about one that never connected, or 0. Either may be nil.
+	Identities *identity.Store
+	BotID      func(a engine.Account) int64
+	// saved orders what is done in Saved Messages, where cards are answered.
+	saved turns
 	// Marks keeps where each caller's catch-up ended.
 	Marks *marks.Store
 	// Jitter is the most each account waits, at random, before a message.

@@ -11,6 +11,7 @@ import (
 	"github.com/i-Naji/gramux/internal/audit"
 	"github.com/i-Naji/gramux/internal/botstore"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/identity"
 )
 
 var cardBot = engine.Account{Tenant: "T1", User: "cards"}
@@ -23,7 +24,8 @@ func approvalWorld(t *testing.T) (*world, *fakeBotWriter, app.Grant) {
 	f := &fakeBotWriter{}
 	w.svc.BotWriter, w.svc.BotStore = f, botstore.New(w.db, w.clk.Now, 0)
 	w.svc.Approvals, w.svc.ApprovalBots, w.svc.ApprovalWindow = approval.New(w.db, w.clk.Now), map[string]engine.Account{"T1": cardBot}, 10*time.Minute
-	w.svc.Audit = audit.New(w.db, w.clk.Now, 0)
+	w.svc.Audit, w.svc.Identities = audit.New(w.db, w.clk.Now, 0), identity.New(w.db)
+	w.isUser(cardBot, cardBotID)
 	if _, err := w.db.Exec(`INSERT INTO bot_owner (tenant, account, owner_id, paired_at) VALUES ('T1', 'cards', 42, 1)`); err != nil {
 		t.Fatal(err)
 	}
@@ -164,8 +166,8 @@ func TestAFloodWaitAfterApprovalFailsCleanlyAndAStuckApprovalIsClosed(t *testing
 	}
 	// An approval left without an outcome is closed by the sweep.
 	stuck, _ := w.svc.ChatSend(w.as(g), g, "U1", "user:502", app.ChatSendRequest{Text: "stuck", IdempotencyKey: "fl2"})
-	if _, err := w.svc.Approvals.Decide(ctx, stuck.ApprovalID, approval.Approved, ""); err != nil {
-		t.Fatal(err)
+	if _, done, err := w.svc.Approvals.Approve(ctx, stuck.ApprovalID); err != nil || !done {
+		t.Fatal(done, err)
 	}
 	w.clk.Add(6 * time.Minute)
 	w.svc.SweepApprovals(ctx)

@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,7 +22,7 @@ func (w *world) approve(t *testing.T, name string) url.Values {
 	t.Helper()
 	client := w.register(t)
 	req := w.authorize(t, client)
-	if st, err := w.srv.Decide(ctx, req.ID, req.Nonce, name); err != nil || st != "approved" {
+	if st, err := w.choose(req, name); err != nil || st != "approved" {
 		t.Fatalf("decide: %s %v", st, err)
 	}
 	_, redirect := w.status(t, req.ID)
@@ -116,24 +119,84 @@ func TestAClientDoesNotInheritARecreatedAccess(t *testing.T) {
 	}
 }
 
-// What counts is the access at the moment the owner presses the button.
-func TestConsentIsForTheAccessAsItIsWhenTheOwnerAgrees(t *testing.T) {
+// The owner agrees to what the button stood for when they were asked. If the
+// access was changed since, nobody gets the new one by it, also under the same
+// name or with a new order of the accesses.
+func TestAButtonGivesOnlyTheAccessItWasMadeFor(t *testing.T) {
+	was := access("claude", "1")
+	for name, c := range map[string]struct {
+		now    []app.Principal
+		stands bool
+	}{
+		"another order":                 {[]app.Principal{access("reader", "2"), was}, true},
+		"allowed more":                  {[]app.Principal{access("claude", "1", app.ScopeSend), access("reader", "2")}, false},
+		"made again with the same name": {[]app.Principal{access("claude", "new"), access("reader", "2")}, false},
+		"no longer offered":             {[]app.Principal{access("reader", "2")}, false},
+		"nothing is offered":            {nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			client := w.register(t)
+			req := w.authorize(t, client)
+			w.offer(c.now...)
+			st, err := w.choose(req, "claude")
+			if c.stands && (err != nil || st != "approved") || !c.stands && !errors.Is(err, app.ErrChoiceGone) {
+				t.Fatalf("the press: %q %v", st, err)
+			}
+			st, redirect := w.status(t, req.ID)
+			if !c.stands {
+				// The page that waits is told, and the other buttons are over.
+				if st != "denied" || !strings.Contains(redirect, "access_denied") {
+					t.Errorf("the page: %s %s", st, redirect)
+				}
+				if _, err := w.choose(req, "reader"); !errors.Is(err, app.ErrChoiceMade) {
+					t.Errorf("another button: %v", err)
+				}
+				return
+			}
+			u, _ := url.Parse(redirect)
+			code, tok := w.token(url.Values{"grant_type": {"authorization_code"}, "code": {u.Query().Get("code")}, "client_id": {client},
+				"redirect_uri": {"https://claude.ai/cb"}, "code_verifier": {verifier}})
+			if code != 200 {
+				t.Fatalf("exchange: %d %v", code, tok)
+			}
+			if p, err := w.srv.Authenticate(ctx, tok["access_token"].(string)); err != nil || p.Access != "claude" {
+				t.Errorf("principal: %+v %v", p, err)
+			}
+		})
+	}
+}
+
+func TestAButtonIsOverWithItsRequest(t *testing.T) {
 	w := newWorld(t)
 	client := w.register(t)
 	req := w.authorize(t, client)
-	w.offer(access("claude", "new", app.ScopeSend))
-	if _, err := w.srv.Decide(ctx, req.ID, req.Nonce, "claude"); err != nil {
-		t.Fatal(err)
+	w.now = w.now.Add(5 * time.Minute)
+	if _, err := w.choose(req, "claude"); !errors.Is(err, app.ErrChoiceGone) {
+		t.Errorf("a press after five minutes: %v", err)
 	}
-	_, redirect := w.status(t, req.ID)
-	u, _ := url.Parse(redirect)
-	code, tok := w.token(url.Values{"grant_type": {"authorization_code"}, "code": {u.Query().Get("code")}, "client_id": {client},
-		"redirect_uri": {"https://claude.ai/cb"}, "code_verifier": {verifier}})
-	if code != 200 {
-		t.Fatalf("exchange: %d %v", code, tok)
+	w.now = w.now.Add(time.Second)
+	w.authorize(t, client) // which clears what is over
+	var left int
+	if err := w.srv.DB.QueryRow(`SELECT count(*) FROM oauth_choice WHERE request = ?`, req.ID).Scan(&left); err != nil || left != 0 {
+		t.Errorf("%d choices left, %v", left, err)
 	}
-	if p, err := w.srv.Authenticate(ctx, tok["access_token"].(string)); err != nil || !p.Grant.Can(app.ScopeSend) {
-		t.Errorf("principal: %+v %v", p, err)
+	// Two presses at once give one answer.
+	req = w.authorize(t, client)
+	var approved atomic.Int32
+	var wg sync.WaitGroup
+	for _, name := range []string{"claude", "reader", "", "claude", "reader", ""} {
+		wg.Go(func() {
+			if _, err := w.choose(req, name); err == nil {
+				approved.Add(1)
+			} else if !errors.Is(err, app.ErrChoiceMade) {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if n := approved.Load(); n != 1 {
+		t.Errorf("%d answers counted", n)
 	}
 }
 

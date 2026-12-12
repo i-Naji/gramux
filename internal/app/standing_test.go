@@ -80,6 +80,9 @@ func TestARevokedAccessCannotBeApproved(t *testing.T) {
 	}
 	for where, way := range ways {
 		for what, end := range ends {
+			if where == "in the client" && what == "asked before an upgrade" {
+				continue // it is nobody's, so no client can answer it
+			}
 			t.Run(where+", "+what, func(t *testing.T) {
 				w, f, g := approvalWorld(t)
 				w.eng.ExtraChats = append(w.eng.ExtraChats, engine.Chat{ID: "user:500", Kind: "user", Title: "Saved Messages"})
@@ -257,10 +260,11 @@ func TestAnApprovalBelongsToTheCredentialThatAsked(t *testing.T) {
 	if _, err := w.svc.ChatSend(ctx, g, "U1", "user:502", req); !errors.Is(err, app.ErrForbidden) {
 		t.Errorf("a write of nobody was held: %v", err)
 	}
-	// One decided before credentials were kept can still be read.
+	// One from before credentials were kept belongs to nobody, whoever has the
+	// name now.
 	w.db.Exec(`UPDATE approval SET credential = '', grant_digest = '', state = 'approved', result = '{}' WHERE id = ?`, first.ApprovalID)
-	if st, err := w.svc.ApprovalStatus(second, g, first.ApprovalID, 0); err != nil || st.State != approval.Approved {
-		t.Errorf("an old outcome: %+v %v", st, err)
+	if _, err := w.svc.ApprovalStatus(second, g, first.ApprovalID, 0); !errors.Is(err, app.ErrNotFound) {
+		t.Errorf("an old outcome: %v", err)
 	}
 }
 
@@ -269,6 +273,7 @@ func TestEachTenantsOwnerDecidesItsOwnWrites(t *testing.T) {
 	w, f, g := approvalWorld(t)
 	otherBot := engine.Account{Tenant: "T2", User: "cards"}
 	w.svc.ApprovalBots["T2"] = otherBot
+	w.isUser(otherBot, 901)
 	if _, err := w.db.Exec(`INSERT INTO bot_owner (tenant, account, owner_id, paired_at) VALUES ('T2', 'cards', 43, 1)`); err != nil {
 		t.Fatal(err)
 	}
@@ -434,9 +439,9 @@ func (c cutOff) Current(context.Context, string, string) (app.Grant, error) {
 // decider records what the owner answered about a remote client.
 type decider struct{ answers []string }
 
-func (d *decider) Decide(_ context.Context, id, _, access string) (string, error) {
-	d.answers = append(d.answers, id+" "+access)
-	return "approved", nil
+func (d *decider) Decide(_ context.Context, tenant, choice string) (string, string, error) {
+	d.answers = append(d.answers, tenant+" "+choice)
+	return "approved", "claude", nil
 }
 
 // A remote client gets an access of one tenant. Its owner is asked, and no
@@ -449,8 +454,8 @@ func TestTheOwnerOfTheOfferedAccessesIsAskedAboutAClient(t *testing.T) {
 	}
 	w.svc.ApprovalBots["T2"] = otherBot
 	w.svc.OwnerBots = map[string]engine.Account{"T1": cardBot, "T2": otherBot}
-	w.svc.OAuth, w.svc.OAuthAccesses, w.svc.OAuthTenant = d, []string{"claude"}, "T2"
-	if err := w.svc.AskOAuth(ctx, "id1", "n1", "Claude", "https://x.test/cb", w.svc.OAuthAccesses); err != nil || f.lastBot != otherBot || f.lastChat != "user:43" {
+	w.svc.OAuth, w.svc.OAuthTenant = d, "T2"
+	if err := w.svc.AskOAuth(ctx, "Claude", "https://x.test/cb", []app.Choice{{ID: "c1", Access: "claude"}, {ID: "c2"}}); err != nil || f.lastBot != otherBot || f.lastChat != "user:43" {
 		t.Fatalf("asked %v in %s: %v", f.lastBot, f.lastChat, err)
 	}
 	data := f.buttons[0][0].Data
@@ -459,7 +464,7 @@ func TestTheOwnerOfTheOfferedAccessesIsAskedAboutAClient(t *testing.T) {
 		t.Errorf("the owner of T1 answered: %v", d.answers)
 	}
 	w.svc.HandlePress(ctx, otherBot, botstore.Press{Chat: "user:43", FromID: "user:43", Data: data})
-	if len(d.answers) != 1 || d.answers[0] != "id1 claude" {
+	if len(d.answers) != 1 || d.answers[0] != "T2 c1" {
 		t.Errorf("the owner of T2 answered: %v", d.answers)
 	}
 }

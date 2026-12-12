@@ -111,7 +111,7 @@ func Code(err error) string {
 		return "cap_reached"
 	case errors.As(err, &input), errors.Is(err, engine.ErrUnknownCursor):
 		return "invalid_request"
-	case errors.Is(err, ErrForbidden):
+	case errors.Is(err, ErrForbidden), errors.Is(err, engine.ErrReserved):
 		return "forbidden"
 	case errors.Is(err, ErrNotFound), errors.Is(err, engine.ErrNotFound):
 		return "not_found"
@@ -160,6 +160,9 @@ func Explain(err error) Problem {
 		p.Message = fmt.Sprintf("%s (message ids %v), because %s", part.count(), part.Sent, part.why())
 	case errors.As(err, &other):
 		p.Action = "do not retry: this is for the owner, who can sign in as the user it was. " + other.Advice()
+	case errors.Is(err, engine.ErrReserved):
+		p.Message = "that belongs to the approval of writes: the chat with one of the service's own bots, or a card in Saved Messages and what is there while it waits. Only the owner acts there"
+		p.Action = "do not retry, and do not look for another way; notify_owner and ask_owner reach the owner"
 	case errors.As(err, &input):
 		p.Message, p.Field = input.Problem, input.Field
 	case errors.Is(err, engine.ErrUnknownCursor):

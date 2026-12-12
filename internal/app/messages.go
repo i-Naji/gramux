@@ -87,6 +87,9 @@ func (s *Service) ChatEdit(ctx context.Context, g Grant, account, chat string, m
 	if err != nil {
 		return Changed{}, err
 	}
+	if err := s.reserved(ctx, a, chat, []int{msgID}, 0); err != nil {
+		return Changed{}, err
+	}
 	switch {
 	case msgID <= 0:
 		return Changed{}, bad("message_id", "is required")
@@ -113,21 +116,18 @@ func (s *Service) ChatEdit(ctx context.Context, g Grant, account, chat string, m
 	if err := s.stillAsked(ctx); err != nil {
 		return Changed{}, err
 	}
-	switch fe, canFormat := s.Chats.(formattedEditor); {
-	case s.Bots[a] && s.BotWriter != nil:
-		if err := s.BotWriter.BotEdit(ctx, a, chat, msgID, plain, ents, in.Buttons); err != nil {
-			return Changed{}, err
+	if err := s.inChat(ctx, a, chat, []int{msgID}, 0, func(ctx context.Context) ([]int, error) {
+		switch fe, canFormat := s.Chats.(formattedEditor); {
+		case s.Bots[a] && s.BotWriter != nil:
+			return nil, s.BotWriter.BotEdit(ctx, a, chat, msgID, plain, ents, in.Buttons)
+		case len(ents) > 0 && canFormat:
+			return nil, fe.EditFormatted(ctx, a, chat, msgID, plain, ents)
+		case len(ents) > 0:
+			return nil, ErrUnsupported
 		}
-	case len(ents) > 0 && canFormat:
-		if err := fe.EditFormatted(ctx, a, chat, msgID, plain, ents); err != nil {
-			return Changed{}, err
-		}
-	case len(ents) > 0:
-		return Changed{}, ErrUnsupported
-	default:
-		if err := s.Chats.EditMessage(ctx, a, chat, msgID, plain); err != nil {
-			return Changed{}, err
-		}
+		return nil, s.Chats.EditMessage(ctx, a, chat, msgID, plain)
+	}); err != nil {
+		return Changed{}, err
 	}
 	return Changed{Chat: chat, Done: "edited", MessageIDs: []int{msgID}}, nil
 }
@@ -139,6 +139,9 @@ func (s *Service) ChatDelete(ctx context.Context, g Grant, account, chat string,
 	a := c.a
 	defer func() { c.done(err, "chat", chat, "messages", in.IDs) }()
 	if err != nil {
+		return Changed{}, err
+	}
+	if err := s.reserved(ctx, a, chat, in.IDs, 0); err != nil {
 		return Changed{}, err
 	}
 	if err := messageIDs(in.IDs); err != nil {
@@ -155,7 +158,9 @@ func (s *Service) ChatDelete(ctx context.Context, g Grant, account, chat string,
 		release()
 		return Changed{}, err
 	}
-	if err := s.writer(a).DeleteMessages(ctx, a, chat, in.IDs); err != nil {
+	if err := s.inChat(ctx, a, chat, in.IDs, 0, func(ctx context.Context) ([]int, error) {
+		return nil, s.writer(a).DeleteMessages(ctx, a, chat, in.IDs)
+	}); err != nil {
 		if notApplied(err) {
 			release()
 		}
@@ -171,6 +176,9 @@ func (s *Service) ChatReact(ctx context.Context, g Grant, account, chat string, 
 	a := c.a
 	defer func() { c.done(err, "chat", chat, "message", msgID) }()
 	if err != nil {
+		return Changed{}, err
+	}
+	if err := s.reserved(ctx, a, chat, []int{msgID}, 0); err != nil {
 		return Changed{}, err
 	}
 	switch {
@@ -189,7 +197,9 @@ func (s *Service) ChatReact(ctx context.Context, g Grant, account, chat string, 
 	if err := s.stillAsked(ctx); err != nil {
 		return Changed{}, err
 	}
-	if err := s.writer(a).React(ctx, a, chat, msgID, in.Emoji); err != nil {
+	if err := s.inChat(ctx, a, chat, []int{msgID}, 0, func(ctx context.Context) ([]int, error) {
+		return nil, s.writer(a).React(ctx, a, chat, msgID, in.Emoji)
+	}); err != nil {
 		return Changed{}, err
 	}
 	done := "reacted"
@@ -213,6 +223,12 @@ func (s *Service) ChatForward(ctx context.Context, g Grant, account, to string, 
 	if err != nil {
 		return ActionResult{}, err
 	}
+	if err := s.reserved(ctx, c.a, to, nil, 0); err != nil {
+		return ActionResult{}, err
+	}
+	if err := s.reserved(ctx, c.a, in.From, in.IDs, 0); err != nil {
+		return ActionResult{}, err
+	}
 	if !chatID.MatchString(in.From) {
 		return ActionResult{}, bad("from", "is an id from the chat list, such as user:123")
 	}
@@ -231,16 +247,18 @@ func (s *Service) ChatForward(ctx context.Context, g Grant, account, to string, 
 	}{in.From, in.IDs}
 	return s.journaled(ctx, g, c.a, "forward", to, in.IdempotencyKey, request, func(id int64) (ActionResult, error) {
 		var ids []int
-		var err error
-		if in.Copy {
+		err := s.inChat(ctx, c.a, to, nil, 0, func(ctx context.Context) (_ []int, err error) {
+			if !in.Copy {
+				ids, err = s.Chats.Forward(ctx, c.a, in.From, in.IDs, to, id)
+				return ids, err
+			}
 			copier, ok := s.Chats.(engine.Copier)
 			if !ok {
-				return ActionResult{}, ErrUnsupported
+				return nil, ErrUnsupported
 			}
 			ids, err = copier.Copy(ctx, c.a, in.From, in.IDs, to, id)
-		} else {
-			ids, err = s.Chats.Forward(ctx, c.a, in.From, in.IDs, to, id)
-		}
+			return ids, err
+		})
 		return ActionResult{MessageIDs: ids}, err
 	})
 }

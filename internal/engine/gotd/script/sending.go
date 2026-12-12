@@ -103,6 +103,7 @@ func (s *Server) editMessage(req *tg.MessagesEditMessageRequest) (tg.UpdatesClas
 	if !handled || err != nil {
 		return nil, handled, err
 	}
+	s.calls["edit_request"]++
 	d, i := s.find(req.ID)
 	if d == nil || d.key() != key {
 		return nil, true, rpc("MESSAGE_ID_INVALID")

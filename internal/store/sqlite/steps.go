@@ -343,6 +343,34 @@ UPDATE oauth_token SET revoked = 1;
 	return err
 }
 
+// oneApproval lets a credential wait once for the same write. Of several that
+// wait, the newest goes on, and the reason of the others tells the service what
+// to say on their cards. It also gives the buttons of a consent card ids of
+// their own, which take the place of one secret for all of them.
+func oneApproval(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+UPDATE approval SET state = 'failed', reason = 'asked_again', payload = '', decided = CAST(strftime('%s', 'now') AS INTEGER)
+ WHERE state = 'pending' AND rowid NOT IN (
+  SELECT id FROM (SELECT rowid AS id, row_number() OVER (PARTITION BY tenant, credential, payload_hash ORDER BY created DESC, rowid DESC) AS n
+   FROM approval WHERE state = 'pending') WHERE n = 1);
+CREATE UNIQUE INDEX approval_waiting ON approval (tenant, credential, payload_hash) WHERE state = 'pending';
+CREATE TABLE saved_sent (
+	user_id INTEGER NOT NULL, msg_id INTEGER NOT NULL,
+	PRIMARY KEY (user_id, msg_id)
+) WITHOUT ROWID;
+CREATE TABLE saved_read (
+	user_id INTEGER PRIMARY KEY, msg_id INTEGER NOT NULL
+);
+ALTER TABLE oauth_request DROP COLUMN nonce;
+CREATE TABLE oauth_choice (
+	id TEXT PRIMARY KEY, request TEXT NOT NULL, tenant TEXT NOT NULL, access TEXT NOT NULL,
+	access_credential TEXT NOT NULL, grant_digest TEXT NOT NULL
+);
+CREATE INDEX oauth_choice_request ON oauth_choice (request);
+`)
+	return err
+}
+
 func hasTable(tx *sql.Tx, table string) (has bool, err error) {
 	err = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)`, table).Scan(&has)
 	return has, err

@@ -82,8 +82,8 @@ func (s *Service) checkButtons(a engine.Account, rows [][]engine.OutButton) erro
 				return bad("buttons", "each has data, sent back when pressed, or a url, not both")
 			case len(b.Data) > maxButtonData:
 				return bad("buttons", "data is at most %d bytes", maxButtonData)
-			case strings.HasPrefix(b.Data, approvalPrefix):
-				return bad("buttons", "data may not start with %q, which approval cards use", approvalPrefix)
+			case strings.HasPrefix(b.Data, engine.ApprovalPrefix):
+				return bad("buttons", "data may not start with %q, which approval cards use", engine.ApprovalPrefix)
 			case b.URL != "":
 				u, err := url.Parse(b.URL)
 				if err != nil || (u.Scheme != "https" && u.Scheme != "http" && u.Scheme != "tg") || u.Host == "" && u.Scheme != "tg" {
@@ -250,6 +250,9 @@ func (s *Service) InlineAnswer(ctx context.Context, g Grant, account, queryID st
 	if !s.Bots[c.a] || s.BotWriter == nil {
 		return ActionResult{}, fmt.Errorf("%w: inline answers are a bot account's", ErrUnsupported)
 	}
+	if err := s.reserved(ctx, c.a, "", nil, 0); err != nil {
+		return ActionResult{}, err
+	}
 	id, perr := strconv.ParseInt(queryID, 10, 64)
 	switch {
 	case perr != nil:
@@ -280,6 +283,9 @@ func (s *Service) JoinDecide(ctx context.Context, g Grant, account, chat, user s
 	}
 	if !s.Bots[c.a] || s.BotWriter == nil {
 		return ActionResult{}, fmt.Errorf("%w: a user account decides join requests with chat_manage", ErrUnsupported)
+	}
+	if err := s.reserved(ctx, c.a, chat, nil, 0); err != nil {
+		return ActionResult{}, err
 	}
 	if !strings.HasPrefix(user, "user:") || !chatID.MatchString(user) {
 		return ActionResult{}, bad("user", "is a person, such as user:123")

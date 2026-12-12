@@ -32,12 +32,23 @@ func (s *Store) BotOwner(ctx context.Context, a engine.Account) (Owner, bool, er
 	return o, true, nil
 }
 
-// SetBotOwner pairs a bot account with a person, replacing any owner.
+// ErrHasOwner means that a bot account is paired already. ClearBotOwner comes
+// before another pairing.
+var ErrHasOwner = errors.New("the bot has an owner already")
+
+// SetBotOwner pairs a bot account with a person, unless it has an owner.
 func (s *Store) SetBotOwner(ctx context.Context, a engine.Account, o Owner) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO bot_owner (tenant, account, owner_id, owner_name, paired_at) VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT (tenant, account) DO UPDATE SET owner_id = excluded.owner_id, owner_name = excluded.owner_name, paired_at = excluded.paired_at`,
-		a.Tenant, a.User, o.ID, o.Name, o.PairedAt.Unix())
-	return err
+	res, err := s.db.ExecContext(ctx, `INSERT INTO bot_owner (tenant, account, owner_id, owner_name, paired_at) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (tenant, account) DO NOTHING`, a.Tenant, a.User, o.ID, o.Name, o.PairedAt.Unix())
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrHasOwner
+	}
+	return nil
 }
 
 // ClearBotOwner unpairs a bot account.

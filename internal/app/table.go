@@ -58,6 +58,9 @@ func (s *Service) TablesSend(ctx context.Context, g Grant, account, chat string,
 	if err != nil {
 		return ActionResult{}, err
 	}
+	if err := s.reserved(ctx, c.a, chat, nil, in.ReplyTo); err != nil {
+		return ActionResult{}, err
+	}
 	if err := checkTables(in.Tables); err != nil {
 		return ActionResult{}, err
 	}
@@ -71,7 +74,11 @@ func (s *Service) TablesSend(ctx context.Context, g Grant, account, chat string,
 	request := in
 	request.IdempotencyKey = ""
 	return s.journaled(ctx, g, c.a, "table", chat, in.IdempotencyKey, request, func(id int64) (ActionResult, error) {
-		msgID, err := s.Chats.SendTables(ctx, c.a, chat, id, in.Tables, o)
-		return ActionResult{MessageID: msgID, ScheduledFor: in.SendAt}, err
+		sent := ActionResult{ScheduledFor: in.SendAt}
+		err := s.inChat(ctx, c.a, chat, nil, in.ReplyTo, func(ctx context.Context) (_ []int, err error) {
+			sent.MessageID, err = s.Chats.SendTables(ctx, c.a, chat, id, in.Tables, o)
+			return sentNow(in.SendAt, sent.MessageID), err
+		})
+		return sent, err
 	})
 }

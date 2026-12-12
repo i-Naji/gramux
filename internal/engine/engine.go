@@ -71,6 +71,8 @@ type BotChat interface {
 	// PressButton presses the callback button at row and col of a message,
 	// if its text is still expect. ErrNotFound: no such message or button.
 	// ErrRejected: the button changed, or it is not a callback button.
+	// ErrReserved: it is a button of one of the service's approval cards,
+	// whichever bot shows it.
 	PressButton(ctx context.Context, a Account, bot string, msgID, row, col int, expect string) (CallbackAnswer, error)
 }
 

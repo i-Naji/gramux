@@ -21,6 +21,8 @@ type fakeBotWriter struct {
 	buttons  [][]engine.OutButton
 	edited   [][]engine.OutButton
 	editText string
+	edits    []string // the texts of all edits
+	deleted  []int
 	lastBot  engine.Account
 	lastChat string
 	lastText string
@@ -49,10 +51,16 @@ func (f *fakeBotWriter) EditMessage(context.Context, engine.Account, string, int
 	return nil
 }
 func (f *fakeBotWriter) BotEdit(_ context.Context, _ engine.Account, _ string, _ int, text string, _ []format.Entity, b [][]engine.OutButton) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.edited, f.editText = b, text
+	f.edits = append(f.edits, text)
 	return nil
 }
-func (f *fakeBotWriter) DeleteMessages(context.Context, engine.Account, string, []int) error {
+func (f *fakeBotWriter) DeleteMessages(_ context.Context, _ engine.Account, _ string, ids []int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleted = append(f.deleted, ids...)
 	return nil
 }
 func (f *fakeBotWriter) React(context.Context, engine.Account, string, int, string) error { return nil }

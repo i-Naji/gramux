@@ -155,6 +155,9 @@ func (s *Service) ChatMark(ctx context.Context, g Grant, account, chat string, i
 	if err != nil {
 		return Marked{}, err
 	}
+	if err := s.reserved(ctx, a, chat, nil, 0); err != nil {
+		return Marked{}, err
+	}
 	switch {
 	case in.As != "read" && in.As != "unread" && in.As != "mentions_read" && in.As != "reactions_read":
 		return Marked{}, bad("as", "is read, unread, mentions_read or reactions_read")

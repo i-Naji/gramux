@@ -81,7 +81,7 @@ var (
 	byName = []string{"outbox", "mirror_gap", "mirror_seen", "mirror_message", "bot_message", "bot_chat", "bot_press", "bot_event",
 		"bot_owner", "catch_up_mark", "account_identity"}
 	byUser = []string{"access_hash", "peer", "bot_peer", "update_state", "channel_state", "chat", "chat_load_state", "chat_load",
-		"chat_message", "chat_sync", "run_state", "chat_counts"}
+		"chat_message", "chat_sync", "run_state", "chat_counts", "saved_sent", "saved_read"}
 )
 
 // Forget makes an account's name free for another user, in one step: it ends

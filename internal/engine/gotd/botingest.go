@@ -154,7 +154,7 @@ func (b botIngest) press(ctx context.Context, bot *botState, ents entities, q *t
 			p.From = strings.TrimSpace(u.FirstName + " " + u.LastName)
 		}
 		switch {
-		case strings.HasPrefix(p.Data, "apv:"):
+		case strings.HasPrefix(p.Data, engine.ApprovalPrefix):
 			// An approval card: decided by the service, never shown to agents.
 			if hook := b.l.OnApprovalPress; hook != nil {
 				go func() {

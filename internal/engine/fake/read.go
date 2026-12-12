@@ -43,9 +43,12 @@ func (e *Engine) ChatHistory(_ context.Context, a engine.Account, chatID string,
 	if ms, ok := e.ChatMessages[chatID]; ok {
 		out := []engine.ChatMessage{}
 		for _, m := range ms {
-			if m.ID > q.AfterID {
+			if m.ID > q.AfterID && (q.BeforeID == 0 || m.ID < q.BeforeID) {
 				out = append(out, m)
 			}
+		}
+		if q.Limit > 0 && len(out) > q.Limit && q.AfterID > 0 {
+			out = out[:q.Limit]
 		}
 		return out, nil
 	}

@@ -46,8 +46,8 @@ func TestAServiceOfTwoTenantsKeepsThemApart(t *testing.T) {
 			t.Errorf("tenant %s: owner bot %s, approval bot %s", tenant, o, a)
 		}
 	}
-	if inst.svc.OAuthTenant != "B" || len(inst.svc.OAuthAccesses) != 1 || inst.live.OnApprovalPress == nil {
-		t.Errorf("remote clients are asked about in tenant %q for %v", inst.svc.OAuthTenant, inst.svc.OAuthAccesses)
+	if inst.svc.OAuthTenant != "B" || inst.live.OnApprovalPress == nil || inst.svc.Identities == nil || inst.svc.BotID == nil {
+		t.Errorf("remote clients are asked about in tenant %q", inst.svc.OAuthTenant)
 	}
 	if w := inst.runner.Handler.(*app.Worker); w.Authority == nil || w.Authority != inst.svc.Authority {
 		t.Error("jobs and approvals ask different authorities")

@@ -39,10 +39,15 @@ func (s *Service) MessagePin(ctx context.Context, g Grant, account, chat string,
 	if err != nil {
 		return Changed{}, err
 	}
+	if err := s.reserved(ctx, a, chat, []int{msgID}, 0); err != nil {
+		return Changed{}, err
+	}
 	if msgID <= 0 {
 		return Changed{}, bad("message_id", "is required")
 	}
-	if err := s.Chats.Pin(ctx, a, chat, msgID, in.Unpin); err != nil {
+	if err := s.inChat(ctx, a, chat, []int{msgID}, 0, func(ctx context.Context) ([]int, error) {
+		return nil, s.Chats.Pin(ctx, a, chat, msgID, in.Unpin)
+	}); err != nil {
 		return Changed{}, err
 	}
 	done := "pinned"
@@ -168,6 +173,9 @@ func (s *Service) PollSend(ctx context.Context, g Grant, account, chat string, i
 	if err != nil {
 		return ActionResult{}, err
 	}
+	if err := s.reserved(ctx, a, chat, nil, 0); err != nil {
+		return ActionResult{}, err
+	}
 	switch q := strings.TrimSpace(in.Question); {
 	case q == "" || len([]rune(in.Question)) > maxQuestion:
 		return ActionResult{}, bad("question", "is 1 to %d characters", maxQuestion)
@@ -196,8 +204,12 @@ func (s *Service) PollSend(ctx context.Context, g Grant, account, chat string, i
 		SendAt time.Time `json:",omitzero"`
 	}{p, in.SendAt}
 	return s.journaled(ctx, g, a, "poll", chat, in.IdempotencyKey, request, func(id int64) (ActionResult, error) {
-		msgID, err := s.writer(a).SendPoll(ctx, a, chat, id, p, o)
-		return ActionResult{MessageID: msgID, ScheduledFor: in.SendAt}, err
+		sent := ActionResult{ScheduledFor: in.SendAt}
+		err := s.inChat(ctx, a, chat, nil, 0, func(ctx context.Context) (_ []int, err error) {
+			sent.MessageID, err = s.writer(a).SendPoll(ctx, a, chat, id, p, o)
+			return sentNow(in.SendAt, sent.MessageID), err
+		})
+		return sent, err
 	})
 }
 
@@ -214,6 +226,9 @@ func (s *Service) PollVote(ctx context.Context, g Grant, account, chat string, m
 	if err != nil {
 		return Changed{}, err
 	}
+	if err := s.reserved(ctx, a, chat, []int{msgID}, 0); err != nil {
+		return Changed{}, err
+	}
 	if msgID <= 0 {
 		return Changed{}, bad("message_id", "is required")
 	}
@@ -224,7 +239,9 @@ func (s *Service) PollVote(ctx context.Context, g Grant, account, chat string, m
 		}
 		seen[o] = true
 	}
-	if err := s.Chats.Vote(ctx, a, chat, msgID, in.Options); err != nil {
+	if err := s.inChat(ctx, a, chat, []int{msgID}, 0, func(ctx context.Context) ([]int, error) {
+		return nil, s.Chats.Vote(ctx, a, chat, msgID, in.Options)
+	}); err != nil {
 		return Changed{}, err
 	}
 	done := "voted"
@@ -253,6 +270,9 @@ func (s *Service) ChatOrganize(ctx context.Context, g Grant, account, chat strin
 	if err != nil {
 		return Changed{}, err
 	}
+	if err := s.reserved(ctx, a, chat, everyMessage, 0); err != nil {
+		return Changed{}, err
+	}
 	switch {
 	case !steps[in.Do]:
 		return Changed{}, bad("do", "is archive, unarchive, mute, unmute, pin, unpin or leave")
@@ -261,7 +281,9 @@ func (s *Service) ChatOrganize(ctx context.Context, g Grant, account, chat strin
 	case !in.Until.IsZero() && !in.Until.After(s.Now()):
 		return Changed{}, bad("until", "is in the future; leave it out to mute for ever")
 	}
-	if err := s.Chats.Organize(ctx, a, chat, in.Do, in.Until); err != nil {
+	if err := s.inChat(ctx, a, chat, everyMessage, 0, func(ctx context.Context) ([]int, error) {
+		return nil, s.Chats.Organize(ctx, a, chat, in.Do, in.Until)
+	}); err != nil {
 		return Changed{}, err
 	}
 	return Changed{Chat: chat, Done: in.Do, MessageIDs: []int{}}, nil
@@ -323,6 +345,9 @@ func (s *Service) AlbumSend(ctx context.Context, g Grant, account, chat string, 
 	if err != nil {
 		return ActionResult{}, err
 	}
+	if err := s.reserved(ctx, a, chat, nil, in.ReplyTo); err != nil {
+		return ActionResult{}, err
+	}
 	switch {
 	case len(in.Files) < 2 || len(in.Files) > 10:
 		return ActionResult{}, bad("files", "lists 2 to 10 files")
@@ -373,7 +398,11 @@ func (s *Service) AlbumSend(ctx context.Context, g Grant, account, chat string, 
 		if err != nil {
 			return ActionResult{}, err
 		}
-		ids, err := s.Chats.SendAlbum(ctx, a, chat, id, up, in.Caption, o)
-		return ActionResult{MessageIDs: ids, ScheduledFor: in.SendAt}, err
+		sent := ActionResult{ScheduledFor: in.SendAt}
+		err = s.inChat(ctx, a, chat, nil, in.ReplyTo, func(ctx context.Context) (_ []int, err error) {
+			sent.MessageIDs, err = s.Chats.SendAlbum(ctx, a, chat, id, up, in.Caption, o)
+			return sentNow(in.SendAt, sent.MessageIDs...), err
+		})
+		return sent, err
 	})
 }

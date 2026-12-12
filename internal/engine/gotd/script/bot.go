@@ -51,7 +51,7 @@ func (s *Server) FailNextCallback() {
 
 // BotSays adds a message of the bot with one row of buttons of the named
 // kinds: "buy", "login", "password" (a callback that needs the account's
-// password) and "webapp". It returns the message ID.
+// password), "approve" (of an approval card) and "webapp". It returns the message ID.
 func (s *Server) BotSays(text string, kinds ...string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -64,6 +64,8 @@ func (s *Server) BotSays(text string, kinds ...string) int {
 			row = append(row, tg.KeyboardInlineButton{Text: "Log in", Type: &tg.InlineButtonTypeURLAuth{URL: "https://example.org/login", ButtonID: 1}})
 		case "password":
 			row = append(row, tg.KeyboardInlineButton{Text: "Transfer", Type: &tg.InlineButtonTypeCallback{Data: []byte("transfer"), RequiresPassword: true}})
+		case "approve":
+			row = append(row, tg.KeyboardInlineButton{Text: "✅ Approve", Type: &tg.InlineButtonTypeCallback{Data: []byte("apv:y:1a2b3c4d5e:nonce")}})
 		case "webapp":
 			row = append(row, tg.KeyboardInlineButton{Text: "Open app", Type: &tg.InlineButtonTypeWebView{URL: "https://example.org/app"}})
 		}

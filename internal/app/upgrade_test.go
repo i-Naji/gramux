@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -71,14 +72,20 @@ func TestWhatWasAskedBeforeAnUpgradeIsNotDoneAfterIt(t *testing.T) {
 	asSender, asOwner := w.as(sender), w.as(owner)
 
 	w.svc.HandlePress(ctx, cardBot, botstore.Press{Chat: "user:42", FromID: "user:42", Data: "apv:y:aa:n"})
-	if st, err := w.svc.ApprovalStatus(asSender, sender, "aa", 0); err != nil || st.State != approval.Failed || st.Reason != "access_ended" || w.eng.SentTo("user:502") != 0 {
-		t.Errorf("the pending approval: %+v %v", st, err)
+	if r, err := w.svc.Approvals.Get(ctx, "aa"); err != nil || r.State != approval.Failed || r.Reason != "access_ended" || w.eng.SentTo("user:502") != 0 {
+		t.Errorf("the pending approval: %+v %v", r, err)
 	}
 	if !strings.Contains(f.editText, "before an upgrade") {
 		t.Errorf("its card: %q", f.editText)
 	}
-	if st, err := w.svc.ApprovalStatus(asSender, sender, "bb", 0); err != nil || !strings.Contains(string(st.Result), "7") {
-		t.Errorf("the finished approval: %+v %v", st, err)
+	// Nobody's approvals are not read by whoever has the name now.
+	for _, id := range []string{"aa", "bb"} {
+		if _, err := w.svc.ApprovalStatus(asSender, sender, id, 0); !errors.Is(err, app.ErrNotFound) {
+			t.Errorf("approval %s: %v", id, err)
+		}
+	}
+	if r, err := w.svc.Approvals.Get(ctx, "bb"); err != nil || !strings.Contains(r.Result, "7") {
+		t.Errorf("the finished approval: %+v %v", r, err)
 	}
 
 	w.drain()

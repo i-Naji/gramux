@@ -19,8 +19,8 @@ type InlineRequest struct {
 
 // inline checks that the grant may use the bot, besides writing to the
 // chat, and returns the bot's name.
-func (s *Service) inline(g Grant, account, bot, query string) (string, error) {
-	_, name, err := s.botAccess(g, account, bot)
+func (s *Service) inline(ctx context.Context, g Grant, account, bot, query string) (string, error) {
+	_, name, err := s.botAccess(ctx, g, account, bot)
 	if err == nil && units(query) > maxInlineQuery {
 		err = bad("query", "is longer than Telegram's limit of %d", maxInlineQuery)
 	}
@@ -37,7 +37,7 @@ func (s *Service) InlineQuery(ctx context.Context, g Grant, account, chat string
 	if err != nil {
 		return engine.InlinePage{}, err
 	}
-	if name, err = s.inline(g, account, in.Bot, in.Query); err != nil {
+	if name, err = s.inline(ctx, g, account, in.Bot, in.Query); err != nil {
 		return engine.InlinePage{}, err
 	}
 	return s.Chats.InlineQuery(ctx, c.a, chat, name, in.Query, in.Cursor)
@@ -67,7 +67,10 @@ func (s *Service) InlineSend(ctx context.Context, g Grant, account, chat string,
 	if err != nil {
 		return ActionResult{}, err
 	}
-	if name, err = s.inline(g, account, in.Bot, in.Query); err != nil {
+	if err := s.reserved(ctx, c.a, chat, nil, in.ReplyTo); err != nil {
+		return ActionResult{}, err
+	}
+	if name, err = s.inline(ctx, g, account, in.Bot, in.Query); err != nil {
 		return ActionResult{}, err
 	}
 	if in.ResultID == "" || len(in.ResultID) > 256 {
@@ -83,7 +86,11 @@ func (s *Service) InlineSend(ctx context.Context, g Grant, account, chat string,
 	request := in
 	request.Bot, request.IdempotencyKey = name, ""
 	return s.journaled(ctx, g, c.a, "inline", chat, in.IdempotencyKey, request, func(id int64) (ActionResult, error) {
-		msgID, err := s.Chats.SendInline(ctx, c.a, chat, id, name, in.Query, in.ResultID, in.Title, o)
-		return ActionResult{MessageID: msgID, ScheduledFor: in.SendAt}, err
+		sent := ActionResult{ScheduledFor: in.SendAt}
+		err := s.inChat(ctx, c.a, chat, nil, in.ReplyTo, func(ctx context.Context) (_ []int, err error) {
+			sent.MessageID, err = s.Chats.SendInline(ctx, c.a, chat, id, name, in.Query, in.ResultID, in.Title, o)
+			return sentNow(in.SendAt, sent.MessageID), err
+		})
+		return sent, err
 	})
 }

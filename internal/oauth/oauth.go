@@ -42,14 +42,13 @@ const (
 	maxClients  = 50
 )
 
-// Asker puts a request in front of the owner. Choices are the accesses
-// the client may get; the owner's answer comes back through Decide.
-type Asker func(ctx context.Context, r Request, choices []string) error
+// Asker puts a request in front of the owner, with a button for each choice.
+// The one that the owner presses comes back through Decide.
+type Asker func(ctx context.Context, r Request, choices []app.Choice) error
 
 // Request is a client's wait for the owner.
 type Request struct {
 	ID          string
-	Nonce       string
 	ClientID    string
 	ClientName  string
 	RedirectURI string
@@ -104,15 +103,6 @@ const Prefix = "gmxo_"
 // Credential starts the credential of a client that connected here. The
 // name of its token family follows.
 const Credential = "o:"
-
-// offered are the names of the accesses a client may be given.
-func (s *Server) offered() []string {
-	var names []string
-	for _, p := range s.Accesses() {
-		names = append(names, p.Access)
-	}
-	return names
-}
 
 // holder is who a family stands for. A family whose access is gone or
 // changed ends here for good, so that it does not come back with an old
@@ -388,14 +378,16 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 	case q.Get("code_challenge_method") != "S256" || len(q.Get("code_challenge")) < 43:
 		back("invalid_request", "PKCE with S256 is required")
 		return
-	case len(s.Accesses()) == 0:
+	}
+	offers := s.Accesses()
+	if len(offers) == 0 {
 		back("access_denied", "this instance offers no access to remote clients")
 		return
 	}
-	req := Request{ID: random(12), Nonce: random(9), ClientID: clientID, ClientName: name, RedirectURI: redirect,
+	req := Request{ID: random(12), ClientID: clientID, ClientName: name, RedirectURI: redirect,
 		Challenge: q.Get("code_challenge"), State: q.Get("state"), Status: "waiting", Expires: s.now().Add(askLife)}
-	if _, err := s.DB.ExecContext(r.Context(), `INSERT INTO oauth_request (id, nonce, client, redirect_uri, challenge, state, status, expires) VALUES (?,?,?,?,?,?,?,?)`,
-		req.ID, req.Nonce, req.ClientID, req.RedirectURI, req.Challenge, req.State, req.Status, req.Expires.Unix()); err != nil {
+	choices, err := s.store(r.Context(), req, offers)
+	if err != nil {
 		back("server_error", "the request could not be stored")
 		return
 	}
@@ -403,7 +395,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 		back("server_error", "no owner bot is running to ask the owner")
 		return
 	}
-	if err := s.Ask(r.Context(), req, s.offered()); err != nil {
+	if err := s.Ask(r.Context(), req, choices); err != nil {
 		back("server_error", "the owner could not be asked on Telegram")
 		return
 	}
@@ -413,12 +405,44 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 	_ = waitPage.Execute(w, map[string]string{"Client": name, "ID": req.ID})
 }
 
+// store keeps a request with a choice for each access that is offered, and one
+// to deny. A choice is a button. Its id is random, so it stands for nothing but
+// what is stored here: the access as it is now, which is what the owner sees.
+func (s *Server) store(ctx context.Context, r Request, offers []app.Principal) ([]app.Choice, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM oauth_choice WHERE request IN (SELECT id FROM oauth_request WHERE expires < ?)`, s.now().Unix()); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO oauth_request (id, client, redirect_uri, challenge, state, status, expires) VALUES (?,?,?,?,?,?,?)`,
+		r.ID, r.ClientID, r.RedirectURI, r.Challenge, r.State, r.Status, r.Expires.Unix()); err != nil {
+		return nil, err
+	}
+	var choices []app.Choice
+	deny := app.Principal{Tenant: offers[0].Tenant}
+	for _, p := range append(slices.Clone(offers), deny) {
+		c, digest := app.Choice{ID: random(16), Access: p.Access}, ""
+		if p.Access != "" {
+			digest = app.GrantDigest(p.Grant)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO oauth_choice (id, request, tenant, access, access_credential, grant_digest) VALUES (?,?,?,?,?,?)`,
+			c.ID, r.ID, p.Tenant, p.Access, p.Credential, digest); err != nil {
+			return nil, err
+		}
+		choices = append(choices, c)
+	}
+	return choices, tx.Commit()
+}
+
 func (s *Server) load(ctx context.Context, id string) (Request, error) {
 	var r Request
 	var expires int64
-	err := s.DB.QueryRowContext(ctx, `SELECT id, nonce, client, redirect_uri, challenge, state, access, status, code, expires
+	err := s.DB.QueryRowContext(ctx, `SELECT id, client, redirect_uri, challenge, state, access, status, code, expires
 		FROM oauth_request WHERE id = ?`, id).
-		Scan(&r.ID, &r.Nonce, &r.ClientID, &r.RedirectURI, &r.Challenge, &r.State, &r.Access, &r.Status, &r.Code, &expires)
+		Scan(&r.ID, &r.ClientID, &r.RedirectURI, &r.Challenge, &r.State, &r.Access, &r.Status, &r.Code, &expires)
 	r.Expires = time.Unix(expires, 0)
 	if r.Status == "waiting" && !s.now().Before(r.Expires) {
 		r.Status = "expired"
@@ -426,39 +450,52 @@ func (s *Server) load(ctx context.Context, id string) (Request, error) {
 	return r, err
 }
 
-// Decide records the owner's answer: an access from the choices, or ""
-// to deny. It answers what was decided, for the card. The owner agrees to the
-// access as it is at this moment.
-func (s *Server) Decide(ctx context.Context, id, nonce, access string) (string, error) {
-	r, err := s.load(ctx, id)
+// Decide records the owner's answer: the choice whose button was pressed, in a
+// tenant. It answers what was decided and for which access. An access that
+// changed since the owner was asked is not given: the request ends as denied.
+// Errors that the owner can do something about are app.ErrChoiceGone and
+// app.ErrChoiceMade.
+func (s *Server) Decide(ctx context.Context, tenant, choice string) (status, access string, err error) {
+	var request string
+	var b binding
+	err = s.DB.QueryRowContext(ctx, `SELECT request, access, access_credential, grant_digest FROM oauth_choice WHERE id = ? AND tenant = ?`, choice, tenant).
+		Scan(&request, &access, &b.credential, &b.digest)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", app.ErrChoiceGone
+	}
+	if err != nil {
+		return "", "", err
+	}
+	status = "denied"
+	stands := access == "" || slices.ContainsFunc(s.Accesses(), func(p app.Principal) bool {
+		return p.Tenant == tenant && p.Access == access && p.Credential == b.credential && app.GrantDigest(p.Grant) == b.digest
+	})
+	if !stands {
+		access, b = "", binding{}
+	} else if access != "" {
+		status, b.family = "approved", random(16)
+	}
+	now := s.now().Unix()
+	res, err := s.DB.ExecContext(ctx, `UPDATE oauth_request SET status = ?, access = ?, family = ?, access_credential = ?, grant_digest = ?
+		WHERE id = ? AND status = 'waiting' AND expires > ?`, status, access, b.family, b.credential, b.digest, request, now)
+	if err != nil {
+		return "", "", err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return "", "", err
+	} else if n == 1 && !stands {
+		return "", "", app.ErrChoiceGone
+	} else if n == 1 {
+		return status, access, nil
+	}
+	r, err := s.load(ctx, request)
 	switch {
 	case err != nil:
-		return "", err
-	case subtle.ConstantTimeCompare([]byte(r.Nonce), []byte(nonce)) != 1:
-		return "", errors.New("oauth: the answer does not match the request")
-	case r.Status != "waiting":
-		return "", fmt.Errorf("oauth: the request is %s", r.Status)
+		return "", "", err
+	case r.Status == "expired":
+		return "", "", app.ErrChoiceGone
 	}
-	status := "denied"
-	var b binding
-	if access != "" {
-		offers := s.Accesses()
-		i := slices.IndexFunc(offers, func(p app.Principal) bool { return p.Access == access })
-		if i < 0 {
-			return "", errors.New("oauth: that access is not offered")
-		}
-		p := offers[i]
-		status, b = "approved", binding{family: random(16), credential: p.Credential, digest: app.GrantDigest(p.Grant)}
-	}
-	res, err := s.DB.ExecContext(ctx, `UPDATE oauth_request SET status = ?, access = ?, family = ?, access_credential = ?, grant_digest = ?
-		WHERE id = ? AND status = 'waiting'`, status, access, b.family, b.credential, b.digest, id)
-	if err != nil {
-		return "", err
-	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		return "", errors.New("oauth: answered already")
-	}
-	return status, nil
+	return "", "", app.ErrChoiceMade
 }
 
 // status tells the waiting page where to go. The code is made here, once.

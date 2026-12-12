@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -29,12 +28,15 @@ func (s *Service) later(ctx context.Context, g Grant, a engine.Account, chat str
 	if replyTo < 0 {
 		return o, bad("reply_to", "must not be negative")
 	}
-	if s.replyToCard(ctx, a, chat, replyTo) {
-		// Only the owner answers an approval card.
-		return o, fmt.Errorf("%w: that message is an approval card; only the owner answers it", ErrForbidden)
-	}
 	if at.IsZero() {
 		return o, nil
+	}
+	if _, own, err := s.ownSaved(ctx, a, chat); err != nil {
+		return o, err
+	} else if own && s.ApprovalsInSaved && replyTo != 0 {
+		// It gets its number when Telegram sends it, and nothing would tell it
+		// from an answer of the owner.
+		return o, errReserved
 	}
 	switch ahead := at.Sub(s.Now()); {
 	case ahead > maxAhead:
@@ -115,6 +117,9 @@ func (s *Service) CardSend(ctx context.Context, g Grant, account, chat string, i
 	if err != nil {
 		return ActionResult{}, err
 	}
+	if err := s.reserved(ctx, c.a, chat, nil, in.ReplyTo); err != nil {
+		return ActionResult{}, err
+	}
 	if err := checkCard(in.Card); err != nil {
 		return ActionResult{}, err
 	}
@@ -128,8 +133,12 @@ func (s *Service) CardSend(ctx context.Context, g Grant, account, chat string, i
 	request := in
 	request.IdempotencyKey = ""
 	return s.journaled(ctx, g, c.a, "card", chat, in.IdempotencyKey, request, func(id int64) (ActionResult, error) {
-		msgID, value, err := s.Chats.SendCard(ctx, c.a, chat, id, in.Card, o)
-		return ActionResult{MessageID: msgID, Value: value, ScheduledFor: in.SendAt}, err
+		sent := ActionResult{ScheduledFor: in.SendAt}
+		err := s.inChat(ctx, c.a, chat, nil, in.ReplyTo, func(ctx context.Context) (_ []int, err error) {
+			sent.MessageID, sent.Value, err = s.Chats.SendCard(ctx, c.a, chat, id, in.Card, o)
+			return sentNow(in.SendAt, sent.MessageID), err
+		})
+		return sent, err
 	})
 }
 
@@ -163,21 +172,42 @@ func (s *Service) ScheduledChange(ctx context.Context, g Grant, account, chat st
 	if err != nil {
 		return Changed{}, err
 	}
+	// Scheduled messages have numbers of their own, which say nothing about
+	// the messages of the chat. One that is sent now can answer a card; that is
+	// looked up below. One that is deleted can be the owner's answer.
+	var touched []int
+	if in.Do == "delete" {
+		touched = everyMessage
+	}
+	if err := s.reserved(ctx, c.a, chat, touched, 0); err != nil {
+		return Changed{}, err
+	}
 	if err := messageIDs(in.MessageIDs); err != nil {
 		return Changed{}, err
 	}
-	done := ""
-	var sent []int
-	switch in.Do {
-	case "send_now":
-		done = "sent"
-		sent, err = s.Chats.SendScheduled(ctx, c.a, chat, in.MessageIDs)
-	case "delete":
-		done, err = "deleted", s.Chats.DropScheduled(ctx, c.a, chat, in.MessageIDs)
-	default:
+	done := map[string]string{"send_now": "sent", "delete": "deleted"}[in.Do]
+	if done == "" {
 		return Changed{}, bad("do", "is send_now or delete")
 	}
-	if err != nil {
+	var sent []int
+	if err := s.inChat(ctx, c.a, chat, touched, 0, func(ctx context.Context) (_ []int, err error) {
+		if in.Do == "delete" {
+			return nil, s.Chats.DropScheduled(ctx, c.a, chat, in.MessageIDs)
+		}
+		waiting, err := s.Chats.Scheduled(ctx, c.a, chat)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range waiting {
+			if slices.Contains(in.MessageIDs, m.ID) {
+				if err := s.reserved(ctx, c.a, chat, nil, m.ReplyTo); err != nil {
+					return nil, err
+				}
+			}
+		}
+		sent, err = s.Chats.SendScheduled(ctx, c.a, chat, in.MessageIDs)
+		return sent, err
+	}); err != nil {
 		return Changed{}, err
 	}
 	return Changed{Chat: chat, Done: done, MessageIDs: in.MessageIDs, SentIDs: sent}, nil
@@ -227,6 +257,10 @@ func (s *Service) DraftSave(ctx context.Context, g Grant, account, chat string, 
 	if err != nil {
 		return Changed{}, err
 	}
+	// What stands in the input field goes out with the owner's next answer.
+	if err := s.reserved(ctx, c.a, chat, everyMessage, in.ReplyTo); err != nil {
+		return Changed{}, err
+	}
 	switch {
 	case strings.TrimSpace(in.Text) == "":
 		return Changed{}, bad("text", "is required")
@@ -246,7 +280,9 @@ func (s *Service) DraftSave(ctx context.Context, g Grant, account, chat string, 
 			}
 		}
 	}
-	if err := s.Chats.SaveDraft(ctx, c.a, chat, in.Text, in.ReplyTo); err != nil {
+	if err := s.inChat(ctx, c.a, chat, everyMessage, in.ReplyTo, func(ctx context.Context) ([]int, error) {
+		return nil, s.Chats.SaveDraft(ctx, c.a, chat, in.Text, in.ReplyTo)
+	}); err != nil {
 		return Changed{}, err
 	}
 	return Changed{Chat: chat, Done: "saved", MessageIDs: []int{}}, nil
@@ -259,7 +295,12 @@ func (s *Service) DraftClear(ctx context.Context, g Grant, account, chat string)
 	if err != nil {
 		return Changed{}, err
 	}
-	if err := s.Chats.SaveDraft(ctx, c.a, chat, "", 0); err != nil {
+	if err := s.reserved(ctx, c.a, chat, everyMessage, 0); err != nil {
+		return Changed{}, err
+	}
+	if err := s.inChat(ctx, c.a, chat, everyMessage, 0, func(ctx context.Context) ([]int, error) {
+		return nil, s.Chats.SaveDraft(ctx, c.a, chat, "", 0)
+	}); err != nil {
 		return Changed{}, err
 	}
 	return Changed{Chat: chat, Done: "cleared", MessageIDs: []int{}}, nil
@@ -279,6 +320,9 @@ func (s *Service) ShowDoing(ctx context.Context, g Grant, account, chat string, 
 	c, err := s.enter("show doing", g, account, sending(ScopeSend, chat))
 	defer func() { c.done(err, "chat", chat, "as", in.As, "seconds", in.Seconds) }()
 	if err != nil {
+		return Changed{}, err
+	}
+	if err := s.reserved(ctx, c.a, chat, nil, 0); err != nil {
 		return Changed{}, err
 	}
 	if in.As == "" {
@@ -324,7 +368,12 @@ func (s *Service) UnpinAll(ctx context.Context, g Grant, account, chat string) (
 	if err != nil {
 		return Changed{}, err
 	}
-	if err := s.Chats.UnpinAll(ctx, c.a, chat); err != nil {
+	if err := s.reserved(ctx, c.a, chat, everyMessage, 0); err != nil {
+		return Changed{}, err
+	}
+	if err := s.inChat(ctx, c.a, chat, everyMessage, 0, func(ctx context.Context) ([]int, error) {
+		return nil, s.Chats.UnpinAll(ctx, c.a, chat)
+	}); err != nil {
 		return Changed{}, err
 	}
 	return Changed{Chat: chat, Done: "unpinned", MessageIDs: []int{}}, nil
@@ -338,10 +387,15 @@ func (s *Service) PollClose(ctx context.Context, g Grant, account, chat string, 
 	if err != nil {
 		return Changed{}, err
 	}
+	if err := s.reserved(ctx, c.a, chat, []int{msgID}, 0); err != nil {
+		return Changed{}, err
+	}
 	if msgID <= 0 {
 		return Changed{}, bad("message_id", "is required")
 	}
-	if err := s.Chats.ClosePoll(ctx, c.a, chat, msgID); err != nil {
+	if err := s.inChat(ctx, c.a, chat, []int{msgID}, 0, func(ctx context.Context) ([]int, error) {
+		return nil, s.Chats.ClosePoll(ctx, c.a, chat, msgID)
+	}); err != nil {
 		return Changed{}, err
 	}
 	return Changed{Chat: chat, Done: "closed", MessageIDs: []int{msgID}}, nil

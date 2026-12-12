@@ -1,6 +1,7 @@
 package gotd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 
+	"github.com/i-Naji/gramux/internal/chats"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/gotd/state"
 )
@@ -92,7 +94,7 @@ func (e *Engine) ResolveBot(ctx context.Context, a engine.Account, username stri
 	if err != nil {
 		return engine.BotInfo{}, err
 	}
-	return engine.BotInfo{Username: b.Username, Title: b.Title}, nil
+	return engine.BotInfo{ID: chatID(chats.User, b.ID), Username: b.Username, Title: b.Title}, nil
 }
 
 // button reports a button as the contract describes it. data is set only
@@ -266,6 +268,8 @@ func (e *Engine) PressButton(ctx context.Context, a engine.Account, bot string, 
 		return engine.CallbackAnswer{}, fmt.Errorf("%w: the button there now reads %q", engine.ErrRejected, shown.Text)
 	case shown.Kind != engine.ButtonCallback:
 		return engine.CallbackAnswer{}, fmt.Errorf("%w: %q is not a plain callback button", engine.ErrRejected, shown.Text)
+	case bytes.HasPrefix(data, []byte(engine.ApprovalPrefix)):
+		return engine.CallbackAnswer{}, fmt.Errorf("%w: %q is a button of an approval card", engine.ErrReserved, shown.Text)
 	}
 	req := &tg.MessagesGetBotCallbackAnswerRequest{Peer: peer, MsgID: msgID}
 	req.SetData(data)

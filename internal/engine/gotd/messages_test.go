@@ -39,6 +39,12 @@ func TestTheAccountsOwnMessageIsEdited(t *testing.T) {
 	if err := l.Engine.EditMessage(ctx, t1, "user:502", theirs, "not ok"); !errors.Is(err, engine.ErrRejected) {
 		t.Errorf("Bob's message: %v", err)
 	}
+	// Numbers are shared by the account's chats. One of another chat is not
+	// taken for this one's, whatever Telegram would make of it.
+	asked := srv.Calls()["edit_request"]
+	if err := l.Engine.EditMessage(ctx, t1, "user:501", mine, "ok"); !errors.Is(err, engine.ErrNotFound) || srv.Calls()["edit_request"] != asked {
+		t.Errorf("Bob's chat by the name of Alice's: %v, %d requests", err, srv.Calls()["edit_request"]-asked)
+	}
 	if err := l.Engine.EditMessage(ctx, t1, "chat:999", mine, "x"); !errors.Is(err, engine.ErrNotFound) {
 		t.Errorf("a chat off the list: %v", err)
 	}

@@ -51,6 +51,9 @@ func (s *Service) ChatSend(ctx context.Context, g Grant, account, chat string, i
 	if err != nil {
 		return ActionResult{}, err
 	}
+	if err := s.reserved(ctx, c.a, chat, nil, in.ReplyTo); err != nil {
+		return ActionResult{}, err
+	}
 	if strings.TrimSpace(in.Text) == "" {
 		return ActionResult{}, bad("text", "is required")
 	}
@@ -116,7 +119,11 @@ func (s *Service) ChatSend(ctx context.Context, g Grant, account, chat string, i
 			if err := s.nextPart(ctx, ids, len(parts)); err != nil {
 				return partial(ids, len(parts)), err
 			}
-			msgID, err := s.writer(c.a).SendTo(ctx, c.a, chat, id+int64(i), part.Text, po)
+			msgID := 0
+			err := s.inChat(ctx, c.a, chat, nil, po.ReplyTo, func(ctx context.Context) (_ []int, err error) {
+				msgID, err = s.writer(c.a).SendTo(ctx, c.a, chat, id+int64(i), part.Text, po)
+				return sentNow(in.SendAt, msgID), err
+			})
 			switch {
 			case errors.Is(err, engine.ErrDuplicateSend) && i > 0:
 				msgID = 0 // sent by an earlier attempt

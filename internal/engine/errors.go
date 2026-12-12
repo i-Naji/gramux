@@ -36,6 +36,9 @@ var (
 	// a timeout). A read may be asked again; whether a change arrived is
 	// unknown.
 	ErrUnavailable = errors.New("engine: Telegram did not answer")
+	// ErrReserved means that a person has to do it: it belongs to the approval
+	// of writes.
+	ErrReserved = errors.New("engine: only the owner does that")
 	// ErrLimited means Telegram limits what the account may do for now
 	// (PEER_FLOOD): asking again makes it worse.
 	ErrLimited = errors.New("engine: the account is limited by Telegram")

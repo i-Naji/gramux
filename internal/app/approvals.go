@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/binary"
@@ -11,7 +12,6 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -22,10 +22,6 @@ import (
 
 // PendingApproval is the state of a write that waits for the owner.
 const PendingApproval = "pending_approval"
-
-// approvalPrefix starts the data of an approval card's buttons. An agent's
-// buttons may not use it.
-const approvalPrefix = "apv:"
 
 type approvedKey struct{}
 
@@ -100,12 +96,6 @@ func (s *Service) park(ctx context.Context, g Grant, a engine.Account, action, c
 			return nil, fmt.Errorf("%w: this write needs approval, but the approval bot %s has no paired owner", ErrUnsupported, bot.User)
 		}
 	}
-	// The same write asked again while it waits waits for the same card.
-	if r, found, err := s.Approvals.Waiting(ctx, a.Tenant, p.Credential, digest, hash); err != nil {
-		return nil, err
-	} else if found {
-		return &Parked{ID: r.ID, Expires: r.Expires}, nil
-	}
 	rawPayload, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
@@ -118,32 +108,89 @@ func (s *Service) park(ctx context.Context, g Grant, a engine.Account, action, c
 	if window <= 0 {
 		window = 10 * time.Minute
 	}
-	r, err := s.Approvals.Add(ctx, approval.Request{Tenant: a.Tenant, Account: a.User, Caller: g.Name, Action: action, Chat: chat,
+	// The same write asked again while it waits waits for the same card.
+	r, made, ended, err := s.Approvals.Ask(ctx, approval.Request{Tenant: a.Tenant, Account: a.User, Caller: g.Name, Action: action, Chat: chat,
 		Payload: string(rawPayload), PayloadHash: hash, Grant: string(rawGrant), Expires: s.Now().Add(window).UTC().Truncate(time.Second),
 		Credential: p.Credential, GrantDigest: digest})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", engine.ErrNotSent, err)
 	}
-	card := approvalCard(r, preview)
-	var msgID int
+	if ended != nil {
+		s.closeUnanswered(ctx, *ended)
+	}
+	if !made {
+		return &Parked{ID: r.ID, Expires: r.Expires}, nil
+	}
 	cardAccount := bot
 	if saved {
 		cardAccount = a
-		msgID, err = s.Chats.SendTo(ctx, a, owner, cardRandomID(r.ID), card+"\n\nReply to this message with ok to approve or no to deny.", engine.SendOptions{})
-	} else {
-		buttons := [][]engine.OutButton{{
-			{Text: "✅ Approve", Data: approvalPrefix + "y:" + r.ID + ":" + r.Nonce},
-			{Text: "❌ Deny", Data: approvalPrefix + "n:" + r.ID + ":" + r.Nonce},
-		}}
-		msgID, err = s.BotWriter.SendTo(ctx, bot, owner, cardRandomID(r.ID), card, engine.SendOptions{Buttons: buttons})
 	}
-	if err != nil {
-		_, _ = s.Approvals.Decide(ctx, r.ID, approval.Failed, "the approval card could not be sent")
-		return nil, fmt.Errorf("the approval card could not be sent: %w", err)
+	if err := s.postCard(ctx, r, cardAccount, owner, approvalCard(r, preview)); err != nil {
+		return nil, err
 	}
-	_ = s.Approvals.Card(ctx, r.ID, cardAccount.User, owner, msgID)
 	s.audit("approval requested", g, a, nil, "chat", chat, "action", r.ID)
 	return &Parked{ID: r.ID, Expires: r.Expires}, nil
+}
+
+// cardTime bounds posting a card, the wait for its turn included.
+const cardTime = 20 * time.Second
+
+// postCard sends a request's card to the owner and puts on record where it is.
+// Until that is done nobody knows the card, so in Saved Messages no agent's
+// write gets in between. A card that cannot be put on record is taken back,
+// and its request ends: the owner is never asked about it.
+func (s *Service) postCard(ctx context.Context, r approval.Request, card engine.Account, owner, text string) (err error) {
+	// A caller that goes away does not leave a card that nobody knows.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cardTime)
+	defer cancel()
+	msgID := 0
+	defer func() {
+		if err == nil {
+			return
+		}
+		err = fmt.Errorf("%w: the approval card could not be sent: %w", engine.ErrNotSent, err)
+		// The time for the card can be over by now.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cardTime)
+		defer cancel()
+		if _, derr := s.Approvals.Drop(ctx, r.ID); derr != nil {
+			s.note("approval: ending a request without a card", derr, "approval", r.ID)
+		}
+		if msgID == 0 {
+			return
+		}
+		writer := chatWriter(s.Chats)
+		if card == s.ApprovalBots[r.Tenant] {
+			writer = s.BotWriter
+		}
+		if derr := writer.DeleteMessages(ctx, card, owner, []int{msgID}); derr != nil {
+			s.note("approval: taking back a card", derr, "approval", r.ID)
+		}
+	}()
+	user, _ := userID(owner)
+	release, err := s.saved.take(ctx, user)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if card == s.ApprovalBots[r.Tenant] {
+		msgID, err = s.BotWriter.SendTo(ctx, card, owner, cardRandomID(r.ID), text, engine.SendOptions{Buttons: [][]engine.OutButton{{
+			{Text: "✅ Approve", Data: engine.ApprovalPrefix + "y:" + r.ID + ":" + r.Nonce},
+			{Text: "❌ Deny", Data: engine.ApprovalPrefix + "n:" + r.ID + ":" + r.Nonce},
+		}}})
+	} else {
+		msgID, err = s.Chats.SendTo(ctx, card, owner, cardRandomID(r.ID), text+"\n\nReply to this message with ok to approve or no to deny.", engine.SendOptions{})
+	}
+	if err != nil {
+		return err
+	}
+	now, err := s.Approvals.Card(ctx, r.ID, card.User, owner, msgID)
+	if err != nil {
+		return err
+	}
+	if now.State == approval.Failed && now.Reason == approval.AccessEnded {
+		s.editCard(ctx, now, cardOf(now)) // the same was asked anew while the card went out
+	}
+	return nil
 }
 
 func cardRandomID(id string) int64 {
@@ -160,59 +207,106 @@ func approvalCard(r approval.Request, preview string) string {
 		r.Caller, r.Account, verb, r.Chat, preview, r.Expires.UTC().Format("15:04"), r.ID)
 }
 
-// HandlePress decides an approval when its card's owner presses a button.
-// Any other press is not for it. A press that is not the owner's, a wrong
-// nonce, or a decided or expired request changes nothing.
+// HandlePress takes a press of a button on one of the service's own cards: an
+// approval card, which the approval bot shows, or a consent card, which the
+// owner bot shows. Only a press by the person paired with the bot that shows it
+// counts. A wrong nonce, or a request that is decided already, changes nothing.
 func (s *Service) HandlePress(ctx context.Context, bot engine.Account, p botstore.Press) {
-	data, ok := strings.CutPrefix(p.Data, approvalPrefix)
-	if !ok || s.Approvals == nil || bot != s.ApprovalBots[bot.Tenant] {
+	data, ok := strings.CutPrefix(p.Data, engine.ApprovalPrefix)
+	if !ok || s.BotStore == nil || s.BotWriter == nil {
 		return
 	}
 	parts := strings.Split(data, ":")
-	if len(parts) == 4 && parts[0] == "o" {
-		s.oauthPress(ctx, bot, p, parts[1], parts[2], parts[3])
-		return
-	}
-	if len(parts) != 3 || (parts[0] != "y" && parts[0] != "n") {
+	approves := len(parts) == 3 && (parts[0] == "y" || parts[0] == "n")
+	switch {
+	case approves && s.Approvals != nil && bot == s.ApprovalBots[bot.Tenant]:
+	case !approves && bot == s.OwnerBots[bot.Tenant]:
+	default:
 		return
 	}
 	owner, paired, err := s.BotStore.Owner(ctx, bot)
 	if err != nil || !paired || p.FromID != owner {
-		s.logWarn("approval press ignored: not the owner", "from", p.FromID)
+		s.logWarn("press on a card ignored: not the owner", "from", p.FromID, "err", err)
+		return
+	}
+	if !approves {
+		s.consentPress(ctx, bot, owner, p, parts)
 		return
 	}
 	r, err := s.Approvals.Get(ctx, parts[1])
+	if err != nil && !errors.Is(err, approval.ErrNotFound) {
+		s.answerLost(ctx, bot, owner, err)
+		return
+	}
 	if err != nil || r.Tenant != bot.Tenant || subtle.ConstantTimeCompare([]byte(r.Nonce), []byte(parts[2])) != 1 {
 		s.logWarn("approval press ignored: unknown request or nonce", "approval", parts[1])
 		return
 	}
+	noCard := r.CardMessage == 0
+	if noCard {
+		// The card is not on record, or not yet: this is it.
+		r.CardAccount, r.CardChat, r.CardMessage = bot.User, owner, p.Message
+	}
 	if r.State != approval.Pending {
-		return
-	}
-	if !s.Now().Before(r.Expires) {
-		s.expire(ctx, r)
-		return
-	}
-	s.decide(ctx, r, parts[0] == "y")
-}
-
-// decide carries out or drops a request the owner answered.
-func (s *Service) decide(ctx context.Context, r approval.Request, yes bool) {
-	var g Grant
-	if err := json.Unmarshal([]byte(r.Grant), &g); err != nil {
-		return
-	}
-	a := engine.Account{Tenant: r.Tenant, User: r.Account}
-	if !yes {
-		if done, _ := s.Approvals.Decide(ctx, r.ID, approval.Denied, "the owner denied it"); done {
-			s.audit("approval denied", g, a, ErrForbidden, "chat", r.Chat, "action", r.ID)
-			s.editCard(ctx, r, "❌ Denied. Nothing was done.")
+		if r.Reason == approval.AskedAgain || noCard && r.State == approval.Failed {
+			s.editCard(ctx, r, cardOf(r)) // nobody told the owner yet
 		}
 		return
 	}
-	if done, _ := s.Approvals.Decide(ctx, r.ID, approval.Approved, ""); !done {
-		return // decided by another press
+	if err := s.decide(ctx, r, parts[0] == "y"); err != nil {
+		s.answerLost(ctx, bot, owner, err)
 	}
+}
+
+// answerLost tells the owner that a press had no effect because of a fault. The
+// card stays as it is, so that they can press again.
+func (s *Service) answerLost(ctx context.Context, bot engine.Account, owner string, cause error) {
+	s.note("a press on a card was not recorded", cause)
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	if _, err := s.BotWriter.SendTo(ctx, bot, owner, randomID(), "⚠️ Your answer could not be saved, so nothing was done. Press the button again.", engine.SendOptions{}); err != nil {
+		s.logWarn("the owner was not told", "err", err)
+	}
+}
+
+// decide acts on the owner's answer to a request, if this call is the one that
+// decides it: of several at once, and of an answer and the end of its time,
+// the store lets one through. An error means that the answer was not recorded:
+// the request still waits.
+func (s *Service) decide(ctx context.Context, r approval.Request, yes bool) error {
+	var g Grant
+	if err := json.Unmarshal([]byte(r.Grant), &g); err != nil {
+		return err
+	}
+	a := engine.Account{Tenant: r.Tenant, User: r.Account}
+	if !yes {
+		done, err := s.Approvals.Deny(ctx, r.ID)
+		if err != nil {
+			return err
+		}
+		if !done {
+			return s.expire(ctx, r) // decided by another answer, or too late
+		}
+		s.audit("approval denied", g, a, ErrForbidden, "chat", r.Chat, "action", r.ID)
+		s.editCard(ctx, r, "❌ Denied. Nothing was done.")
+		return nil
+	}
+	now, done, err := s.Approvals.Approve(ctx, r.ID)
+	if err != nil {
+		return err
+	}
+	if !done {
+		return s.expire(ctx, r)
+	}
+	if now.CardMessage == 0 {
+		now.CardAccount, now.CardChat, now.CardMessage = r.CardAccount, r.CardChat, r.CardMessage
+	}
+	s.carryOutApproved(ctx, g, a, now)
+	return nil
+}
+
+// carryOutApproved does what was approved and tells the owner what came of it.
+func (s *Service) carryOutApproved(ctx context.Context, g Grant, a engine.Account, r approval.Request) {
 	// Carried out within a call's time, like any agent's call: a flood
 	// wait longer than that comes back as an error instead of a silent
 	// wait.
@@ -226,37 +320,42 @@ func (s *Service) decide(ctx context.Context, r approval.Request, yes bool) {
 		result, err = s.carryOut(run, g, r) // which looks again right before it acts
 	}
 	raw, _ := json.Marshal(result)
-	// What the access itself stopped is told as that.
-	stopped := func(result, reason, card string) {
-		s.audit("approval approved", g, a, err, "chat", r.Chat, "action", r.ID)
-		_ = s.Approvals.Finish(ctx, r.ID, approval.Failed, result, reason)
+	finish := func(audited error, state, result, reason, card string) {
+		s.audit("approval approved", g, a, audited, "chat", r.Chat, "action", r.ID)
+		if done, err := s.Approvals.Finish(ctx, r.ID, state, result, reason); err != nil {
+			s.note("approval: recording the outcome", err, "approval", r.ID)
+		} else if !done {
+			return // closed as interrupted meanwhile, and the card says so
+		}
 		s.editCard(ctx, r, card)
 	}
 	var part *PartlySent
 	switch {
+	// What the access itself stopped is told as that.
 	case errors.As(err, &part):
-		stopped(string(raw), ActionPartly, "⚠️ Stopped: "+part.count()+", because "+part.why()+".")
-		return
+		finish(err, approval.Failed, string(raw), ActionPartly, "⚠️ Stopped: "+part.count()+", because "+part.why()+".")
 	case errors.Is(err, ErrAccessEnded):
-		stopped("", "access_ended", "🚫 Nothing was done: "+whyEnded(r.Credential)+".")
-		return
+		finish(err, approval.Failed, "", approval.AccessEnded, "🚫 Nothing was done: "+whyEnded(r.Credential)+".")
 	case errors.Is(err, errUnchecked):
-		stopped("", Code(err), "⚠️ Approved, but nothing was sent: whether the access still stands could not be checked. The agent can ask again.")
-		return
-	}
-	s.audit("approval approved", g, a, nil, "chat", r.Chat, "action", r.ID)
-	if err != nil {
+		finish(err, approval.Failed, "", Code(err), "⚠️ Approved, but nothing was sent: whether the access still stands could not be checked. The agent can ask again.")
+	case err != nil:
 		p := Explain(err)
-		_ = s.Approvals.Finish(ctx, r.ID, approval.Failed, string(raw), p.Code)
 		note := "⚠️ Approved, but it failed: " + p.Code
 		if p.RetryAfter > 0 {
 			note = fmt.Sprintf("⚠️ Approved, but Telegram asked to wait %d s before sending. Nothing was sent; the agent can ask again later.", p.RetryAfter)
 		}
-		s.editCard(ctx, r, note)
-		return
+		finish(nil, approval.Failed, string(raw), p.Code, note)
+	case isUncertain(result):
+		finish(nil, approval.Approved, string(raw), ActionUncertain, "⚠️ Approved, but Telegram did not say whether it arrived. Look in the chat before it is asked for again.")
+	default:
+		finish(nil, approval.Approved, string(raw), "", "✅ Approved and done."+doneWhere(result))
 	}
-	_ = s.Approvals.Finish(ctx, r.ID, approval.Approved, string(raw), "")
-	s.editCard(ctx, r, "✅ Approved and done."+doneWhere(result))
+}
+
+// isUncertain reports whether nobody knows if what was approved arrived.
+func isUncertain(result any) bool {
+	res, ok := result.(ActionResult)
+	return ok && res.State == ActionUncertain
 }
 
 // stillAsked is the last look before a call acts, and before each part of one
@@ -337,13 +436,40 @@ func (s *Service) editCard(ctx context.Context, r approval.Request, outcome stri
 	}
 }
 
-func (s *Service) expire(ctx context.Context, r approval.Request) {
-	if done, _ := s.Approvals.Decide(ctx, r.ID, approval.Expired, "no decision in time"); done {
-		var g Grant
-		_ = json.Unmarshal([]byte(r.Grant), &g)
-		s.audit("approval expired", g, engine.Account{Tenant: r.Tenant, User: r.Account}, ErrForbidden, "chat", r.Chat, "action", r.ID)
-		s.editCard(ctx, r, "⌛ Expired. Nothing was done.")
+// expire ends a request whose time is over, unless another call did.
+func (s *Service) expire(ctx context.Context, r approval.Request) error {
+	done, err := s.Approvals.Expire(ctx, r.ID)
+	if done {
+		r.State = approval.Expired
+		s.closeUnanswered(ctx, r)
 	}
+	return err
+}
+
+// closeUnanswered records that a request ended before the owner answered, and
+// says so on its card.
+func (s *Service) closeUnanswered(ctx context.Context, r approval.Request) {
+	var g Grant
+	_ = json.Unmarshal([]byte(r.Grant), &g)
+	cause := ErrForbidden
+	if r.Reason == approval.AccessEnded {
+		cause = ErrAccessEnded
+	}
+	s.audit("approval expired", g, engine.Account{Tenant: r.Tenant, User: r.Account}, cause, "chat", r.Chat, "action", r.ID)
+	s.editCard(ctx, r, cardOf(r))
+}
+
+// cardOf is what the card of a request says that ended unanswered.
+func cardOf(r approval.Request) string {
+	switch {
+	case r.State == approval.Expired:
+		return "⌛ Expired. Nothing was done."
+	case r.Reason == approval.AccessEnded:
+		return "🚫 Nothing was done: the access changed, and it asked for the same again. The new request has a card of its own."
+	case r.Reason == approval.AskedAgain:
+		return "🚫 Nothing was done: the same was asked for again. The newest request has a card of its own."
+	}
+	return "🚫 Nothing was done: this request is not waiting any more."
 }
 
 // carryOutTime bounds carrying out an approved write.
@@ -357,23 +483,30 @@ func (s *Service) SweepApprovals(ctx context.Context) {
 	}
 	if stuck, err := s.Approvals.Unfinished(ctx, s.Now().Add(-5*time.Minute)); err == nil {
 		for _, r := range stuck {
-			_ = s.Approvals.Finish(ctx, r.ID, approval.Failed, "", "interrupted")
+			if done, err := s.Approvals.Finish(ctx, r.ID, approval.Failed, "", "interrupted"); err != nil || !done {
+				continue
+			}
 			var g Grant
 			_ = json.Unmarshal([]byte(r.Grant), &g)
 			s.audit("approval approved", g, engine.Account{Tenant: r.Tenant, User: r.Account}, nil, "chat", r.Chat, "action", r.ID)
 			s.editCard(ctx, r, "⚠️ Approved, but the service stopped while sending. Check whether it arrived before asking again.")
 		}
 	}
-	if s.ApprovalsInSaved {
-		s.readSavedReplies(ctx)
+	// Posting a card takes less than this, also when it has to be taken back.
+	if err := s.Approvals.DropCardless(ctx, s.Now().Add(-time.Minute)); err != nil {
+		s.logWarn("approvals without a card not ended", "err", err)
 	}
-	ids, err := s.Approvals.Overdue(ctx)
+	if s.ApprovalsInSaved {
+		s.readAnswers(ctx)
+	}
+	late, err := s.Approvals.Overdue(ctx)
 	if err != nil {
+		s.logWarn("expired approvals not read", "err", err)
 		return
 	}
-	for _, id := range ids {
-		if r, err := s.Approvals.Get(ctx, id); err == nil {
-			s.expire(ctx, r)
+	for _, r := range late {
+		if err := s.expire(ctx, r); err != nil {
+			s.logWarn("approval not expired", "approval", r.ID, "err", err)
 		}
 	}
 }
@@ -410,8 +543,12 @@ func (s *Service) ApprovalStatus(ctx context.Context, g Grant, id string, second
 			return ApprovalView{}, err
 		}
 		if r.State == approval.Pending && !s.Now().Before(r.Expires) {
-			s.expire(ctx, r)
-			continue
+			if err := s.expire(ctx, r); err != nil {
+				return ApprovalView{}, err
+			}
+			if r, err = s.Approvals.Get(ctx, id); err != nil {
+				return ApprovalView{}, err
+			}
 		}
 		if r.State != approval.Pending || !time.Now().Before(deadline) {
 			v := ApprovalView{Request: r}
@@ -429,17 +566,11 @@ func (s *Service) ApprovalStatus(ctx context.Context, g Grant, id string, second
 }
 
 // asked reports whether the caller is the one that asked for an approval: the
-// same credential, not only the same name. One from before credentials were
-// kept can still be read by its name.
+// same credential, whatever its name. A request from before credentials were
+// kept is nobody's.
 func asked(ctx context.Context, g Grant, r approval.Request) bool {
-	if r.Tenant != g.Tenant {
-		return false
-	}
-	if r.Credential == "" {
-		return r.Caller == g.Name
-	}
 	p, _ := PrincipalFrom(ctx)
-	return p.Credential == r.Credential
+	return r.Tenant == g.Tenant && r.Credential != "" && p.Credential == r.Credential
 }
 
 // doneWhere says where an approved send went, for the card.
@@ -456,121 +587,35 @@ var (
 	noWords  = map[string]bool{"no": true, "n": true, "deny": true, "denied": true, "❌": true, "👎": true, "نه": true, "خیر": true}
 )
 
-// readSavedReplies looks in Saved Messages for the owner's answers to
-// the cards there: a reply to a card that says ok or no. A message Gramux
-// itself sent there never counts, so an agent cannot answer for the owner.
-func (s *Service) readSavedReplies(ctx context.Context) {
-	pending, err := s.Approvals.PendingCards(ctx)
-	if err != nil {
-		return
-	}
-	byChat := map[engine.Account]map[int]approval.Request{}
-	for _, r := range pending {
-		a := engine.Account{Tenant: r.Tenant, User: r.CardAccount}
-		if s.botCard(r) || r.CardMessage == 0 {
-			continue
-		}
-		if byChat[a] == nil {
-			byChat[a] = map[int]approval.Request{}
-		}
-		byChat[a][r.CardMessage] = r
-	}
-	for a, cards := range byChat {
-		oldest := 0
-		chat := ""
-		for id, r := range cards {
-			if oldest == 0 || id < oldest {
-				oldest = id
-			}
-			chat = r.CardChat
-		}
-		ms, err := s.Chats.ChatHistory(ctx, a, chat, engine.HistoryQuery{AfterID: oldest, Limit: 100})
-		if err != nil {
-			s.logWarn("approval replies not read", "account", a.String(), "err", err)
-			continue
-		}
-		for _, m := range ms {
-			r, isCard := cards[m.ReplyTo]
-			if !isCard || s.sentByGramux(a, m.ID) {
-				continue
-			}
-			word := strings.ToLower(strings.Trim(strings.TrimSpace(m.Text), ".!"))
-			switch {
-			case yesWords[word]:
-				delete(cards, m.ReplyTo)
-				s.decide(ctx, r, true)
-			case noWords[word]:
-				delete(cards, m.ReplyTo)
-				s.decide(ctx, r, false)
-			}
-		}
-	}
-}
-
-// noteSent remembers messages Gramux sent to an account's own chat.
-func (s *Service) noteSent(a engine.Account, chat string, ids ...int) {
-	if chat == "" || s.Bots[a] || chat != s.ownChatQuick(a) {
-		return
-	}
-	for _, id := range ids {
-		if id > 0 {
-			s.gramuxSent.Store(sentKey{a, id}, true)
-		}
-	}
-}
-
-func (s *Service) sentByGramux(a engine.Account, id int) bool {
-	_, ok := s.gramuxSent.Load(sentKey{a, id})
-	return ok
-}
-
-type sentKey struct {
-	a  engine.Account
-	id int
-}
-
-// ownChatQuick is the account's own chat, from what is known already.
-func (s *Service) ownChatQuick(a engine.Account) string {
-	if v, ok := s.aliases.Load(aliasKey{a, Me}); ok && !s.Bots[a] {
-		return v.(string)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	return s.ownChat(ctx, a)
-}
-
-// replyToCard says whether a write would answer an approval card in Saved
-// Messages; only the owner may.
-func (s *Service) replyToCard(ctx context.Context, a engine.Account, chat string, replyTo int) bool {
-	if !s.ApprovalsInSaved || replyTo == 0 || s.Approvals == nil || chat != s.ownChat(ctx, a) {
-		return false
-	}
-	pending, err := s.Approvals.PendingCards(ctx)
-	if err != nil {
-		return true // when in doubt, not
-	}
-	for _, r := range pending {
-		if r.Tenant == a.Tenant && r.CardAccount == a.User && r.CardMessage == replyTo {
-			return true
-		}
-	}
-	return false
-}
-
 // botCard says a request's card was sent by a bot, not to Saved Messages.
 func (s *Service) botCard(r approval.Request) bool {
 	card := engine.Account{Tenant: r.Tenant, User: r.CardAccount}
 	return s.BotWriter != nil && (card == s.ApprovalBots[r.Tenant] || s.Bots[card])
 }
 
-// OAuthDecider records the owner's answer to a client asking to connect.
+// Choice is a button of a consent card: an access that a remote client may
+// get, or with no access the owner's refusal. ID is random and the only thing
+// the button carries.
+type Choice struct{ ID, Access string }
+
+var (
+	// ErrChoiceGone means that a choice cannot be made any more: nobody knows
+	// it, its time is over, or the access is not what it was.
+	ErrChoiceGone = errors.New("app: the choice is no longer offered")
+	// ErrChoiceMade means that the request was answered before.
+	ErrChoiceMade = errors.New("app: the request was answered already")
+)
+
+// OAuthDecider records the owner's answer to a client asking to connect: a
+// choice of a tenant. It returns whether the request is approved or denied, and
+// the access that the client gets.
 type OAuthDecider interface {
-	Decide(ctx context.Context, id, nonce, access string) (string, error)
+	Decide(ctx context.Context, tenant, choice string) (status, access string, err error)
 }
 
 // AskOAuth asks the owner, through the owner bot, which access a remote
 // client gets, if any.
-func (s *Service) AskOAuth(ctx context.Context, id, nonce, client, redirect string, choices []string) error {
+func (s *Service) AskOAuth(ctx context.Context, client, redirect string, choices []Choice) error {
 	bot, has := s.OwnerBots[s.OAuthTenant]
 	if !has || s.BotWriter == nil || s.BotStore == nil {
 		return fmt.Errorf("%w: no owner bot is running", ErrUnsupported)
@@ -584,44 +629,58 @@ func (s *Service) AskOAuth(ctx context.Context, id, nonce, client, redirect stri
 		host = u.Host
 	}
 	var rows [][]engine.OutButton
-	for i, name := range choices {
-		rows = append(rows, []engine.OutButton{{Text: "🔑 Give access " + name, Data: fmt.Sprintf("%so:%d:%s:%s", approvalPrefix, i, id, nonce)}})
+	for _, c := range choices {
+		text := "❌ Deny"
+		if c.Access != "" {
+			text = "🔑 Give access " + c.Access
+		}
+		rows = append(rows, []engine.OutButton{{Text: text, Data: engine.ApprovalPrefix + "c:" + c.ID}})
 	}
-	rows = append(rows, []engine.OutButton{{Text: "❌ Deny", Data: fmt.Sprintf("%so:-:%s:%s", approvalPrefix, id, nonce)}})
 	text := fmt.Sprintf("🔌 %s asks to connect to your Telegram through Gramux.\nIt will return to %s.\n\nOnly approve if you started this yourself, just now. Choose the access it gets, or deny. The request lapses in five minutes.", client, host)
-	_, err = s.BotWriter.SendTo(ctx, bot, owner, cardRandomID(id+nonce), text, engine.SendOptions{Buttons: rows})
+	_, err = s.BotWriter.SendTo(ctx, bot, owner, randomID(), text, engine.SendOptions{Buttons: rows})
 	return err
 }
 
-func (s *Service) oauthPress(ctx context.Context, bot engine.Account, p botstore.Press, choice, id, nonce string) {
-	if s.OAuth == nil || bot.Tenant != s.OAuthTenant || bot != s.OwnerBots[s.OAuthTenant] {
+// consentPress takes a press on a consent card from the owner of the bot that
+// showed it.
+func (s *Service) consentPress(ctx context.Context, bot engine.Account, owner string, p botstore.Press, parts []string) {
+	if s.OAuth == nil || bot.Tenant != s.OAuthTenant {
 		return
 	}
-	owner, paired, err := s.BotStore.Owner(ctx, bot)
-	if err != nil || !paired || p.FromID != owner {
-		s.logWarn("oauth press ignored: not the owner", "from", p.FromID)
+	var status, access string
+	var err error
+	switch {
+	case len(parts) == 2 && parts[0] == "c":
+		status, access, err = s.OAuth.Decide(ctx, bot.Tenant, parts[1])
+	case parts[0] == "o":
+		err = ErrChoiceGone // a card of an older build, whose buttons were numbered
+	default:
 		return
 	}
-	access := ""
-	if choice != "-" {
-		i, err := strconv.Atoi(choice)
-		if err != nil || i < 0 || i >= len(s.OAuthAccesses) {
-			return
-		}
-		access = s.OAuthAccesses[i]
-	}
-	status, err := s.OAuth.Decide(ctx, id, nonce, access)
 	text := "❌ Denied. The client was not connected."
 	switch {
+	case errors.Is(err, ErrChoiceMade):
+		return // the card says what was decided
+	case errors.Is(err, ErrChoiceGone):
+		text = "⚠️ Not connected: this request is over, or what it offered has changed. Start again from the client."
 	case err != nil:
-		text = "⚠️ Not done: " + err.Error()
+		s.answerLost(ctx, bot, owner, err)
+		return
 	case status == "approved":
 		text = "✅ Connected with access " + access + ". Revoke it any time with gramux oauth revoke."
 	}
 	if err := s.BotWriter.BotEdit(ctx, bot, owner, p.Message, text, nil, nil); err != nil {
 		s.logWarn("oauth card not updated", "err", err)
 	}
-	s.logInfo("oauth decided", "request", id, "access", access, "status", status)
+	s.logInfo("oauth decided", "access", access, "status", status)
+}
+
+// randomID is an identifier for a message of the service's own, which is not
+// sent again.
+func randomID() int64 {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return int64(binary.BigEndian.Uint64(b[:]) >> 1)
 }
 
 func (s *Service) logInfo(msg string, args ...any) {
@@ -638,8 +697,10 @@ func (s *Service) clientRequest(ctx context.Context, g Grant, id string) (approv
 	}
 	r, err := s.Approvals.Get(ctx, id)
 	switch {
-	case err != nil:
+	case errors.Is(err, approval.ErrNotFound):
 		return approval.Request{}, ErrNotFound
+	case err != nil:
+		return approval.Request{}, err
 	case !asked(ctx, g, r):
 		return approval.Request{}, ErrForbidden
 	case r.State != approval.Pending || !s.Now().Before(r.Expires):
@@ -676,6 +737,9 @@ func (s *Service) DecideAsClient(ctx context.Context, g Grant, id string, yes bo
 	if err != nil {
 		return ApprovalView{}, err
 	}
-	s.decide(ctx, r, yes)
+	// What was approved is carried out also if the client goes away now.
+	if err := s.decide(context.WithoutCancel(ctx), r, yes); err != nil {
+		return ApprovalView{}, fmt.Errorf("%w: the answer could not be saved: %w", engine.ErrNotSent, err)
+	}
 	return s.ApprovalStatus(ctx, g, id, 0)
 }

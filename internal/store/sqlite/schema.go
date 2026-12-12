@@ -165,16 +165,32 @@ CREATE TABLE approval (
 	card_account TEXT NOT NULL DEFAULT '', card_chat TEXT NOT NULL DEFAULT '', card_msg INTEGER NOT NULL DEFAULT 0,
 	credential TEXT NOT NULL DEFAULT '', grant_digest TEXT NOT NULL DEFAULT ''
 );
+CREATE UNIQUE INDEX approval_waiting ON approval (tenant, credential, payload_hash) WHERE state = 'pending';
+-- What the service sent to a person's own chat, where approval cards are
+-- answered, and how far the answers there were read.
+CREATE TABLE saved_sent (
+	user_id INTEGER NOT NULL, msg_id INTEGER NOT NULL,
+	PRIMARY KEY (user_id, msg_id)
+) WITHOUT ROWID;
+CREATE TABLE saved_read (
+	user_id INTEGER PRIMARY KEY, msg_id INTEGER NOT NULL
+);
 CREATE TABLE oauth_client (
 	id TEXT PRIMARY KEY, name TEXT NOT NULL, redirect_uris TEXT NOT NULL, created INTEGER NOT NULL
 );
 CREATE TABLE oauth_request (
-	id TEXT PRIMARY KEY, nonce TEXT NOT NULL, client TEXT NOT NULL, redirect_uri TEXT NOT NULL,
+	id TEXT PRIMARY KEY, client TEXT NOT NULL, redirect_uri TEXT NOT NULL,
 	challenge TEXT NOT NULL, state TEXT NOT NULL DEFAULT '', access TEXT NOT NULL DEFAULT '',
 	status TEXT NOT NULL, code TEXT NOT NULL DEFAULT '', expires INTEGER NOT NULL,
 	family TEXT NOT NULL DEFAULT '', access_credential TEXT NOT NULL DEFAULT '', grant_digest TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX oauth_request_code ON oauth_request (code);
+-- The buttons of a consent card, by the random id that each carries.
+CREATE TABLE oauth_choice (
+	id TEXT PRIMARY KEY, request TEXT NOT NULL, tenant TEXT NOT NULL, access TEXT NOT NULL,
+	access_credential TEXT NOT NULL, grant_digest TEXT NOT NULL
+);
+CREATE INDEX oauth_choice_request ON oauth_choice (request);
 CREATE TABLE oauth_token (
 	hash TEXT PRIMARY KEY, kind TEXT NOT NULL, client TEXT NOT NULL, access TEXT NOT NULL,
 	expires INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0,

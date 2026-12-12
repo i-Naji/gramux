@@ -2,8 +2,6 @@ package app
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"regexp"
@@ -333,9 +331,7 @@ func (s *Service) OwnerStatus(ctx context.Context, g Grant, in StatusRequest) (v
 		}
 		// The message is gone or too old to edit: a new one takes its place.
 	}
-	var b [8]byte
-	_, _ = rand.Read(b[:])
-	msgID, err = s.BotWriter.SendTo(ctx, c.a, owner, int64(binary.BigEndian.Uint64(b[:])>>1), parts[0].Text, engine.SendOptions{Entities: parts[0].Entities})
+	msgID, err = s.BotWriter.SendTo(ctx, c.a, owner, randomID(), parts[0].Text, engine.SendOptions{Entities: parts[0].Entities})
 	if err != nil {
 		return StatusView{}, err
 	}

@@ -147,3 +147,20 @@ func TestANameThatIsNotABotIsNotLookedUpAgainAtOnce(t *testing.T) {
 		t.Errorf("the second account looked the name up %d times, want 1", n)
 	}
 }
+
+// The service's own cards are answered by a person. Which bot shows the button
+// does not matter: what it carries does.
+func TestAButtonOfAnApprovalCardIsNotPressed(t *testing.T) {
+	l := lane(t, filepath.Join(t.TempDir(), "svc.db"))
+	srv := l.Servers[t1]
+	id := srv.BotSays("Approval needed", "approve", "login")
+	if info, err := l.Engine.ResolveBot(ctx, t1, "@shop_bot"); err != nil || info.ID != "user:7777" {
+		t.Errorf("the bot: %+v %v", info, err)
+	}
+	if _, err := l.Engine.PressButton(ctx, t1, "@shop_bot", id, 0, 0, "✅ Approve"); !errors.Is(err, engine.ErrReserved) {
+		t.Errorf("the press: %v", err)
+	}
+	if n := srv.Calls()["bot_callback"]; n != 0 {
+		t.Errorf("%d presses reached the bot", n)
+	}
+}

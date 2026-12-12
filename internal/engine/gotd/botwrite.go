@@ -162,7 +162,10 @@ func (l *Live) BotEdit(ctx context.Context, a engine.Account, chatID string, msg
 	return nil
 }
 
-// DeleteMessages deletes messages in a chat of the bot.
+// DeleteMessages deletes messages in a chat of the bot. Outside channels a
+// deletion names no chat: the numbers are shared by all chats of the bot, and
+// the owner's approval cards may be among them. There it deletes only what is
+// on record as sent by the bot to this chat, and nothing if one of them is not.
 func (l *Live) DeleteMessages(ctx context.Context, a engine.Account, chatID string, ids []int) error {
 	b, err := l.connectedBot(a)
 	if err != nil {
@@ -172,7 +175,20 @@ func (l *Live) DeleteMessages(ctx context.Context, a engine.Account, chatID stri
 	if err != nil {
 		return err
 	}
-	if ch, ok := peer.(*tg.InputPeerChannel); ok {
+	ch, isChannel := peer.(*tg.InputPeerChannel)
+	if !isChannel {
+		if l.BotStore == nil {
+			return fmt.Errorf("%w: what the bot sent is not on record", engine.ErrRejected)
+		}
+		other, err := l.BotStore.NotSent(ctx, a, chatID, ids)
+		if err != nil {
+			return fmt.Errorf("%w: %w", engine.ErrNotSent, err)
+		}
+		if len(other) > 0 {
+			return fmt.Errorf("%w: the bot has no record of sending %v to %s, so nothing was deleted", engine.ErrRejected, other, chatID)
+		}
+	}
+	if isChannel {
 		_, err = b.api.ChannelsDeleteMessages(ctx, &tg.ChannelsDeleteMessagesRequest{
 			Channel: &tg.InputChannel{ChannelID: ch.ChannelID, AccessHash: ch.AccessHash}, ID: ids})
 	} else {

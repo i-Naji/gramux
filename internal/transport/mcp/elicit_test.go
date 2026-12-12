@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -17,7 +16,7 @@ import (
 func gatedWorld(t *testing.T, byClient bool) *World {
 	t.Helper()
 	w := New(t)
-	w.Service.Approvals = approval.New(w.DB, time.Now)
+	w.Service.Approvals = approval.New(w.DB, w.Service.Now)
 	w.Service.ApprovalsInSaved, w.Service.ApprovalsByClient = true, byClient
 	w.Engine.ExtraChats = append(w.Engine.ExtraChats, engine.Chat{ID: "user:500", Kind: "user", Title: "Saved Messages"})
 	w.Grants["gated-token"] = app.Grant{Name: "gated", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats, app.ScopeSend},

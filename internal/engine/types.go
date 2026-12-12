@@ -198,8 +198,14 @@ type CallbackAnswer struct {
 	NoAnswer bool `json:"no_answer,omitempty"`
 }
 
+// ApprovalPrefix starts the data of the buttons of the service's own cards,
+// with which the owner approves what agents ask for.
+const ApprovalPrefix = "apv:"
+
 // BotInfo names a bot.
 type BotInfo struct {
+	// ID is the account's chat with the bot, "user:N".
+	ID       string `json:"id"`
 	Username string `json:"username"` // "@name", lower case
 	Title    string `json:"title,omitempty"`
 }

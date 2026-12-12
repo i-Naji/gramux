@@ -47,7 +47,7 @@ func (e *Engine) ResolveBot(_ context.Context, a engine.Account, username string
 	if _, err := e.bot(a, "resolve_bot", strings.ToLower(username)); err != nil {
 		return engine.BotInfo{}, err
 	}
-	return engine.BotInfo{Username: botscript.Username, Title: botscript.Title}, nil
+	return engine.BotInfo{ID: "user:7777", Username: botscript.Username, Title: botscript.Title}, nil
 }
 
 func chatMessage(m botscript.Message) engine.ChatMessage {
@@ -128,6 +128,8 @@ func (e *Engine) PressButton(_ context.Context, a engine.Account, bot string, ms
 		switch {
 		case b.Text != expect:
 			return engine.CallbackAnswer{}, fmt.Errorf("%w: the button there now reads %q", engine.ErrRejected, b.Text)
+		case strings.HasPrefix(b.Data, engine.ApprovalPrefix):
+			return engine.CallbackAnswer{}, engine.ErrReserved
 		case b.Data == "":
 			return engine.CallbackAnswer{}, fmt.Errorf("%w: %q is not a callback button", engine.ErrRejected, b.Text)
 		}

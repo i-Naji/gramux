@@ -25,6 +25,8 @@ type world struct {
 	srv   *oauth.Server
 	http  *httptest.Server
 	asked []oauth.Request
+	// choices are those of each request, by its id.
+	choices map[string][]app.Choice
 
 	mu     sync.Mutex
 	offers []app.Principal
@@ -57,13 +59,28 @@ func newWorld(t *testing.T) *world {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	w := &world{now: time.Now(), offers: []app.Principal{access("claude", "1"), access("reader", "2")}}
+	w := &world{now: time.Now(), choices: map[string][]app.Choice{}, offers: []app.Principal{access("claude", "1"), access("reader", "2")}}
 	w.srv = &oauth.Server{DB: db, Issuer: "https://gramux.example", Accesses: w.offered,
 		Now: func() time.Time { return w.now },
-		Ask: func(_ context.Context, r oauth.Request, _ []string) error { w.asked = append(w.asked, r); return nil }}
+		Ask: func(_ context.Context, r oauth.Request, choices []app.Choice) error {
+			w.asked = append(w.asked, r)
+			w.choices[r.ID] = choices
+			return nil
+		}}
 	w.http = httptest.NewServer(w.srv.Handler())
 	t.Cleanup(w.http.Close)
 	return w
+}
+
+// choose presses the button of a request for an access, or the one to deny.
+func (w *world) choose(r oauth.Request, access string) (string, error) {
+	for _, c := range w.choices[r.ID] {
+		if c.Access == access {
+			st, _, err := w.srv.Decide(context.Background(), "T", c.ID)
+			return st, err
+		}
+	}
+	return "", errors.New("there is no such button")
 }
 
 var noRedirect = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -128,14 +145,22 @@ func TestAClientConnectsOnceTheOwnerChoosesAnAccess(t *testing.T) {
 	if st, _ := w.status(t, req.ID); st != "waiting" {
 		t.Fatalf("before the owner answers: %s", st)
 	}
-	if _, err := w.srv.Decide(ctx, req.ID, "wrong", "claude"); err == nil {
-		t.Error("an answer without the card's nonce counted")
+	for _, id := range []string{"", "0", req.ID, w.choices[req.ID][0].ID + "x"} {
+		if _, _, err := w.srv.Decide(ctx, "T", id); !errors.Is(err, app.ErrChoiceGone) {
+			t.Errorf("a press of %q: %v", id, err)
+		}
 	}
-	if _, err := w.srv.Decide(ctx, req.ID, req.Nonce, "owner"); err == nil {
+	if _, _, err := w.srv.Decide(ctx, "T2", w.choices[req.ID][0].ID); !errors.Is(err, app.ErrChoiceGone) {
+		t.Errorf("the owner of another tenant: %v", err)
+	}
+	if _, err := w.choose(req, "owner"); err == nil {
 		t.Error("an access not offered was given")
 	}
-	if st, err := w.srv.Decide(ctx, req.ID, req.Nonce, "claude"); err != nil || st != "approved" {
+	if st, err := w.choose(req, "claude"); err != nil || st != "approved" {
 		t.Fatalf("decide: %s %v", st, err)
+	}
+	if _, err := w.choose(req, "reader"); !errors.Is(err, app.ErrChoiceMade) {
+		t.Errorf("a second answer: %v", err)
 	}
 	st, redirect := w.status(t, req.ID)
 	u, _ := url.Parse(redirect)
@@ -179,15 +204,14 @@ func TestAClientConnectsOnceTheOwnerChoosesAnAccess(t *testing.T) {
 
 func TestDeniedWrongVerifierAndUnknownRedirect(t *testing.T) {
 	w := newWorld(t)
-	ctx := context.Background()
 	client := w.register(t)
 	req := w.authorize(t, client)
-	_, _ = w.srv.Decide(ctx, req.ID, req.Nonce, "")
+	_, _ = w.choose(req, "")
 	if st, redirect := w.status(t, req.ID); st != "denied" || !strings.Contains(redirect, "error=access_denied") {
 		t.Errorf("denied: %s %s", st, redirect)
 	}
 	req = w.authorize(t, client)
-	_, _ = w.srv.Decide(ctx, req.ID, req.Nonce, "reader")
+	_, _ = w.choose(req, "reader")
 	_, redirect := w.status(t, req.ID)
 	u, _ := url.Parse(redirect)
 	if c, _ := w.token(url.Values{"grant_type": {"authorization_code"}, "code": {u.Query().Get("code")}, "client_id": {client},

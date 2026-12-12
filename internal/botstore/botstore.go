@@ -110,6 +110,24 @@ func (s *Store) Delete(ctx context.Context, a engine.Account, chat string, ids [
 	return nil
 }
 
+// NotSent returns those of ids that are not on record as messages the bot sent
+// to the chat and that are still there.
+func (s *Store) NotSent(ctx context.Context, a engine.Account, chat string, ids []int) ([]int, error) {
+	var other []int
+	for _, id := range ids {
+		var sent bool
+		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM bot_message
+			WHERE tenant = ? AND account = ? AND chat = ? AND msg_id = ? AND out = 1 AND deleted = 0)`,
+			a.Tenant, a.User, chat, id).Scan(&sent); err != nil {
+			return nil, err
+		}
+		if !sent {
+			other = append(other, id)
+		}
+	}
+	return other, nil
+}
+
 func (s *Store) prune(ctx context.Context) {
 	s.pruneMu.Lock()
 	defer s.pruneMu.Unlock()

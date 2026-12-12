@@ -215,6 +215,9 @@ func (s *Service) ChatSendFile(ctx context.Context, g Grant, account, chat strin
 	if err != nil {
 		return ActionResult{}, err
 	}
+	if err := s.reserved(ctx, c.a, chat, nil, in.ReplyTo); err != nil {
+		return ActionResult{}, err
+	}
 	switch {
 	case units(in.Caption) > maxCaption:
 		return ActionResult{}, bad("caption", "is longer than Telegram's limit of %d", maxCaption)
@@ -245,8 +248,12 @@ func (s *Service) ChatSendFile(ctx context.Context, g Grant, account, chat strin
 		if err != nil {
 			return ActionResult{}, err
 		}
-		msgID, err := s.writer(c.a).SendFile(ctx, c.a, chat, id, up[0], in.Caption, o)
-		return ActionResult{MessageID: msgID, ScheduledFor: in.SendAt}, err
+		sent := ActionResult{ScheduledFor: in.SendAt}
+		err = s.inChat(ctx, c.a, chat, nil, in.ReplyTo, func(ctx context.Context) (_ []int, err error) {
+			sent.MessageID, err = s.writer(c.a).SendFile(ctx, c.a, chat, id, up[0], in.Caption, o)
+			return sentNow(in.SendAt, sent.MessageID), err
+		})
+		return sent, err
 	})
 }
 

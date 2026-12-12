@@ -82,6 +82,15 @@ func (s *Service) Admin(ctx context.Context, g Grant, account string, op engine.
 	if err := checkAdmin(g, op, info); err != nil {
 		return AdminResult{}, err
 	}
+	if info.write {
+		// The chat it acts in, and the person or bot it is about: blocking the
+		// bot that asks, or renaming it, hides its cards.
+		for _, chat := range []string{op.Chat, op.User} {
+			if err := s.reserved(ctx, a, chat, nil, 0); err != nil {
+				return AdminResult{}, err
+			}
+		}
+	}
 	admin, ok := s.Chats.(engine.Admin)
 	if !ok {
 		return AdminResult{}, ErrUnsupported

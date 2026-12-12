@@ -14,7 +14,8 @@ import (
 
 var _ engine.MessageEditor = (*Engine)(nil)
 
-// EditMessage implements engine.MessageEditor with messages.editMessage.
+// EditMessage implements engine.MessageEditor with messages.editMessage. A
+// message that is not in the chat is ErrNotFound.
 func (e *Engine) EditMessage(ctx context.Context, a engine.Account, chatID string, msgID int, text string) error {
 	return e.EditFormatted(ctx, a, chatID, msgID, text, nil)
 }
@@ -24,6 +25,13 @@ func (e *Engine) EditFormatted(ctx context.Context, a engine.Account, chatID str
 	c, in, err := e.target(ctx, a, chatID)
 	if err != nil {
 		return err
+	}
+	if _, channel := in.(*tg.InputPeerChannel); !channel {
+		// Outside channels the number alone says which message it is.
+		ns, id, _ := ParseChatID(chatID)
+		if _, err := c.chatMessage(ctx, ns, id, msgID); err != nil {
+			return err
+		}
 	}
 	req := &tg.MessagesEditMessageRequest{Peer: in, ID: msgID}
 	req.SetMessage(text)

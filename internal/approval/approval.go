@@ -1,7 +1,7 @@
 // Package approval keeps writes that wait for the owner's approval. A
 // request is stored with the hash of its exact payload and a secret nonce
-// that only the approval card carries; once decided, its payload is
-// cleared and only the outcome stays.
+// that only the approval card carries. Its payload is kept until it is
+// denied, expires or has been carried out; then only the outcome stays.
 package approval
 
 import (
@@ -19,10 +19,19 @@ import (
 // States of a request.
 const (
 	Pending  = "pending"
-	Approved = "approved" // carried out; see Result
-	Failed   = "failed"   // approved, but carrying it out failed
+	Approved = "approved" // being carried out, or done: see Result
+	Failed   = "failed"   // approved, but carrying it out failed; or ended unanswered
 	Denied   = "denied"
 	Expired  = "expired"
+)
+
+// Reasons of requests that ended without an answer.
+const (
+	// AccessEnded: the access that asked is no longer what it was.
+	AccessEnded = "access_ended"
+	// AskedAgain: an equal, newer request took its place in an upgrade. Its
+	// card does not say so yet.
+	AskedAgain = "asked_again"
 )
 
 // Request is a write waiting for, or decided by, the owner.
@@ -33,7 +42,7 @@ type Request struct {
 	Caller      string    `json:"caller"`
 	Action      string    `json:"action"` // send, edit, delete, react
 	Chat        string    `json:"chat"`
-	Payload     string    `json:"-"` // the request, until decided
+	Payload     string    `json:"-"` // the request, until it is over
 	PayloadHash string    `json:"-"`
 	Grant       string    `json:"-"` // the caller's grant, to carry it out
 	Nonce       string    `json:"-"`
@@ -69,42 +78,15 @@ func random(n int) string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-// Add stores a new pending request, giving it an id and a nonce.
-func (s *Store) Add(ctx context.Context, r Request) (Request, error) {
-	id := make([]byte, 5)
-	if _, err := rand.Read(id); err != nil {
-		return Request{}, err
-	}
-	r.ID, r.Nonce, r.State, r.Created = hex.EncodeToString(id), random(12), Pending, s.now()
-	_, err := s.db.ExecContext(ctx, `INSERT INTO approval (id, tenant, account, caller, action, chat, payload, payload_hash,
-		grant_json, nonce, state, created, expires, credential, grant_digest) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.ID, r.Tenant, r.Account, r.Caller, r.Action, r.Chat, r.Payload, r.PayloadHash, r.Grant, r.Nonce, r.State,
-		r.Created.Unix(), r.Expires.Unix(), r.Credential, r.GrantDigest)
-	return r, err
-}
+const columns = `id, tenant, account, caller, action, chat, payload, payload_hash, grant_json, nonce,
+	state, result, reason, created, expires, decided, card_account, card_chat, card_msg, credential, grant_digest`
 
-// Card records where the approval card was posted.
-func (s *Store) Card(ctx context.Context, id, account, chat string, msg int) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE approval SET card_account = ?, card_chat = ?, card_msg = ? WHERE id = ?`, account, chat, msg, id)
-	return err
-}
-
-// ErrNotFound means there is no such request.
-var ErrNotFound = errors.New("approval: no such request")
-
-// Get returns a request.
-func (s *Store) Get(ctx context.Context, id string) (Request, error) {
+func scan(row interface{ Scan(dest ...any) error }) (Request, error) {
 	var r Request
 	var created, expires, decided int64
-	err := s.db.QueryRowContext(ctx, `SELECT id, tenant, account, caller, action, chat, payload, payload_hash, grant_json, nonce,
-		state, result, reason, created, expires, decided, card_account, card_chat, card_msg, credential, grant_digest FROM approval WHERE id = ?`, id).Scan(
-		&r.ID, &r.Tenant, &r.Account, &r.Caller, &r.Action, &r.Chat, &r.Payload, &r.PayloadHash, &r.Grant, &r.Nonce,
+	if err := row.Scan(&r.ID, &r.Tenant, &r.Account, &r.Caller, &r.Action, &r.Chat, &r.Payload, &r.PayloadHash, &r.Grant, &r.Nonce,
 		&r.State, &r.Result, &r.Reason, &created, &expires, &decided, &r.CardAccount, &r.CardChat, &r.CardMessage,
-		&r.Credential, &r.GrantDigest)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Request{}, ErrNotFound
-	}
-	if err != nil {
+		&r.Credential, &r.GrantDigest); err != nil {
 		return Request{}, err
 	}
 	r.Created, r.Expires = time.Unix(created, 0).UTC(), time.Unix(expires, 0).UTC()
@@ -114,11 +96,150 @@ func (s *Store) Get(ctx context.Context, id string) (Request, error) {
 	return r, nil
 }
 
-// Decide moves a pending request to a state, once: it reports false when the
-// request was already decided. The payload is cleared.
-func (s *Store) Decide(ctx context.Context, id, state, reason string) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE approval SET state = ?, reason = ?, decided = ?, payload = '' WHERE id = ? AND state = ?`,
-		state, reason, s.now().Unix(), id, Pending)
+// list are the requests that fit a condition.
+func (s *Store) list(ctx context.Context, where string, args ...any) ([]Request, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+columns+` FROM approval WHERE `+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Request
+	for rows.Next() {
+		r, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// Ask makes a request wait, or returns the one that waits already for the same
+// write of the same credential; made says which. One that cannot be approved
+// any more, because its time is over or because the credential was allowed
+// something else then, ends in the same step and is returned as ended.
+func (s *Store) Ask(ctx context.Context, r Request) (got Request, made bool, ended *Request, err error) {
+	id := make([]byte, 5)
+	if _, err := rand.Read(id); err != nil {
+		return Request{}, false, nil, err
+	}
+	r.ID, r.Nonce = hex.EncodeToString(id), random(12)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Request{}, false, nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := s.now().Unix()
+	insert := func() (Request, error) {
+		// An update that changes nothing makes the statement return the row
+		// that is in the way.
+		return scan(tx.QueryRowContext(ctx, `INSERT INTO approval (id, tenant, account, caller, action, chat, payload, payload_hash,
+			grant_json, nonce, state, created, expires, credential, grant_digest) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
+			ON CONFLICT (tenant, credential, payload_hash) WHERE state = 'pending' DO UPDATE SET state = state RETURNING `+columns,
+			r.ID, r.Tenant, r.Account, r.Caller, r.Action, r.Chat, r.Payload, r.PayloadHash, r.Grant, r.Nonce,
+			now, r.Expires.Unix(), r.Credential, r.GrantDigest))
+	}
+	if got, err = insert(); err != nil {
+		return Request{}, false, nil, err
+	}
+	over := got.Expires.Unix() <= now
+	if got.ID != r.ID && (over || got.GrantDigest != r.GrantDigest) {
+		old := got
+		old.State, old.Reason, old.Payload = Failed, AccessEnded, ""
+		if over {
+			old.State, old.Reason = Expired, tooLate
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE approval SET state = ?, reason = ?, decided = ?, payload = '' WHERE id = ?`, old.State, old.Reason, now, old.ID); err != nil {
+			return Request{}, false, nil, err
+		}
+		if got, err = insert(); err != nil {
+			return Request{}, false, nil, err
+		}
+		ended = &old
+	}
+	if err := tx.Commit(); err != nil {
+		return Request{}, false, nil, err
+	}
+	return got, got.ID == r.ID, ended, nil
+}
+
+// Card records where the approval card was posted, and returns the request as
+// it is then: it can be decided already.
+func (s *Store) Card(ctx context.Context, id, account, chat string, msg int) (Request, error) {
+	return scan(s.db.WriteRowContext(ctx, `UPDATE approval SET card_account = ?, card_chat = ?, card_msg = ? WHERE id = ? RETURNING `+columns, account, chat, msg, id))
+}
+
+// ErrNotFound means there is no such request.
+var ErrNotFound = errors.New("approval: no such request")
+
+// Get returns a request.
+func (s *Store) Get(ctx context.Context, id string) (Request, error) {
+	r, err := scan(s.db.QueryRowContext(ctx, `SELECT `+columns+` FROM approval WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Request{}, ErrNotFound
+	}
+	return r, err
+}
+
+// A request that waits is decided by Approve, Deny or Expire and by nothing
+// else. Each is one statement that looks at the state and the time itself, so
+// of several at once one changes it. They report whether this call did: only
+// its caller acts on the decision.
+
+// Approve approves a request whose time is not over and returns it, with the
+// payload that is to be carried out.
+func (s *Store) Approve(ctx context.Context, id string) (Request, bool, error) {
+	now := s.now().Unix()
+	r, err := scan(s.db.WriteRowContext(ctx, `UPDATE approval SET state = 'approved', decided = ?
+		WHERE id = ? AND state = 'pending' AND expires > ? RETURNING `+columns, now, id, now))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Request{}, false, nil
+	}
+	return r, err == nil, err
+}
+
+// Deny drops a request whose time is not over.
+func (s *Store) Deny(ctx context.Context, id string) (bool, error) {
+	now := s.now().Unix()
+	return s.change(ctx, `UPDATE approval SET state = 'denied', reason = 'the owner denied it', decided = ?, payload = ''
+		WHERE id = ? AND state = 'pending' AND expires > ?`, now, id, now)
+}
+
+const tooLate = "no decision in time"
+
+// Expire drops a request whose time is over.
+func (s *Store) Expire(ctx context.Context, id string) (bool, error) {
+	now := s.now().Unix()
+	return s.change(ctx, `UPDATE approval SET state = 'expired', reason = ?, decided = ?, payload = ''
+		WHERE id = ? AND state = 'pending' AND expires <= ?`, tooLate, now, id, now)
+}
+
+// Drop ends a request that was never put before the owner.
+func (s *Store) Drop(ctx context.Context, id string) (bool, error) {
+	return s.change(ctx, `UPDATE approval SET state = 'failed', reason = ?, decided = ?, payload = ''
+		WHERE id = ? AND state = 'pending'`, noCard, s.now().Unix(), id)
+}
+
+// noCard is the reason of a request that was never put before the owner.
+const noCard = "the approval card could not be sent"
+
+// DropCardless ends the requests made before a time that have no card on
+// record: the service stopped before it posted them.
+func (s *Store) DropCardless(ctx context.Context, before time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE approval SET state = 'failed', reason = ?, decided = ?, payload = ''
+		WHERE state = 'pending' AND card_msg = 0 AND created <= ?`, noCard, s.now().Unix(), before.Unix())
+	return err
+}
+
+// Finish records what carrying out an approved request gave. The first
+// outcome stands.
+func (s *Store) Finish(ctx context.Context, id, state, result, reason string) (bool, error) {
+	return s.change(ctx, `UPDATE approval SET state = ?, result = ?, reason = ?, payload = ''
+		WHERE id = ? AND state = 'approved' AND result = '' AND reason = ''`, state, result, reason, id)
+}
+
+func (s *Store) change(ctx context.Context, query string, args ...any) (bool, error) {
+	res, err := s.db.ExecContext(ctx, query, args...)
 	if err != nil {
 		return false, err
 	}
@@ -126,94 +247,59 @@ func (s *Store) Decide(ctx context.Context, id, state, reason string) (bool, err
 	return n == 1, err
 }
 
-// Finish records what carrying out an approved request gave.
-func (s *Store) Finish(ctx context.Context, id, state, result, reason string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE approval SET state = ?, result = ?, reason = ? WHERE id = ?`, state, result, reason, id)
-	return err
-}
-
-// Overdue returns pending requests past their expiry.
-func (s *Store) Overdue(ctx context.Context) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM approval WHERE state = ? AND expires <= ?`, Pending, s.now().Unix())
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
-}
-
-// Waiting finds the pending request of a credential for the same payload,
-// made when it was allowed the same.
-func (s *Store) Waiting(ctx context.Context, tenant, credential, digest, hash string) (Request, bool, error) {
-	var id string
-	err := s.db.QueryRowContext(ctx, `SELECT id FROM approval WHERE tenant = ? AND credential = ? AND grant_digest = ? AND payload_hash = ? AND state = ? AND expires > ?`,
-		tenant, credential, digest, hash, Pending, s.now().Unix()).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Request{}, false, nil
-	}
-	if err != nil {
-		return Request{}, false, err
-	}
-	r, err := s.Get(ctx, id)
-	return r, err == nil, err
+// Overdue returns the requests that wait although their time is over.
+func (s *Store) Overdue(ctx context.Context) ([]Request, error) {
+	return s.list(ctx, `state = 'pending' AND expires <= ?`, s.now().Unix())
 }
 
 // Unfinished returns approved requests decided before a time that have no
 // outcome: the service stopped while carrying them out.
 func (s *Store) Unfinished(ctx context.Context, before time.Time) ([]Request, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM approval WHERE state = ? AND result = '' AND reason = '' AND decided > 0 AND decided < ?`,
-		Approved, before.Unix())
-	if err != nil {
-		return nil, err
-	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	var out []Request
-	for _, id := range ids {
-		if r, err := s.Get(ctx, id); err == nil {
-			out = append(out, r)
-		}
-	}
-	return out, rows.Err()
+	return s.list(ctx, `state = 'approved' AND result = '' AND reason = '' AND decided > 0 AND decided < ?`, before.Unix())
 }
 
 // PendingCards are the requests waiting for an answer whose card was sent.
 func (s *Store) PendingCards(ctx context.Context) ([]Request, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM approval WHERE state = ? AND card_msg > 0`, Pending)
-	if err != nil {
-		return nil, err
-	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	var out []Request
+	return s.list(ctx, `state = 'pending' AND card_msg > 0`)
+}
+
+// Cards in a person's own chat are answered by a reply, in the same chat that
+// agents may write to. The records below tell the two apart. They go by the
+// Telegram user: several accounts can be one person.
+
+// KeepSent records messages that the service sent to a person's own chat.
+func (s *Store) KeepSent(ctx context.Context, user int64, ids ...int) error {
 	for _, id := range ids {
-		if r, err := s.Get(ctx, id); err == nil {
-			out = append(out, r)
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO saved_sent (user_id, msg_id) VALUES (?, ?) ON CONFLICT DO NOTHING`, user, id); err != nil {
+			return err
 		}
 	}
-	return out, rows.Err()
+	return nil
+}
+
+// SentByUs reports whether the service sent a message of a person's own chat:
+// for an agent's call, or as a part of a research result.
+func (s *Store) SentByUs(ctx context.Context, user int64, id int) (sent bool, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM saved_sent WHERE user_id = ? AND msg_id = ?) OR EXISTS (
+		SELECT 1 FROM outbox o JOIN account_identity i ON i.tenant = o.tenant AND i.account = o.account WHERE i.tg_id = ? AND o.msg_id = ?)`,
+		user, id, user, id).Scan(&sent)
+	return sent, err
+}
+
+// AnswersRead is the last message of a person's own chat that was looked at
+// for answers, or 0.
+func (s *Store) AnswersRead(ctx context.Context, user int64) (upTo int, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT msg_id FROM saved_read WHERE user_id = ?`, user).Scan(&upTo)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return upTo, err
+}
+
+// SetAnswersRead moves that position on, never back. Call it once the answers
+// up to there were acted on.
+func (s *Store) SetAnswersRead(ctx context.Context, user int64, upTo int) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO saved_read (user_id, msg_id) VALUES (?, ?)
+		ON CONFLICT (user_id) DO UPDATE SET msg_id = MAX(msg_id, excluded.msg_id)`, user, upTo)
+	return err
 }
