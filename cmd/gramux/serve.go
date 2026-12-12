@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,6 +35,7 @@ import (
 	"github.com/i-Naji/gramux/internal/jobs"
 	"github.com/i-Naji/gramux/internal/marks"
 	"github.com/i-Naji/gramux/internal/mirror"
+	"github.com/i-Naji/gramux/internal/oauth"
 	"github.com/i-Naji/gramux/internal/outbox"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 	httpapi "github.com/i-Naji/gramux/internal/transport/admin"
@@ -204,7 +206,23 @@ func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*i
 		inst.hooks = &webhook.Runner{Feed: feed, Hooks: hooks, Log: log, Client: &http.Client{Timeout: 20 * time.Second}}
 	}
 	var auth httpapi.Auth = cfg
+	var remote *oauth.Server
+	if cfg.OAuth != nil {
+		remote = &oauth.Server{DB: db, Issuer: strings.TrimSuffix(cfg.OAuth.Issuer, "/"), Accesses: cfg.OAuth.Accesses,
+			Ask: func(ctx context.Context, r oauth.Request, choices []string) error {
+				return svc.AskOAuth(ctx, r.ID, r.Nonce, r.ClientName, r.RedirectURI, choices)
+			}}
+		svc.OAuth, svc.OAuthAccesses = remote, cfg.OAuth.Accesses
+		auth = remoteAuth{cfg: cfg, oauth: remote}
+	}
 	inst.handler = httpapi.New(svc, auth, mcpapi.New(svc), db)
+	if remote != nil {
+		mux := http.NewServeMux()
+		mux.Handle("/.well-known/", remote.Handler())
+		mux.Handle("/oauth/", remote.Handler())
+		mux.Handle("/", inst.handler)
+		inst.handler = mux
+	}
 	return inst, nil
 }
 
@@ -349,3 +367,27 @@ func databaseFeatures(cfg *config.Config, light map[engine.Account]bool) sqlite.
 	}
 	return features
 }
+
+// remoteAuth knows the configured tokens and those OAuth issued, which
+// stand for a configured access.
+type remoteAuth struct {
+	cfg   *config.Config
+	oauth *oauth.Server
+}
+
+func (a remoteAuth) Grant(token string) (app.Grant, bool) {
+	if strings.HasPrefix(token, oauth.Prefix) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		name, ok := a.oauth.Resolve(ctx, token)
+		if !ok {
+			return app.Grant{}, false
+		}
+		return a.cfg.GrantNamed(name)
+	}
+	return a.cfg.Grant(token)
+}
+
+func (a remoteAuth) Expired(token string) (time.Time, bool) { return a.cfg.Expired(token) }
+
+func (a remoteAuth) ResourceMetadata() string { return a.oauth.ResourceMetadata() }

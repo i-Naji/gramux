@@ -116,6 +116,56 @@ func checkCaps(what string, l caps.Limits, jitter float64) error {
 	return nil
 }
 
+// OAuth offers remote clients, such as claude.ai connectors, the named
+// accesses: the owner picks one on Telegram for each client that asks.
+type OAuth struct {
+	// Issuer is the public https address the service is reached at.
+	Issuer   string   `json:"issuer"`
+	Accesses []string `json:"accesses"`
+}
+
+func (c *Config) checkOAuth() error {
+	o := c.OAuth
+	u, err := url.Parse(o.Issuer)
+	if err != nil || u.Host == "" || u.Path != "" && u.Path != "/" || !(u.Scheme == "https" || u.Scheme == "http" && loopback(u.Hostname())) {
+		return fmt.Errorf("oauth.issuer must be the service's public https address, such as https://gramux.example.com")
+	}
+	if len(o.Accesses) == 0 {
+		return fmt.Errorf("oauth.accesses must name the accesses a remote client may be given")
+	}
+	if _, ok := c.OwnerBot(); !ok {
+		return fmt.Errorf("oauth needs owner_bot, a bot account paired with you, to ask you about each client")
+	}
+	for _, name := range o.Accesses {
+		found := false
+		for _, t := range c.Tokens {
+			if t.Name == name {
+				found = true
+				if slices.Contains(t.Scopes, app.ScopeAccounts) {
+					return fmt.Errorf("oauth.accesses: %s is an owner access and is never given to a client", name)
+				}
+			}
+		}
+		if !found {
+			return fmt.Errorf("oauth.accesses: there is no access called %s", name)
+		}
+	}
+	return nil
+}
+
+// GrantNamed is the grant of the access called name, unless it expired.
+func (c *Config) GrantNamed(name string) (app.Grant, bool) {
+	for _, g := range c.grants {
+		if g.Name == name {
+			if !g.Expires.IsZero() && !time.Now().Before(g.Expires) {
+				return app.Grant{}, false
+			}
+			return g, true
+		}
+	}
+	return app.Grant{}, false
+}
+
 // Alert is a rule of the owner's: a new message in Chats ("*" for every
 // chat) from one of From, with one of Keywords, or mentioning the account,
 // is pushed to the owner through the owner bot. With none of From,
@@ -358,6 +408,9 @@ type Config struct {
 	// Caps limit each user account's writes, unless the account sets its
 	// own. Without it DefaultCaps apply; {} caps nothing.
 	Caps *Caps `json:"caps,omitempty"`
+	// OAuth lets remote MCP clients connect with OAuth, approved by the
+	// owner on Telegram.
+	OAuth *OAuth `json:"oauth,omitempty"`
 	// Alerts push matching messages to the owner through the owner bot.
 	Alerts []Alert `json:"alerts,omitempty"`
 	// Webhooks post an account's changes to the owner's own receivers.
@@ -533,6 +586,11 @@ func (c *Config) check() error {
 			if err := checkCaps("token "+t.Name, *t.Caps, 0); err != nil {
 				return err
 			}
+		}
+	}
+	if c.OAuth != nil {
+		if err := c.checkOAuth(); err != nil {
+			return err
 		}
 	}
 	seenAlerts := map[string]bool{}

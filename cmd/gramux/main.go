@@ -131,6 +131,13 @@ gramux skill uninstall [--client codex,claude] [--dir DIR] [--force]
 Installs the telegram skill into ~/.claude/skills/telegram (claude) or
 ~/.agents/skills/telegram (codex), or DIR/telegram. Files you have edited are
 kept; a telegram skill that gramux did not install is left alone.`,
+	"oauth": `gramux oauth list [--config FILE]
+gramux oauth revoke CLIENT_ID
+
+Remote clients, such as claude.ai connectors, connect with OAuth when the
+configuration has "oauth": {"issuer": "https://your.address", "accesses":
+["claude"]}. Each asks you on Telegram, through your owner bot, which access it
+gets. list shows them; revoke ends a client's tokens at once.`,
 	"alert": `gramux alert list [--config FILE]
 gramux alert add NAME --account ID --chats IDS|* [--from IDS] [--keywords LIST]
                  [--mentions] [--replace]
@@ -262,6 +269,8 @@ func (c *cli) dispatch(ctx context.Context, args []string) error {
 		return c.auditCmd(ctx, args[1:])
 	case "alert", "alerts":
 		return c.alertCmd(args[1:])
+	case "oauth":
+		return c.oauthCmd(ctx, args[1:])
 	case "doctor":
 		return c.doctorCmd(ctx, args[1:])
 	case "demo":

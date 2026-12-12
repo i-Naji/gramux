@@ -62,6 +62,19 @@ CREATE TABLE IF NOT EXISTS cap_use (
 	tenant TEXT NOT NULL, account TEXT NOT NULL, caller TEXT NOT NULL, class TEXT NOT NULL,
 	target TEXT NOT NULL DEFAULT '', fresh INTEGER NOT NULL DEFAULT 0, n INTEGER NOT NULL DEFAULT 1
 );
+CREATE TABLE IF NOT EXISTS oauth_client (
+	id TEXT PRIMARY KEY, name TEXT NOT NULL, redirect_uris TEXT NOT NULL, created INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS oauth_request (
+	id TEXT PRIMARY KEY, nonce TEXT NOT NULL, client TEXT NOT NULL, redirect_uri TEXT NOT NULL,
+	challenge TEXT NOT NULL, state TEXT NOT NULL DEFAULT '', access TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL, code TEXT NOT NULL DEFAULT '', expires INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS oauth_request_code ON oauth_request (code);
+CREATE TABLE IF NOT EXISTS oauth_token (
+	hash TEXT PRIMARY KEY, kind TEXT NOT NULL, client TEXT NOT NULL, access TEXT NOT NULL,
+	expires INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS catch_up_mark (
 	tenant TEXT NOT NULL, caller TEXT NOT NULL, account TEXT NOT NULL, at INTEGER NOT NULL,
 	PRIMARY KEY (tenant, caller, account)

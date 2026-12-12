@@ -206,3 +206,31 @@ func TestAlertsNeedAnOwnerBotAndPlainLists(t *testing.T) {
 		}
 	}
 }
+
+func TestOAuthOffersNamedAgentAccesses(t *testing.T) {
+	conf := func(top, oauth string) string {
+		return `{"listen":"127.0.0.1:8787","database":"db","sessions":"s","engine":"gotd",` + top + `
+			"accounts":[{"tenant":"T","id":"qr"},{"tenant":"T","id":"mybot","kind":"bot","bot_token_file":"t"}],
+			"tokens":[{"name":"claude","sha256":"` + Hash("gmx_a") + `","tenant":"T","accounts":["qr"],"scopes":["chats"]},
+			          {"name":"owner","sha256":"` + Hash("gmx_o") + `","tenant":"T","accounts":["qr"],"scopes":["accounts"]}],
+			"oauth":` + oauth + `}`
+	}
+	c, err := Parse([]byte(conf(`"owner_bot":"mybot",`, `{"issuer":"https://gramux.example","accesses":["claude"]}`)), "/c/config.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g, ok := c.GrantNamed("claude"); !ok || g.Name != "claude" {
+		t.Errorf("grant by name: %+v %v", g, ok)
+	}
+	for name, top := range map[string][2]string{
+		"no owner bot":   {"", `{"issuer":"https://gramux.example","accesses":["claude"]}`},
+		"plain http":     {`"owner_bot":"mybot",`, `{"issuer":"http://gramux.example","accesses":["claude"]}`},
+		"the owner":      {`"owner_bot":"mybot",`, `{"issuer":"https://gramux.example","accesses":["owner"]}`},
+		"unknown access": {`"owner_bot":"mybot",`, `{"issuer":"https://gramux.example","accesses":["nope"]}`},
+		"none offered":   {`"owner_bot":"mybot",`, `{"issuer":"https://gramux.example","accesses":[]}`},
+	} {
+		if _, err := Parse([]byte(conf(top[0], top[1])), "/c/config.json"); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+}

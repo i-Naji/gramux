@@ -1,0 +1,176 @@
+package oauth_test
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/i-Naji/gramux/internal/oauth"
+	"github.com/i-Naji/gramux/internal/store/sqlite"
+)
+
+type world struct {
+	srv   *oauth.Server
+	http  *httptest.Server
+	asked []oauth.Request
+}
+
+func newWorld(t *testing.T) *world {
+	t.Helper()
+	db, err := sqlite.Open(filepath.Join(t.TempDir(), "o.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	w := &world{}
+	w.srv = &oauth.Server{DB: db, Issuer: "https://gramux.example", Accesses: []string{"claude", "reader"},
+		Ask: func(_ context.Context, r oauth.Request, _ []string) error { w.asked = append(w.asked, r); return nil }}
+	w.http = httptest.NewServer(w.srv.Handler())
+	t.Cleanup(w.http.Close)
+	return w
+}
+
+var noRedirect = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+func (w *world) register(t *testing.T) string {
+	t.Helper()
+	res, err := http.Post(w.http.URL+"/oauth/register", "application/json", strings.NewReader(`{"client_name":"claude.ai","redirect_uris":["https://claude.ai/cb"]}`))
+	if err != nil || res.StatusCode != 201 {
+		t.Fatalf("register: %v %v", res.StatusCode, err)
+	}
+	var v struct {
+		ClientID string `json:"client_id"`
+	}
+	_ = json.NewDecoder(res.Body).Decode(&v)
+	return v.ClientID
+}
+
+const verifier = "a-verifier-that-is-long-enough-to-count-as-pkce-0123456789"
+
+func challenge() string {
+	sum := sha256.Sum256([]byte(verifier))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func (w *world) authorize(t *testing.T, client string) oauth.Request {
+	t.Helper()
+	q := url.Values{"response_type": {"code"}, "client_id": {client}, "redirect_uri": {"https://claude.ai/cb"},
+		"code_challenge": {challenge()}, "code_challenge_method": {"S256"}, "state": {"xyz"}}
+	res, err := noRedirect.Get(w.http.URL + "/oauth/authorize?" + q.Encode())
+	if err != nil || res.StatusCode != 200 || len(w.asked) == 0 {
+		t.Fatalf("authorize: %v %v", res.StatusCode, err)
+	}
+	return w.asked[len(w.asked)-1]
+}
+
+func (w *world) status(t *testing.T, id string) (status, redirect string) {
+	t.Helper()
+	res, err := http.Get(w.http.URL + "/oauth/authorize/status?id=" + id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct{ Status, Redirect string }
+	_ = json.NewDecoder(res.Body).Decode(&v)
+	return v.Status, v.Redirect
+}
+
+func (w *world) token(form url.Values) (int, map[string]any) {
+	res, err := http.PostForm(w.http.URL+"/oauth/token", form)
+	if err != nil {
+		return 0, nil
+	}
+	v := map[string]any{}
+	_ = json.NewDecoder(res.Body).Decode(&v)
+	return res.StatusCode, v
+}
+
+func TestAClientConnectsOnceTheOwnerChoosesAnAccess(t *testing.T) {
+	w := newWorld(t)
+	ctx := context.Background()
+	client := w.register(t)
+	req := w.authorize(t, client)
+	if st, _ := w.status(t, req.ID); st != "waiting" {
+		t.Fatalf("before the owner answers: %s", st)
+	}
+	if _, err := w.srv.Decide(ctx, req.ID, "wrong", "claude"); err == nil {
+		t.Error("an answer without the card's nonce counted")
+	}
+	if _, err := w.srv.Decide(ctx, req.ID, req.Nonce, "owner"); err == nil {
+		t.Error("an access not offered was given")
+	}
+	if st, err := w.srv.Decide(ctx, req.ID, req.Nonce, "claude"); err != nil || st != "approved" {
+		t.Fatalf("decide: %s %v", st, err)
+	}
+	st, redirect := w.status(t, req.ID)
+	u, _ := url.Parse(redirect)
+	code := u.Query().Get("code")
+	if st != "approved" || code == "" || u.Query().Get("state") != "xyz" || !strings.HasPrefix(redirect, "https://claude.ai/cb") {
+		t.Fatalf("redirect: %s %s", st, redirect)
+	}
+	if st, _ := w.status(t, req.ID); st != "used" {
+		t.Errorf("a second look made another code: %s", st)
+	}
+	exchange := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "client_id": {client}, "redirect_uri": {"https://claude.ai/cb"}, "code_verifier": {verifier}}
+	wrong := url.Values{}
+	for k, v := range exchange {
+		wrong[k] = v
+	}
+	code1, tok := w.token(exchange)
+	if code1 != 200 || tok["access_token"] == nil {
+		t.Fatalf("exchange: %d %v", code1, tok)
+	}
+	if again, _ := w.token(exchange); again != 400 {
+		t.Errorf("a code used twice: %d", again)
+	}
+	access := tok["access_token"].(string)
+	if name, ok := w.srv.Resolve(ctx, access); !ok || name != "claude" {
+		t.Errorf("resolve: %s %v", name, ok)
+	}
+	refresh := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tok["refresh_token"].(string)}, "client_id": {client}}
+	if c, next := w.token(refresh); c != 200 || next["access_token"] == access {
+		t.Errorf("refresh: %d %v", c, next)
+	}
+	if c, _ := w.token(refresh); c != 400 {
+		t.Errorf("a refresh token used twice: %d", c)
+	}
+	if found, _ := w.srv.Revoke(ctx, client); !found {
+		t.Fatal("revoke")
+	}
+	if _, ok := w.srv.Resolve(ctx, access); ok {
+		t.Error("a revoked client's token still works")
+	}
+}
+
+func TestDeniedWrongVerifierAndUnknownRedirect(t *testing.T) {
+	w := newWorld(t)
+	ctx := context.Background()
+	client := w.register(t)
+	req := w.authorize(t, client)
+	_, _ = w.srv.Decide(ctx, req.ID, req.Nonce, "")
+	if st, redirect := w.status(t, req.ID); st != "denied" || !strings.Contains(redirect, "error=access_denied") {
+		t.Errorf("denied: %s %s", st, redirect)
+	}
+	req = w.authorize(t, client)
+	_, _ = w.srv.Decide(ctx, req.ID, req.Nonce, "reader")
+	_, redirect := w.status(t, req.ID)
+	u, _ := url.Parse(redirect)
+	if c, _ := w.token(url.Values{"grant_type": {"authorization_code"}, "code": {u.Query().Get("code")}, "client_id": {client},
+		"redirect_uri": {"https://claude.ai/cb"}, "code_verifier": {"not-the-verifier-not-the-verifier-not-the-verifier"}}); c != 400 {
+		t.Errorf("a wrong verifier: %d", c)
+	}
+	res, _ := noRedirect.Get(w.http.URL + "/oauth/authorize?response_type=code&client_id=" + client + "&redirect_uri=https://evil.example/cb&code_challenge_method=S256&code_challenge=" + challenge())
+	if res.StatusCode != 400 {
+		t.Errorf("an unregistered redirect: %d", res.StatusCode)
+	}
+	res, _ = http.Post(w.http.URL+"/oauth/register", "application/json", strings.NewReader(`{"redirect_uris":["http://evil.example/cb"]}`))
+	if res.StatusCode != 400 {
+		t.Errorf("a plain http redirect elsewhere registered: %d", res.StatusCode)
+	}
+}

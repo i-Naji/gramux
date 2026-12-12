@@ -70,6 +70,10 @@ type Service struct {
 	// caps nothing.
 	Caps        *caps.Store
 	AccountCaps map[engine.Account]caps.Limits
+	// OAuth takes the owner's answers to remote clients asking to connect;
+	// OAuthAccesses are the accesses offered, in the order of the buttons.
+	OAuth         OAuthDecider
+	OAuthAccesses []string
 	// ApprovalsByClient lets a caller's own MCP client ask the person to
 	// approve, where the client can; the card waits as well.
 	ApprovalsByClient bool

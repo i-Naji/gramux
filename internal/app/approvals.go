@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -158,6 +160,10 @@ func (s *Service) HandlePress(ctx context.Context, bot engine.Account, p botstor
 		return
 	}
 	parts := strings.Split(data, ":")
+	if len(parts) == 4 && parts[0] == "o" {
+		s.oauthPress(ctx, bot, p, parts[1], parts[2], parts[3])
+		return
+	}
 	if len(parts) != 3 || (parts[0] != "y" && parts[0] != "n") {
 		return
 	}
@@ -491,6 +497,72 @@ func (s *Service) replyToCard(ctx context.Context, a engine.Account, chat string
 func (s *Service) botCard(r approval.Request) bool {
 	card := engine.Account{Tenant: r.Tenant, User: r.CardAccount}
 	return s.BotWriter != nil && (card == s.ApprovalBot || s.Bots[card])
+}
+
+// OAuthDecider records the owner's answer to a client asking to connect.
+type OAuthDecider interface {
+	Decide(ctx context.Context, id, nonce, access string) (string, error)
+}
+
+// AskOAuth asks the owner, through the owner bot, which access a remote
+// client gets, if any.
+func (s *Service) AskOAuth(ctx context.Context, id, nonce, client, redirect string, choices []string) error {
+	if s.OwnerBot == (engine.Account{}) || s.BotWriter == nil || s.BotStore == nil {
+		return fmt.Errorf("%w: no owner bot is running", ErrUnsupported)
+	}
+	owner, ok, err := s.BotStore.Owner(ctx, s.OwnerBot)
+	if err != nil || !ok {
+		return fmt.Errorf("%w: the owner bot has no paired owner", ErrUnsupported)
+	}
+	host := redirect
+	if u, err := url.Parse(redirect); err == nil {
+		host = u.Host
+	}
+	var rows [][]engine.OutButton
+	for i, name := range choices {
+		rows = append(rows, []engine.OutButton{{Text: "🔑 Give access " + name, Data: fmt.Sprintf("%so:%d:%s:%s", approvalPrefix, i, id, nonce)}})
+	}
+	rows = append(rows, []engine.OutButton{{Text: "❌ Deny", Data: fmt.Sprintf("%so:-:%s:%s", approvalPrefix, id, nonce)}})
+	text := fmt.Sprintf("🔌 %s asks to connect to your Telegram through Gramux.\nIt will return to %s.\n\nOnly approve if you started this yourself, just now. Choose the access it gets, or deny. The request lapses in five minutes.", client, host)
+	_, err = s.BotWriter.SendTo(ctx, s.OwnerBot, owner, cardRandomID(id+nonce), text, engine.SendOptions{Buttons: rows})
+	return err
+}
+
+func (s *Service) oauthPress(ctx context.Context, bot engine.Account, p botstore.Press, choice, id, nonce string) {
+	if s.OAuth == nil || bot != s.OwnerBot {
+		return
+	}
+	owner, paired, err := s.BotStore.Owner(ctx, bot)
+	if err != nil || !paired || p.FromID != owner {
+		s.logWarn("oauth press ignored: not the owner", "from", p.FromID)
+		return
+	}
+	access := ""
+	if choice != "-" {
+		i, err := strconv.Atoi(choice)
+		if err != nil || i < 0 || i >= len(s.OAuthAccesses) {
+			return
+		}
+		access = s.OAuthAccesses[i]
+	}
+	status, err := s.OAuth.Decide(ctx, id, nonce, access)
+	text := "❌ Denied. The client was not connected."
+	switch {
+	case err != nil:
+		text = "⚠️ Not done: " + err.Error()
+	case status == "approved":
+		text = "✅ Connected with access " + access + ". Revoke it any time with gramux oauth revoke."
+	}
+	if err := s.BotWriter.BotEdit(ctx, bot, owner, p.Message, text, nil, nil); err != nil {
+		s.logWarn("oauth card not updated", "err", err)
+	}
+	s.logInfo("oauth decided", "request", id, "access", access, "status", status)
+}
+
+func (s *Service) logInfo(msg string, args ...any) {
+	if s.Log != nil {
+		s.Log.Info(msg, args...)
+	}
 }
 
 // clientRequest is a pending request of the caller's, for its own client
