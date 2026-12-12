@@ -197,35 +197,105 @@ func (s *Store) GetUserAccessHash(ctx context.Context, userID, targetUserID int6
 	return s.getHash(ctx, userID, "user", targetUserID)
 }
 
+// What is known of an account and the request to join a channel.
+const (
+	JoinNone      = ""
+	JoinMember    = "member"
+	JoinRequested = "requested" // an admin has to approve it
+	JoinUncertain = "uncertain" // it was sent, or is being sent, and has no answer
+	JoinRefused   = "refused"
+)
+
 // Peer is a source the owner named, with what is known about it so far.
 // ChannelID is zero until Telegram has revealed the channel, which for an
-// invite awaiting approval is not before the request is accepted.
+// invite awaiting approval is not before the request is accepted. A channel has
+// one record for each user. Its other names are aliases of that.
 type Peer struct {
 	Name      string // the owner's label
 	Ref       string // "@username" or "+invitehash"
 	ChannelID int64
 	Public    bool
-	Pending   bool // a join request is out; do not send another
+	Join      string // see the states above
 }
 
-// SavePeer stores or replaces a source by name.
+// joinRank orders the states by how much they say, for a channel of which two
+// records turn out to be one.
+const joinRank = `CASE %s WHEN 'member' THEN 4 WHEN 'requested' THEN 3 WHEN 'uncertain' THEN 2 WHEN 'refused' THEN 1 ELSE 0 END`
+
+// SavePeer stores or replaces a source by name. If the channel has a record
+// already, that one stays and the name becomes an alias of it.
 func (s *Store) SavePeer(ctx context.Context, userID int64, p Peer) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO peer (user_id, name, ref, channel_id, public, pending) VALUES (?,?,?,?,?,?)
-		ON CONFLICT (user_id, name) DO UPDATE SET ref=excluded.ref, channel_id=excluded.channel_id,
-			public=excluded.public, pending=excluded.pending`,
-		userID, p.Name, p.Ref, p.ChannelID, p.Public, p.Pending)
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	exec := func(query string, args ...any) {
+		if err == nil {
+			_, err = tx.ExecContext(ctx, query, args...)
+		}
+	}
+	var first string
+	if p.ChannelID != 0 {
+		err = tx.QueryRowContext(ctx, `SELECT name FROM peer WHERE user_id = ? AND channel_id = ? AND name <> ?`, userID, p.ChannelID, p.Name).Scan(&first)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		err = nil
+	}
+	if first != "" {
+		exec(`UPDATE peer SET public = ?, join_state = CASE WHEN `+fmt.Sprintf(joinRank, "?")+` > `+fmt.Sprintf(joinRank, "join_state")+` THEN ? ELSE join_state END
+			WHERE user_id = ? AND name = ?`, p.Public, p.Join, p.Join, userID, first)
+		exec(`DELETE FROM peer WHERE user_id = ? AND name = ?`, userID, p.Name)
+		exec(`UPDATE source_alias SET peer = ? WHERE user_id = ? AND peer = ?`, first, userID, p.Name)
+		exec(`INSERT INTO source_alias (user_id, name, peer) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET peer = excluded.peer`, userID, p.Name, first)
+	} else {
+		exec(`INSERT INTO peer (user_id, name, ref, channel_id, public, join_state) VALUES (?,?,?,?,?,?)
+			ON CONFLICT (user_id, name) DO UPDATE SET ref=excluded.ref, channel_id=excluded.channel_id,
+				public=excluded.public, join_state=excluded.join_state`,
+			userID, p.Name, p.Ref, p.ChannelID, p.Public, p.Join)
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
-// Peer returns a stored source by name.
+// theRecord finds the record of a name, which can be an alias.
+const theRecord = ` user_id = ?1 AND name = ifnull((SELECT peer FROM source_alias WHERE user_id = ?1 AND name = ?2), ?2)`
+
+// Peer returns a stored source by any of its names. Name is that of the record.
 func (s *Store) Peer(ctx context.Context, userID int64, name string) (Peer, bool, error) {
-	p := Peer{Name: name}
-	err := s.db.QueryRowContext(ctx, `SELECT ref, channel_id, public, pending FROM peer WHERE user_id = ? AND name = ?`, userID, name).
-		Scan(&p.Ref, &p.ChannelID, &p.Public, &p.Pending)
+	var p Peer
+	err := s.db.QueryRowContext(ctx, `SELECT name, ref, channel_id, public, join_state FROM peer WHERE`+theRecord, userID, name).
+		Scan(&p.Name, &p.Ref, &p.ChannelID, &p.Public, &p.Join)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Peer{}, false, nil
 	}
 	return p, err == nil, err
+}
+
+// ClaimJoin records that a request to join is about to be sent, as uncertain
+// until SetJoin says what came of it. Of several callers one gets the claim;
+// the others send nothing. None does while a request waits or had no answer,
+// or for a member.
+func (s *Store) ClaimJoin(ctx context.Context, userID int64, name string) (bool, error) {
+	return s.changeJoin(ctx, userID, name, JoinUncertain, ` AND join_state IN ('', 'refused')`)
+}
+
+// SetJoin records what is known of a request to join. It reports whether there
+// is such a source.
+func (s *Store) SetJoin(ctx context.Context, userID int64, name, state string) (bool, error) {
+	return s.changeJoin(ctx, userID, name, state, "")
+}
+
+func (s *Store) changeJoin(ctx context.Context, userID int64, name, state, also string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE peer SET join_state = ?3 WHERE`+theRecord+also, userID, name, state)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // PeerName returns the stored name of a channel for this user.
@@ -239,7 +309,7 @@ func (s *Store) PeerName(ctx context.Context, userID, channelID int64) (name str
 
 // Peers lists the user's sources by name.
 func (s *Store) Peers(ctx context.Context, userID int64) ([]Peer, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT name, ref, channel_id, public, pending FROM peer WHERE user_id = ? ORDER BY name`, userID)
+	rows, err := s.db.QueryContext(ctx, `SELECT name, ref, channel_id, public, join_state FROM peer WHERE user_id = ? ORDER BY name`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +317,7 @@ func (s *Store) Peers(ctx context.Context, userID int64) ([]Peer, error) {
 	var out []Peer
 	for rows.Next() {
 		var p Peer
-		if err := rows.Scan(&p.Name, &p.Ref, &p.ChannelID, &p.Public, &p.Pending); err != nil {
+		if err := rows.Scan(&p.Name, &p.Ref, &p.ChannelID, &p.Public, &p.Join); err != nil {
 			return nil, err
 		}
 		out = append(out, p)

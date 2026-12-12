@@ -61,6 +61,10 @@ type Client struct {
 
 	// The running update loop registers a hook that is called when Telegram
 	// reveals the channel of a source, so the loop can start tracking it.
+	// joining holds the join under way.
+	joinOnce sync.Once
+	joining  chan struct{}
+
 	hookMu    sync.Mutex
 	onChannel func(ctx context.Context, p state.Peer) error
 	// follow starts following a channel of the chat list.
@@ -224,19 +228,35 @@ func firstChannel(chats []tg.ChatClass) (*tg.Channel, bool) {
 	return nil, false
 }
 
-// adopt records the channel Telegram revealed for a source.
+// adopt records the channel Telegram revealed for a source. If the channel was
+// known by another name, p is that record from then on.
 func (c *Client) adopt(ctx context.Context, p *state.Peer, ch *tg.Channel) error {
 	if err := c.Store.SetChannelAccessHash(ctx, c.UserID, ch.ID, ch.AccessHash); err != nil {
 		return err
 	}
-	p.ChannelID, p.Public, p.Pending = ch.ID, ch.Username != "", false
+	name := p.Name
+	p.ChannelID, p.Public = ch.ID, ch.Username != ""
 	if err := c.Store.SavePeer(ctx, c.UserID, *p); err != nil {
 		return err
+	}
+	now, found, err := c.Store.Peer(ctx, c.UserID, name)
+	if err != nil || !found {
+		return errors.Join(err, errNoRecord(found, name))
+	}
+	if *p = now; p.Name != name {
+		return nil // its updates are followed already
 	}
 	if fn := c.hook(); fn != nil {
 		return fn(ctx, *p)
 	}
 	return nil
+}
+
+func errNoRecord(found bool, name string) error {
+	if found {
+		return nil
+	}
+	return fmt.Errorf("gotd: %s was not recorded", name)
 }
 
 // isReference reports whether s has the form of a channel handle or an
@@ -259,8 +279,8 @@ func (e *Engine) Resolve(ctx context.Context, a engine.Account, label string) (s
 	}
 	// A stored source needs no request. Username resolution is among the
 	// most tightly limited calls, so it is made once per source.
-	if _, found, err := c.Store.Peer(ctx, c.UserID, label); err != nil || found {
-		return label, err
+	if p, found, err := c.Store.Peer(ctx, c.UserID, label); err != nil || found {
+		return p.Name, err
 	}
 	p := state.Peer{Name: label, Ref: ref}
 	if hash, isInvite := strings.CutPrefix(ref, "+"); isInvite {
@@ -272,7 +292,9 @@ func (e *Engine) Resolve(ctx context.Context, a engine.Account, label string) (s
 		}
 		if already, ok := inv.(*tg.ChatInviteAlready); ok {
 			if ch, ok := already.Chat.(*tg.Channel); ok {
-				return label, c.adopt(ctx, &p, ch)
+				p.Join = state.JoinMember
+				err := c.adopt(ctx, &p, ch)
+				return p.Name, err
 			}
 			return "", fmt.Errorf("%w: %s is not a channel", engine.ErrNotFound, label)
 		}
@@ -287,7 +309,8 @@ func (e *Engine) Resolve(ctx context.Context, a engine.Account, label string) (s
 	if !ok {
 		return "", fmt.Errorf("%w: %s is not a channel", engine.ErrNotFound, label)
 	}
-	return label, c.adopt(ctx, &p, ch)
+	err = c.adopt(ctx, &p, ch)
+	return p.Name, err
 }
 
 func (e *Engine) Membership(ctx context.Context, a engine.Account, peer string) (engine.Membership, error) {
@@ -299,9 +322,19 @@ func (e *Engine) Membership(ctx context.Context, a engine.Account, peer string) 
 	if err != nil {
 		return 0, err
 	}
-	away := engine.NotMember
-	if p.Pending {
-		away = engine.Pending
+	// away is the answer when Telegram does not say that the account is in. It
+	// never tells of a request that waits, so what is on record counts.
+	away := func() (engine.Membership, error) {
+		switch p.Join {
+		case state.JoinRequested:
+			return engine.Pending, nil
+		case state.JoinUncertain:
+			return engine.JoinUnknown, nil
+		case state.JoinMember: // it left, or was removed
+			_, err := c.Store.SetJoin(ctx, c.UserID, p.Name, state.JoinNone)
+			return engine.NotMember, err
+		}
+		return engine.NotMember, nil
 	}
 	if p.ChannelID == 0 {
 		// Reconcile through the invite: once the request is approved it
@@ -312,10 +345,11 @@ func (e *Engine) Membership(ctx context.Context, a engine.Account, peer string) 
 		}
 		if already, ok := inv.(*tg.ChatInviteAlready); ok {
 			if ch, ok := already.Chat.(*tg.Channel); ok {
+				p.Join = state.JoinMember
 				return engine.Member, c.adopt(ctx, &p, ch)
 			}
 		}
-		return away, nil
+		return away()
 	}
 	in, err := c.input(ctx, p)
 	if err != nil {
@@ -323,21 +357,33 @@ func (e *Engine) Membership(ctx context.Context, a engine.Account, peer string) 
 	}
 	res, err := c.API.ChannelsGetChannels(ctx, []tg.InputChannelClass{in})
 	if tgerr.Is(err, "CHANNEL_PRIVATE") {
-		return away, nil
+		return away()
 	} else if err != nil {
 		return 0, classify(err)
 	}
 	ch, ok := firstChannel(res.GetChats())
 	if !ok || ch.Left {
-		return away, nil
+		return away()
 	}
-	if p.Pending {
-		p.Pending = false
-		if err := c.Store.SavePeer(ctx, c.UserID, p); err != nil {
+	if p.Join != state.JoinMember {
+		if _, err := c.Store.SetJoin(ctx, c.UserID, p.Name, state.JoinMember); err != nil {
 			return 0, err
 		}
 	}
 	return engine.Member, nil
+}
+
+// known is the outcome of a join that a record answers without a request.
+func known(join string) (o engine.JoinOutcome, ok bool) {
+	switch join {
+	case state.JoinMember:
+		return engine.AlreadyMember, true
+	case state.JoinRequested:
+		return engine.Requested, true
+	case state.JoinUncertain:
+		return engine.Unanswered, true
+	}
+	return 0, false
 }
 
 func (e *Engine) Join(ctx context.Context, a engine.Account, peer string) (engine.JoinOutcome, error) {
@@ -345,70 +391,125 @@ func (e *Engine) Join(ctx context.Context, a engine.Account, peer string) (engin
 	if err != nil {
 		return 0, err
 	}
+	// One at a time, so that a second call sees what came of the first and not
+	// that it is under way. The record keeps it to one request in any case.
+	done, err := c.turnToJoin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer done()
 	p, err := c.peer(ctx, peer)
 	if err != nil {
 		return 0, err
 	}
-	if p.Pending {
-		// The stored flag is what stops a second request after a restart.
-		return engine.Requested, nil
+	if o, ok := known(p.Join); ok {
+		return o, nil
+	}
+	hash, isInvite := strings.CutPrefix(p.Ref, "+")
+	var in *tg.InputChannel
+	if !isInvite {
+		if in, err = c.input(ctx, p); err != nil {
+			return 0, err
+		}
 	}
 	// Telegram does not report a waiting join request, so the request is
 	// recorded before it is sent. If no answer comes back, the record is
 	// what keeps a restarted worker from sending a second one.
-	p.Pending = true
-	if err := c.Store.SavePeer(ctx, c.UserID, p); err != nil {
-		return 0, err
+	claimed, err := c.Store.ClaimJoin(ctx, c.UserID, p.Name)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %w", engine.ErrNotSent, err)
 	}
-	settle := func(ctx context.Context) error {
-		p.Pending = false
-		return c.Store.SavePeer(context.WithoutCancel(ctx), c.UserID, p)
+	if !claimed {
+		if p, err = c.peer(ctx, peer); err != nil {
+			return 0, err
+		}
+		o, _ := known(p.Join)
+		return o, nil
+	}
+	settle := func(state string) error {
+		_, err := c.Store.SetJoin(context.WithoutCancel(ctx), c.UserID, p.Name, state)
+		return err
 	}
 	var res tg.MessagesChatInviteJoinResultClass
-	if hash, isInvite := strings.CutPrefix(p.Ref, "+"); isInvite {
+	if isInvite {
 		res, err = c.API.MessagesImportChatInvite(ctx, hash)
 	} else {
-		var in *tg.InputChannel
-		if in, err = c.input(ctx, p); err != nil {
-			// Nothing was sent.
-			return 0, errors.Join(err, settle(ctx))
-		}
 		res, err = c.API.ChannelsJoinChannel(ctx, &tg.ChannelsJoinChannelRequest{Channel: in})
 	}
+	// What cannot be recorded stays uncertain, which repeats nothing. The
+	// answer is the same.
 	switch {
 	case tg.IsInviteRequestSent(err):
+		c.logged("join: recording a request", settle(state.JoinRequested))
 		return engine.Requested, nil
 	case tgerr.Is(err, "USER_ALREADY_PARTICIPANT"):
-		return engine.AlreadyMember, settle(ctx)
+		c.logged("join: recording a member", settle(state.JoinMember))
+		return engine.AlreadyMember, nil
 	case notApplied(classify(err)):
-		// Telegram refused: no request is waiting.
-		return 0, errors.Join(classify(err), settle(ctx))
+		c.logged("join: recording a refusal", settle(state.JoinRefused))
+		return 0, classify(err)
 	case err != nil:
 		// No answer. The request may be waiting; the record stays.
 		return 0, classify(err)
 	}
-	if err := settle(ctx); err != nil {
-		return 0, err
-	}
 	ok, isOK := res.(*tg.MessagesChatInviteJoinResultOk)
 	if !isOK {
-		return 0, fmt.Errorf("gotd: join of %s returned %T, which needs a person", peer, res)
+		c.logged("join: recording a refusal", settle(state.JoinRefused))
+		return 0, fmt.Errorf("%w: join of %s returned %T, which needs a person", engine.ErrRejected, peer, res)
 	}
-	if p.ChannelID == 0 {
-		if u, isUpdates := ok.Updates.(*tg.Updates); isUpdates {
-			if ch, found := firstChannel(u.Chats); found {
-				if err := c.adopt(ctx, &p, ch); err != nil {
-					return 0, err
-				}
-			}
+	// The account is in, whatever fails from here on.
+	c.logged("join: recording a member", settle(state.JoinMember))
+	if u, isUpdates := ok.Updates.(*tg.Updates); isUpdates && p.ChannelID == 0 {
+		if ch, found := firstChannel(u.Chats); found {
+			p.Join = state.JoinMember
+			c.logged("join: recording the channel", c.adopt(ctx, &p, ch))
 		}
 	}
 	if c.Updates != nil {
-		if err := c.Updates.Handle(ctx, ok.Updates); err != nil {
-			return 0, err
-		}
+		c.logged("join: its updates", c.Updates.Handle(ctx, ok.Updates))
 	}
 	return engine.Joined, nil
+}
+
+// ForgetJoin implements engine.Research.
+func (e *Engine) ForgetJoin(ctx context.Context, a engine.Account, ref string) error {
+	c, err := e.client(ctx, a)
+	if err != nil {
+		return err
+	}
+	done, err := c.turnToJoin(ctx)
+	if err != nil {
+		return err
+	}
+	defer done()
+	found, err := c.Store.SetJoin(ctx, c.UserID, ref, state.JoinNone)
+	if err == nil && !found {
+		err = fmt.Errorf("%w: %s is not a source of %s", engine.ErrNotFound, ref, a)
+	}
+	return err
+}
+
+// turnToJoin waits until no other join of the account is under way.
+func (c *Client) turnToJoin(ctx context.Context) (done func(), err error) {
+	c.joinOnce.Do(func() { c.joining = make(chan struct{}, 1) })
+	select {
+	case c.joining <- struct{}{}:
+		return func() { <-c.joining }, nil
+	case <-ctx.Done():
+		return nil, fmt.Errorf("%w: %w", engine.ErrNotSent, ctx.Err())
+	}
+}
+
+// logged writes down a failure that changes nothing for the caller.
+func (c *Client) logged(what string, err error) {
+	if err == nil {
+		return
+	}
+	log := c.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	log.Error(what, "account", c.Account.String(), "err", err)
 }
 
 func (c *Client) convert(ctx context.Context, p state.Peer, list []tg.MessageClass) ([]engine.Message, error) {
@@ -466,6 +567,7 @@ func (e *Engine) readable(ctx context.Context, a engine.Account, peer string) (*
 		return nil, p, nil, err
 	}
 	in, err := c.input(ctx, p)
+	p.Name = peer // what it reads is named as it was asked for
 	return c, p, in, err
 }
 

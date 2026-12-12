@@ -18,7 +18,12 @@ type Research interface {
 	// references an owner may name is decided above the engine.
 	Resolve(ctx context.Context, a Account, ref string) (peer string, err error)
 	Membership(ctx context.Context, a Account, peer string) (Membership, error)
+	// Join asks once. An error that is no refusal means that nobody knows what
+	// came of it; then, and while a request waits, it asks no second time.
 	Join(ctx context.Context, a Account, peer string) (JoinOutcome, error)
+	// ForgetJoin forgets a request to join that waits or had no answer, so that
+	// Join asks again. ref is as for Resolve.
+	ForgetJoin(ctx context.Context, a Account, ref string) error
 	Search(ctx context.Context, a Account, peer, term string) ([]Message, error)
 	History(ctx context.Context, a Account, peer string, c Cursor) (Page, error)
 	// Link asks the engine for the message's link. It is a separate call

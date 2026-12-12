@@ -30,17 +30,25 @@ func (e *PartlySent) count() string {
 
 // why is what stopped it, for a person.
 func (e *PartlySent) why() string {
-	switch {
-	case errors.Is(e.Err, ErrAccessEnded):
-		return whyEnded("known")
-	case errors.Is(e.Err, errUnchecked):
-		return "whether the access still stands could not be checked"
-	case retryAfter(e.Err) > 0:
-		return fmt.Sprintf("Telegram asked to wait %d s", retryAfter(e.Err))
-	case !errors.Is(e.Err, errStopped):
-		return "the next one was not taken: " + problems[Code(e.Err)].message
+	if errors.Is(e.Err, errStopped) {
+		return "it was stopped before the rest"
 	}
-	return "it was stopped before the rest"
+	return why(e.Err)
+}
+
+// why says in a few words, for a person, what stopped something half way.
+func why(err error) string {
+	switch {
+	case errors.Is(err, ErrAccessEnded):
+		return whyEnded("known")
+	case errors.Is(err, errUnchecked):
+		return "whether the access still stands could not be checked"
+	case retryAfter(err) > 0:
+		return fmt.Sprintf("Telegram asked to wait %d s", retryAfter(err))
+	case !notApplied(err):
+		return "Telegram did not answer the next step"
+	}
+	return "the next step was not taken: " + problems[Code(err)].message
 }
 
 // errStopped stands for a reason that is not known, because the service stopped

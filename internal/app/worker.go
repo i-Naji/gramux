@@ -319,6 +319,9 @@ func (w *Worker) openOne(ctx context.Context, j jobs.Job, a engine.Account, req 
 		// A request is already out. Another would be a second change on
 		// Telegram that tells us nothing new.
 		return miss("approval_pending", "pending")
+	case engine.JoinUnknown:
+		// One may be out. Only a person can find out, or ask again.
+		return miss("join_uncertain", "uncertain")
 	case engine.NotMember:
 		if !req.Join {
 			// A public channel can be read without joining. Whether this
@@ -340,10 +343,14 @@ func (w *Worker) openOne(ctx context.Context, j jobs.Job, a engine.Account, req 
 		switch {
 		case errors.Is(err, engine.ErrDenied):
 			return miss("denied", "denied")
+		case err != nil && !notApplied(err) && ctx.Err() == nil:
+			return miss("join_uncertain", "uncertain")
 		case err != nil:
 			return err
 		case out == engine.Requested:
 			return miss("approval_pending", "requested")
+		case out == engine.Unanswered:
+			return miss("join_uncertain", "uncertain")
 		}
 		s.state, s.join = srcOpen, "joined"
 	}

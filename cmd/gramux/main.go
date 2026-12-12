@@ -55,6 +55,8 @@ More
   gramux backup FILE                 copy the database, also while the service runs
   gramux migrate                     upgrade the database offline, after a backup
   gramux demo                        scripted walkthrough on the fixture; no network
+  gramux join reset CHANNEL --account ID
+                                     let an account ask again to join a channel
   gramux token                       print a new caller token and its hash (manual configuration)
   gramux version
   gramux help COMMAND                details of a command
@@ -172,6 +174,13 @@ configuration has "oauth": {"issuer": "https://your.address", "accesses":
 ["claude"]}. Write TENANT/NAME for an access whose name is in two tenants. Each
 asks you on Telegram, through your owner bot, which access it gets, and has to
 ask again when that access changes. list shows them; revoke ends a client's tokens at once.`,
+	"join": `gramux join reset CHANNEL --account ID [--tenant T] [--config FILE]
+
+Telegram does not say whether a request to join a channel waits for its admins.
+When the answer to one was lost, or the admins never decided, the account does
+not ask again by itself. Look in Telegram first; then this forgets the request,
+also while the service runs, and the next one is sent. CHANNEL is @handle, a
+t.me link or an invite link.`,
 	"alert": `gramux alert list [--config FILE]
 gramux alert add NAME --account ID --chats IDS|* [--from IDS] [--keywords LIST]
                  [--mentions] [--replace]
@@ -310,6 +319,8 @@ func (c *cli) dispatch(ctx context.Context, args []string) error {
 		return c.alertCmd(args[1:])
 	case "oauth":
 		return c.oauthCmd(ctx, args[1:])
+	case "join":
+		return c.joinCmd(ctx, args[1:])
 	case "doctor":
 		return c.doctorCmd(ctx, args[1:])
 	case "demo":

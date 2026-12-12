@@ -423,6 +423,22 @@ UPDATE approval SET state = 'partly_sent' WHERE state = 'failed' AND reason = 'p
 	return err
 }
 
+// sourceAliases lets a channel have several names, and says what is known of a
+// request to join it. A request that was on record as out may have had an
+// answer or not, which was not kept apart.
+func sourceAliases(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+CREATE TABLE source_alias (
+	user_id INTEGER NOT NULL, name TEXT NOT NULL, peer TEXT NOT NULL,
+	PRIMARY KEY (user_id, name)
+) WITHOUT ROWID;
+ALTER TABLE peer ADD COLUMN join_state TEXT NOT NULL DEFAULT '';
+UPDATE peer SET join_state = 'uncertain' WHERE pending <> 0;
+ALTER TABLE peer DROP COLUMN pending;
+`)
+	return err
+}
+
 func hasTable(tx *sql.Tx, table string) (has bool, err error) {
 	err = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)`, table).Scan(&has)
 	return has, err

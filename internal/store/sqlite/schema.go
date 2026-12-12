@@ -18,9 +18,14 @@ CREATE TABLE access_hash (
 ) WITHOUT ROWID;
 CREATE TABLE peer (
 	user_id INTEGER NOT NULL, name TEXT NOT NULL, ref TEXT NOT NULL,
-	channel_id INTEGER NOT NULL DEFAULT 0, public INTEGER NOT NULL DEFAULT 0, pending INTEGER NOT NULL DEFAULT 0,
+	channel_id INTEGER NOT NULL DEFAULT 0, public INTEGER NOT NULL DEFAULT 0, join_state TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY (user_id, name)
 );
+-- The other names of a channel that has a record in peer.
+CREATE TABLE source_alias (
+	user_id INTEGER NOT NULL, name TEXT NOT NULL, peer TEXT NOT NULL,
+	PRIMARY KEY (user_id, name)
+) WITHOUT ROWID;
 CREATE UNIQUE INDEX peer_channel ON peer (user_id, channel_id) WHERE channel_id <> 0;
 CREATE TABLE bot_peer (
 	user_id INTEGER NOT NULL, username TEXT NOT NULL, bot_id INTEGER NOT NULL, access_hash INTEGER NOT NULL,

@@ -3,6 +3,7 @@ package engine
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -55,6 +56,19 @@ type Refusal struct {
 func (r *Refusal) Error() string { return r.Kind.Error() + ": " + r.Reason }
 
 func (r *Refusal) Unwrap() error { return r.Kind }
+
+// PartlyDone is the error of an operation of several steps that stopped after
+// the first ones. It does not unwrap: what stopped it can be a refusal, and
+// that of a whole request would mean that nothing was done.
+type PartlyDone struct {
+	Done []string // such as "banned"
+	Left string   // what that leaves, such as "not yet unbanned"
+	Err  error    // what stopped it
+}
+
+func (e *PartlyDone) Error() string {
+	return "engine: " + strings.Join(e.Done, ", ") + ", " + e.Left + ": " + e.Err.Error()
+}
 
 // FloodWait asks the caller to retry no sooner than Wait from now. Reason
 // is Telegram's word for it: FLOOD_WAIT, FLOOD_PREMIUM_WAIT, SLOWMODE_WAIT.

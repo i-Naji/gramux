@@ -119,6 +119,9 @@ type Service struct {
 	BotStore *botstore.Store
 	// Reload reads the configuration again, for ReloadAccesses. It may be nil.
 	Reload func(context.Context) (Reloaded, error)
+	// Stopping is closed when the service stops, for what goes on after its
+	// caller left. It may be nil.
+	Stopping <-chan struct{}
 	// Audit keeps writes and refusals. It may be nil.
 	Audit *audit.Store
 	// aliases holds the chats "me" and "@username" resolved to: see ResolveChat.

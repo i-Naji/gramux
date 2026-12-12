@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -50,7 +51,7 @@ func (c *Client) person(ctx context.Context, id string) (*tg.InputUser, error) {
 	}
 	in, ok, err := c.chatInput(ctx, chats.User, n)
 	if err != nil {
-		return nil, err
+		return nil, notSent("look up "+id, err)
 	}
 	u, isUser := in.(*tg.InputPeerUser)
 	if !ok || !isUser {
@@ -250,7 +251,7 @@ func (e *Engine) Admin(ctx context.Context, a engine.Account, op engine.AdminOp)
 	// The rest act on one chat.
 	_, in, err := e.target(ctx, a, op.Chat)
 	if err != nil {
-		return engine.AdminResult{}, err
+		return engine.AdminResult{}, notSent("look up "+op.Chat, err)
 	}
 	return e.chatAdmin(ctx, c, in, op)
 }
@@ -271,9 +272,7 @@ func (e *Engine) contactAdd(ctx context.Context, c *Client, op engine.AdminOp) (
 		if len(res.Imported) == 0 {
 			return engine.AdminResult{}, fmt.Errorf("%w: no Telegram account has that phone number, or it hides it", engine.ErrNotFound)
 		}
-		if err := c.remember(ctx, index(res.Users, nil)); err != nil {
-			return engine.AdminResult{}, err
-		}
+		c.logged("contact_add: remembering the person", c.remember(ctx, index(res.Users, nil)))
 		return engine.AdminResult{Done: "added", Chat: chatID(chats.User, res.Imported[0].UserID)}, nil
 	}
 	u, err := c.person(ctx, op.User)
@@ -289,15 +288,15 @@ func (e *Engine) folderPut(ctx context.Context, c *Client, a engine.Account, op 
 	var current *tg.DialogFilter
 	res, err := c.API.MessagesGetDialogFilters(ctx)
 	if err != nil {
-		return engine.AdminResult{}, classify(err)
+		return engine.AdminResult{}, notSent("read the folders", err)
 	}
 	used := map[int]bool{}
 	for _, f := range res.Filters {
-		if df, ok := f.(*tg.DialogFilter); ok {
-			used[df.ID] = true
-			if df.ID == id {
-				current = df
-			}
+		if any, ok := f.(interface{ GetID() int }); ok { // a shared folder, too
+			used[any.GetID()] = true
+		}
+		if df, ok := f.(*tg.DialogFilter); ok && df.ID == id {
+			current = df
 		}
 	}
 	if op.Op == "folder_edit" && current == nil {
@@ -317,10 +316,16 @@ func (e *Engine) folderPut(ctx context.Context, c *Client, a engine.Account, op 
 		for _, ch := range op.Chats {
 			_, in, err := e.target(ctx, a, ch)
 			if err != nil {
-				return engine.AdminResult{}, err
+				return engine.AdminResult{}, notSent("look up "+ch, err)
 			}
 			current.IncludePeers = append(current.IncludePeers, in)
 		}
+		// A pinned chat is in the folder, also if it is not on the other list.
+		asked := c.peerIDs(current.IncludePeers)
+		current.PinnedPeers = slices.DeleteFunc(current.PinnedPeers, func(p tg.InputPeerClass) bool {
+			id := c.peerIDs([]tg.InputPeerClass{p})
+			return len(id) == 0 || !slices.Contains(asked, id[0])
+		})
 	}
 	if current.Title.Text == "" {
 		return engine.AdminResult{}, fmt.Errorf("%w: a folder needs a title", engine.ErrRejected)
@@ -357,10 +362,8 @@ func (e *Engine) groupCreate(ctx context.Context, c *Client, op engine.AdminOp) 
 		return engine.AdminResult{}, classify(err)
 	}
 	if u, ok := res.(*tg.Updates); ok {
-		ents := index(u.Users, u.Chats)
-		if err := c.remember(ctx, ents); err != nil {
-			return engine.AdminResult{}, err
-		}
+		// It exists by now. What is not remembered is met again in the chat list.
+		c.logged("group_create: remembering the chat", c.remember(ctx, index(u.Users, u.Chats)))
 		for _, ch := range u.Chats {
 			switch v := ch.(type) {
 			case *tg.Chat:
@@ -402,6 +405,9 @@ func (e *Engine) chatAdmin(ctx context.Context, c *Client, in tg.InputPeerClass,
 		}
 		if op.About != "" {
 			_, err := c.API.MessagesEditChatAbout(ctx, &tg.MessagesEditChatAboutRequest{Peer: in, About: op.About})
+			if err != nil && op.Title != "" {
+				return engine.AdminResult{}, &engine.PartlyDone{Done: []string{"title changed"}, Left: "about not changed", Err: classify(err)}
+			}
 			return done("edited", err)
 		}
 		return done("edited", nil)
@@ -529,7 +535,9 @@ func (e *Engine) chatAdmin(ctx context.Context, c *Client, in tg.InputPeerClass,
 		_, err = c.API.ChannelsEditBanned(ctx, &tg.ChannelsEditBannedRequest{Channel: channel, Participant: peer, BannedRights: rights})
 		if err == nil && op.Op == "kick" {
 			// Removed, not banned: they may join again.
-			_, err = c.API.ChannelsEditBanned(ctx, &tg.ChannelsEditBannedRequest{Channel: channel, Participant: peer, BannedRights: tg.ChatBannedRights{}})
+			if _, err := c.API.ChannelsEditBanned(ctx, &tg.ChannelsEditBannedRequest{Channel: channel, Participant: peer, BannedRights: tg.ChatBannedRights{}}); err != nil {
+				return engine.AdminResult{}, &engine.PartlyDone{Done: []string{"banned"}, Left: "not yet unbanned", Err: classify(err)}
+			}
 		}
 		return done(op.Op, err)
 	case "promote", "demote":
@@ -598,7 +606,7 @@ func (e *Engine) chatAdmin(ctx context.Context, c *Client, in tg.InputPeerClass,
 	case "sticker_send":
 		set, err := c.API.MessagesGetStickerSet(ctx, &tg.MessagesGetStickerSetRequest{Stickerset: &tg.InputStickerSetShortName{ShortName: op.Set}})
 		if err != nil {
-			return done("", err)
+			return engine.AdminResult{}, notSent("read the sticker set", err)
 		}
 		full, ok := set.(*tg.MessagesStickerSet)
 		if !ok || len(full.Documents) == 0 {

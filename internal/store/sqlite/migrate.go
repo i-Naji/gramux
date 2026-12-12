@@ -29,6 +29,7 @@ var migrations = []Migration{
 	{6, "where downloaded files came from", downloadedFiles},
 	{7, "a code to compare on the consent card", consentCode},
 	{8, "the parts of an action", actionParts},
+	{9, "one record for a channel of several names", sourceAliases},
 }
 
 // version is the schema version of this build.

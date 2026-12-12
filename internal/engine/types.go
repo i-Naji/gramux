@@ -20,6 +20,9 @@ const (
 	NotMember Membership = iota
 	Member
 	Pending // a join request is awaiting approval
+	// JoinUnknown: a request to join had no answer. It may wait for an admin,
+	// and Telegram does not say so.
+	JoinUnknown
 )
 
 // JoinOutcome is the typed result of asking to join.
@@ -29,6 +32,9 @@ const (
 	Joined JoinOutcome = iota
 	AlreadyMember
 	Requested // sent, approval pending
+	// Unanswered: an earlier request had no answer, so none was sent now. See
+	// Research.ForgetJoin.
+	Unanswered
 )
 
 // MsgRef identifies a message inside one account.
@@ -754,6 +760,10 @@ type AdminResult struct {
 	Link  string      `json:"link,omitempty"`
 	ID    int         `json:"id,omitempty"`
 	Items []AdminItem `json:"items,omitempty"`
+	// Steps are those that were made of an operation that stopped before its
+	// end, and Note what that means and what to do.
+	Steps []string `json:"steps_done,omitempty"`
+	Note  string   `json:"note,omitempty"`
 }
 
 // InlineArticle is one answer to an inline query: a title and description

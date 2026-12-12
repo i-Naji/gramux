@@ -24,7 +24,9 @@ type Engine struct {
 	f      *fixture.Fixture
 	owner  engine.Account
 	member map[string]engine.Membership // account/peer
-	Calls  map[string]int
+	// loseJoin makes the next request to join go without an answer.
+	loseJoin bool
+	Calls    map[string]int
 	// ChatMessages holds the messages of chats other than Alice's, oldest first.
 	ChatMessages map[string][]engine.ChatMessage
 	// LastAdmin is the last admin operation.
@@ -357,6 +359,26 @@ func (e *Engine) Membership(_ context.Context, a engine.Account, peer string) (e
 	return e.member[a.String()+"/"+peer], nil
 }
 
+// LoseNextJoin makes the next request to join go out without an answer.
+func (e *Engine) LoseNextJoin() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.loseJoin = true
+}
+
+func (e *Engine) ForgetJoin(_ context.Context, a engine.Account, ref string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	peer, ok := e.label(a, ref)
+	if !ok {
+		return engine.ErrNotFound
+	}
+	if key := a.String() + "/" + peer; e.member[key] != engine.Member {
+		delete(e.member, key)
+	}
+	return nil
+}
+
 func (e *Engine) Join(_ context.Context, a engine.Account, peer string) (engine.JoinOutcome, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -373,6 +395,11 @@ func (e *Engine) Join(_ context.Context, a engine.Account, peer string) (engine.
 		return engine.AlreadyMember, nil
 	case e.member[key] == engine.Pending:
 		return engine.Requested, nil
+	case e.member[key] == engine.JoinUnknown:
+		return engine.Unanswered, nil
+	case e.loseJoin:
+		e.loseJoin, e.member[key] = false, engine.JoinUnknown
+		return 0, errors.New("fake: the connection was reset")
 	case peer == "A":
 		e.member[key] = engine.Member
 		return engine.Joined, nil

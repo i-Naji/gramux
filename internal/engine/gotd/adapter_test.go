@@ -244,11 +244,11 @@ func TestAJoinRequestWhoseAnswerWasLostIsNotSentAgain(t *testing.T) {
 		Account: t1, UserID: l.UserIDs[t1], API: l.Client(t1).API, Store: l.Store,
 		Sources: l.Client(t1).Sources, PageSize: 100,
 	})
-	if m, err := restarted.Membership(ctx, t1, "C"); err != nil || m != engine.Pending {
-		t.Errorf("membership after the lost answer: %v %v, want pending", m, err)
+	if m, err := restarted.Membership(ctx, t1, "C"); err != nil || m != engine.JoinUnknown {
+		t.Errorf("membership after the lost answer: %v %v, want unknown", m, err)
 	}
-	if o, err := restarted.Join(ctx, t1, "C"); err != nil || o != engine.Requested {
-		t.Errorf("join after the lost answer: %v %v, want requested", o, err)
+	if o, err := restarted.Join(ctx, t1, "C"); err != nil || o != engine.Unanswered {
+		t.Errorf("join after the lost answer: %v %v, want unanswered", o, err)
 	}
 	if n := l.Servers[t1].Calls()["join_request:C"]; n != 1 {
 		t.Errorf("server received %d join requests, want 1", n)

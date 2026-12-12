@@ -376,6 +376,7 @@ func serve(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 	srv.RegisterOnShutdown(inst.mcp.Close) // an agent's open stream would keep it waiting
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	inst.svc.Stopping = ctx.Done()
 	worked := make(chan struct{})
 	go func() { defer close(worked); inst.work(ctx) }()
 	signals := make(chan os.Signal, 1)

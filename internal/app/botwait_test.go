@@ -362,7 +362,7 @@ func TestAnAccountJoinsAChannelWhenAsked(t *testing.T) {
 		{"+invC", "+invC", "requested"},
 		{"+invC", "+invC", "pending"},
 	} {
-		res, err := w.svc.Join(ctx, joiner, "U1", c.source)
+		res, err := w.svc.Join(ctx, joiner, "U1", c.source, false)
 		if err != nil || res.Source != c.want || res.State != c.state {
 			t.Errorf("join %s: %+v %v, want %s %s", c.source, res, err, c.want, c.state)
 		}
@@ -375,11 +375,11 @@ func TestAnAccountJoinsAChannelWhenAsked(t *testing.T) {
 	if !strings.Contains(log.String(), "join") || !strings.Contains(log.String(), "source=@a_channel") || !strings.Contains(log.String(), "outcome=joined") {
 		t.Errorf("the join is not in the log:\n%s", log.String())
 	}
-	if _, err := w.svc.Join(ctx, joiner, "U1", "@no_such_channel"); !errors.Is(err, engine.ErrNotFound) {
+	if _, err := w.svc.Join(ctx, joiner, "U1", "@no_such_channel", false); !errors.Is(err, engine.ErrNotFound) {
 		t.Errorf("a channel that does not exist: %v", err)
 	}
 	var input *app.InputError
-	if _, err := w.svc.Join(ctx, joiner, "U1", "not a channel"); !errors.As(err, &input) || input.Field != "source" {
+	if _, err := w.svc.Join(ctx, joiner, "U1", "not a channel", false); !errors.As(err, &input) || input.Field != "source" {
 		t.Errorf("a source that is no reference: %v", err)
 	}
 }
@@ -405,18 +405,18 @@ func TestJoiningNeedsTheScopeTheAccountAndTheSource(t *testing.T) {
 		"an unknown account":    {joiner, "U9"},
 		"a source not listed":   {listed, "U1"},
 	} {
-		if _, err := w.svc.Join(ctx, c.g, c.account, "@a_channel"); !errors.Is(err, app.ErrForbidden) {
+		if _, err := w.svc.Join(ctx, c.g, c.account, "@a_channel", false); !errors.Is(err, app.ErrForbidden) {
 			t.Errorf("%s: %v, want forbidden", name, err)
 		}
 	}
 	if len(w.eng.Calls) != 0 {
 		t.Errorf("calls reached the engine for refused requests: %v", w.eng.Calls)
 	}
-	if _, err := w.svc.Join(ctx, listed, "U1", "+invB"); err != nil {
+	if _, err := w.svc.Join(ctx, listed, "U1", "+invB", false); err != nil {
 		t.Errorf("a listed source: %v", err)
 	}
 	w.svc.Research = nil
-	if _, err := w.svc.Join(ctx, joiner, "U1", "@a_channel"); !errors.Is(err, app.ErrUnsupported) {
+	if _, err := w.svc.Join(ctx, joiner, "U1", "@a_channel", false); !errors.Is(err, app.ErrUnsupported) {
 		t.Errorf("an instance without an engine: %v", err)
 	}
 }

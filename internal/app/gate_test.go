@@ -44,7 +44,7 @@ var bySort = map[string]map[string]write{
 		return wholeChat["leave"](w, ctx, g, target{"U1", "chat:601", 0})
 	}, "join": func(w *world, ctx context.Context, g app.Grant, _ target) error {
 		w.svc.Research = w.eng
-		_, err := w.svc.Join(ctx, g, "U1", "@a_channel")
+		_, err := w.svc.Join(ctx, g, "U1", "@a_channel", false)
 		return err
 	}},
 	"admin": {"block": inBotChat["block"], "rename": inBotChat["contact rename"], "sticker": inBotChat["sticker"],

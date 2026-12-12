@@ -36,6 +36,8 @@ func (s *Service) audit(what string, g Grant, a engine.Account, err error, attrs
 			if e.Target == "" && v != "" {
 				e.Target = v
 			}
+		case "note": // what is left of an operation that stopped half way
+			e.Reason = v
 		case "action":
 			e.ActionID = v
 		case "sent", "message":

@@ -94,11 +94,11 @@ func TestAPendingJoinRequestSurvivesReopenSoItIsNotSentTwice(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "s.db")
 	s := open(t, path)
 	// An invite that needs approval has no channel ID yet.
-	if err := s.SavePeer(ctx, 1, Peer{Name: "C", Ref: "+c", Pending: true}); err != nil {
+	if err := s.SavePeer(ctx, 1, Peer{Name: "C", Ref: "+c", Join: JoinRequested}); err != nil {
 		t.Fatal(err)
 	}
 	p, found, err := open(t, path).Peer(ctx, 1, "C")
-	if err != nil || !found || !p.Pending || p.ChannelID != 0 || p.Ref != "+c" {
+	if err != nil || !found || p.Join != JoinRequested || p.ChannelID != 0 || p.Ref != "+c" {
 		t.Fatalf("peer = %+v found=%v err=%v", p, found, err)
 	}
 	if _, found, _ := s.Peer(ctx, 2, "C"); found {
@@ -108,7 +108,7 @@ func TestAPendingJoinRequestSurvivesReopenSoItIsNotSentTwice(t *testing.T) {
 
 func TestAPeerIsFoundByChannelIDOnceItIsKnown(t *testing.T) {
 	s := open(t, filepath.Join(t.TempDir(), "s.db"))
-	_ = s.SavePeer(ctx, 1, Peer{Name: "C", Ref: "+c", Pending: true})
+	_ = s.SavePeer(ctx, 1, Peer{Name: "C", Ref: "+c", Join: JoinRequested})
 	if err := s.SavePeer(ctx, 1, Peer{Name: "C", Ref: "+c", ChannelID: 1003}); err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestAPeerIsFoundByChannelIDOnceItIsKnown(t *testing.T) {
 	if err != nil || !found || name != "C" || public {
 		t.Fatalf("name=%q public=%v found=%v err=%v", name, public, found, err)
 	}
-	if p, _, _ := s.Peer(ctx, 1, "C"); p.Pending {
+	if p, _, _ := s.Peer(ctx, 1, "C"); p.Join != JoinNone {
 		t.Fatal("pending flag kept after approval")
 	}
 }
@@ -172,5 +172,69 @@ func TestHashPage(t *testing.T) {
 	}
 	if h, ok, err := s.GetChannelAccessHash(ctx, 3, 10); err != nil || !ok || h != 18 {
 		t.Fatal(h, ok, err)
+	}
+}
+
+// Two records can turn out to be one channel, once an invite is accepted. What
+// is known of either stays.
+func TestTwoRecordsOfOneChannelBecomeOne(t *testing.T) {
+	for name, c := range map[string]struct{ first, second, want string }{
+		"a member by the second":     {JoinNone, JoinMember, JoinMember},
+		"a member by the first":      {JoinMember, JoinUncertain, JoinMember},
+		"one waits":                  {JoinRefused, JoinRequested, JoinRequested},
+		"one had no answer":          {JoinNone, JoinUncertain, JoinUncertain},
+		"nothing is known of either": {JoinNone, JoinNone, JoinNone},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := open(t, filepath.Join(t.TempDir(), "s.db"))
+			save := func(p Peer) {
+				t.Helper()
+				if err := s.SavePeer(ctx, 1, p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			save(Peer{Name: "@c", Ref: "@c", ChannelID: 1003, Public: true, Join: c.first})
+			save(Peer{Name: "+c", Ref: "+c"})
+			save(Peer{Name: "+d", Ref: "+d", ChannelID: 1004})
+			save(Peer{Name: "+c", Ref: "+c", ChannelID: 1003, Public: true, Join: c.second})
+			for _, n := range []string{"@c", "+c"} {
+				p, found, err := s.Peer(ctx, 1, n)
+				if err != nil || !found || p.Name != "@c" || p.Ref != "@c" || p.Join != c.want {
+					t.Errorf("%s: %+v %v %v", n, p, found, err)
+				}
+			}
+			if ps, err := s.Peers(ctx, 1); err != nil || len(ps) != 2 {
+				t.Errorf("records: %+v %v", ps, err)
+			}
+			// Another user has names of their own.
+			if _, found, _ := s.Peer(ctx, 2, "+c"); found {
+				t.Error("user 2 sees user 1's alias")
+			}
+		})
+	}
+}
+
+func TestAJoinIsClaimedOnce(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "s.db"))
+	for _, p := range []Peer{{Name: "@c", Ref: "@c", ChannelID: 1003}, {Name: "+c", Ref: "+c", ChannelID: 1003}} {
+		if err := s.SavePeer(ctx, 1, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, want := range []bool{true, false} {
+		if got, err := s.ClaimJoin(ctx, 1, []string{"+c", "@c"}[i]); err != nil || got != want {
+			t.Errorf("claim %d: %v %v", i+1, got, err)
+		}
+	}
+	for state, free := range map[string]bool{JoinNone: true, JoinRefused: true, JoinMember: false, JoinRequested: false, JoinUncertain: false} {
+		if _, err := s.SetJoin(ctx, 1, "+c", state); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.ClaimJoin(ctx, 1, "@c"); err != nil || got != free {
+			t.Errorf("claimed when %q: %v %v", state, got, err)
+		}
+	}
+	if found, err := s.SetJoin(ctx, 1, "@nobody", JoinNone); found || err != nil {
+		t.Errorf("a source that is not there: %v %v", found, err)
 	}
 }

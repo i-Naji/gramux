@@ -191,7 +191,7 @@ func init() {
 
 		// Chats and memberships.
 		"join": class(operation{Scope: ScopeJoin, Target: accountTarget, bare: true}, classJoin, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, in joinFields) (any, error) {
-			return s.Join(ctx, g, r.Account, in.Source)
+			return s.Join(ctx, g, r.Account, in.Source, in.Again)
 		})),
 		"join decide": class(onChat(ScopeSend, sendList, true), classJoin, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, in joinDecision) (any, error) {
 			return s.JoinDecide(ctx, g, r.Account, r.Chat, in.User, in.Approve)
@@ -263,7 +263,10 @@ type (
 		Media   string `json:",omitempty"`
 		ReplyTo int    `json:",omitempty"`
 	}
-	joinFields   struct{ Source string }
+	joinFields struct {
+		Source string
+		Again  bool `json:",omitempty"`
+	}
 	joinDecision struct {
 		User    string
 		Approve bool

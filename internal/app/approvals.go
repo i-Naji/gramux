@@ -264,6 +264,9 @@ func (s *Service) outcome(ctx context.Context, r approval.Request, at *run, resu
 	case isUncertain(result):
 		return uncertainEnding(result)
 	}
+	if res, ok := result.(AdminResult); ok && res.State == AdminPartly {
+		return ending{approval.PartlyDone, AdminPartly, res, "⚠️ Approved, but only partly done: " + res.Note + ".", nil}
+	}
 	return ending{approval.Done, "", result, "✅ Approved and done." + doneWhere(result), nil}
 }
 
@@ -371,10 +374,17 @@ func (s *Service) resume(ctx context.Context, r approval.Request) {
 	s.carryOutApproved(ctx, g, a, r, at)
 }
 
-// isUncertain reports whether nobody knows if what was approved arrived.
+// isUncertain reports whether nobody knows if what was approved was done.
 func isUncertain(result any) bool {
-	res, ok := result.(ActionResult)
-	return ok && res.State == ActionUncertain
+	switch res := result.(type) {
+	case ActionResult:
+		return res.State == ActionUncertain
+	case JoinResult:
+		return res.State == JoinUncertain
+	case AdminResult:
+		return res.State == ActionUncertain
+	}
+	return false
 }
 
 // stillAsked is the last look before a call acts, and before each part of one

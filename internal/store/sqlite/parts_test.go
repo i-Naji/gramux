@@ -67,3 +67,24 @@ func TestTheUpgradeOfTheJournalLeavesNothingToRepeat(t *testing.T) {
 		}
 	}
 }
+
+// A request to join that was on record as out may have had no answer.
+func TestAWaitingJoinIsUncertainAfterTheUpgrade(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "service.db")
+	sqlitetest.Old{Version: 2, Features: sqlitetest.EveryFeatures()[len(sqlitetest.EveryFeatures())-1]}.Write(t, path)
+	if _, err := sqlite.MigrateWith(ctx, path, sqlite.Migrations[:8]); err != nil {
+		t.Fatal(err)
+	}
+	old := sqlitetest.OpenFile(t, path)
+	if _, err := old.Exec(`DELETE FROM peer; INSERT INTO peer (user_id, name, ref, channel_id, public, pending) VALUES (1, '@a', '@a', 5, 1, 1), (1, '+b', '+b', 0, 0, 0)`); err != nil {
+		t.Fatal(err)
+	}
+	_ = old.Close()
+	if _, err := sqlite.Migrate(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	if err := testkit.DBAt(t, path).QueryRow(`SELECT group_concat(name || ':' || channel_id || ':' || join_state, ' ') FROM (SELECT * FROM peer ORDER BY name DESC)`).Scan(&got); err != nil || got != "@a:5:uncertain +b:0:" {
+		t.Errorf("%q %v", got, err)
+	}
+}

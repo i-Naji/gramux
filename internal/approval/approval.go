@@ -24,6 +24,7 @@ const (
 	CarryingOut = "carrying_out"
 	Done        = "done"
 	PartlySent  = "partly_sent" // some messages of several arrived
+	PartlyDone  = "partly_done" // some steps of an operation were made
 	Uncertain   = "uncertain"   // nobody knows whether it was done
 	Failed      = "failed"      // nothing was done
 	Denied      = "denied"

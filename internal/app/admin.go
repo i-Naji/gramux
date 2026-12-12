@@ -2,9 +2,11 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/i-Naji/gramux/internal/caps"
 	"github.com/i-Naji/gramux/internal/engine"
@@ -66,7 +68,7 @@ func (s *Service) Admin(ctx context.Context, g Grant, account string, op engine.
 	}
 	c, err := s.enter("admin "+op.Op, g, account, target)
 	a := c.a
-	defer func() { c.done(err, "chat", op.Chat, "state", res.State) }()
+	defer func() { c.done(err, "chat", op.Chat, "state", res.State, "note", res.Note) }()
 	if err != nil {
 		return AdminResult{}, err
 	}
@@ -128,16 +130,89 @@ func (s *Service) Admin(ctx context.Context, g Grant, account string, op engine.
 		return AdminResult{}, err
 	}
 	var out engine.AdminResult
-	if err := s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
+	err = s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
 		out, err = admin.Admin(ctx, a, op)
 		return nil, err
-	}); err != nil {
-		if notApplied(err) {
-			release()
+	})
+	var part *engine.PartlyDone
+	if errors.As(err, &part) && op.Op == "kick" {
+		// Removed, not banned: that they stay banned is nobody's wish.
+		if out, part = s.unban(ctx, c, admin, op, part); part == nil {
+			err = nil
 		}
+	}
+	switch {
+	case err == nil:
+		return AdminResult{AdminResult: out, State: "done"}, nil
+	case part != nil:
+		s.note(c.what+": stopped half way", part)
+		out = engine.AdminResult{Chat: op.Chat, Steps: part.Done,
+			Note: strings.Join(part.Done, ", ") + ", " + part.Left + ", because " + why(part.Err) + ". Do not repeat the whole operation: do what is left"}
+		return AdminResult{AdminResult: out, State: AdminPartly}, nil
+	case notApplied(err):
+		release()
+		return AdminResult{}, err
+	case !creates[op.Op]:
 		return AdminResult{}, err
 	}
-	return AdminResult{AdminResult: out, State: "done"}, nil
+	// Once more could make a second one.
+	s.note(c.what+": outcome unknown", err)
+	return AdminResult{AdminResult: engine.AdminResult{Chat: op.Chat, Note: "Telegram did not say whether it was done: look before you ask for it again, since it would be there twice"}, State: ActionUncertain}, nil
+}
+
+// AdminPartly is the state of an operation of several steps that stopped after
+// the first ones.
+const AdminPartly = "partly_done"
+
+// creates are the operations that make something each time they are asked for,
+// and the one whose repeat does not mend it. Without an answer they are
+// uncertain; any other can simply be made again after a look.
+var creates = map[string]bool{"group_create": true, "topic_create": true, "folder_create": true, "invite_create": true,
+	"sticker_send": true, "story_post": true, "kick": true}
+
+// unbanTime is how long a kick tries to end its ban.
+const unbanTime = time.Minute
+
+// unban tries the second step of a kick again, until it works, the access ends
+// or the time is over. It goes on if the caller leaves, and stops with the
+// service. Between tries nothing is held that other writes wait for. It returns
+// what is still left, or nil.
+func (s *Service) unban(ctx context.Context, c *call, admin engine.Admin, op engine.AdminOp, left *engine.PartlyDone) (engine.AdminResult, *engine.PartlyDone) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unbanTime)
+	defer cancel()
+	go func() {
+		select {
+		case <-s.Stopping:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	stop := func(err error) (engine.AdminResult, *engine.PartlyDone) {
+		return engine.AdminResult{}, &engine.PartlyDone{Done: left.Done, Left: left.Left, Err: err}
+	}
+	last := left.Err
+	pause := time.Second
+	for spent := time.Duration(0); ; {
+		next := max(pause, time.Duration(retryAfter(last))*time.Second)
+		if spent += next; spent >= unbanTime {
+			return stop(last)
+		}
+		if err := s.sleep(ctx, next); err != nil {
+			return stop(last)
+		}
+		if err := s.stillAsked(ctx); err != nil {
+			return stop(err)
+		}
+		err := s.perform(ctx, c, func(ctx context.Context) ([]int, error) {
+			_, err := admin.Admin(ctx, c.a, engine.AdminOp{Op: "unban", Chat: op.Chat, User: op.User})
+			return nil, err
+		})
+		if err == nil {
+			return engine.AdminResult{Done: op.Op, Chat: op.Chat}, nil
+		}
+		last = err
+		pause = min(2*pause, 15*time.Second)
+	}
 }
 
 // checkAdmin checks an operation's arguments before anything is asked.

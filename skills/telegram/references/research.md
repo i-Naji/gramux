@@ -8,4 +8,6 @@ Use the research tools when the user wants to compare posts from specific Telegr
 4. A job that `failed` because its access was revoked or changed does not go on. Start it again if the user still wants it; the same `idempotency_key` works.
 5. Use `research_cancel` only when the user asks to stop. It cannot undo earlier joins or messages.
 
+A source can be missing with the reason `join_uncertain`, and `channel_join` can answer `uncertain`: a request to join had no answer, and Telegram does not say whether one waits. Nothing repeats it. Ask the user to look in Telegram, and call `channel_join` with `again: true` only if they say so.
+
 Keep `join` false and `deliver_to` set to `none` unless the user specifically requests those actions. Joining makes the account visible to channel admins. Delivery to `saved_messages` sends the service's result to the user's Telegram account.

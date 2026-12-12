@@ -139,7 +139,7 @@ func adminTools(s *toolbox, svc *app.Service, g app.Grant) {
 		})
 	tool(s, &mcp.Tool{Name: "chat_manage", Title: "Manage groups and channels",
 		Description: "Create a group or channel; in a chat of the send list, edit its title or about, list members, invite links and " +
-			"join requests, approve or decline them, ban, unban, kick, promote or demote a member, set slow mode, or read the admin log.", Annotations: write},
+			"join requests, approve or decline them, ban, unban, kick, promote or demote a member, set slow mode, or read the admin log. uncertain: look before you repeat it. partly_done: do only what note says is left.", Annotations: write},
 		func(ctx context.Context, in chatManageArgs) (any, error) {
 			var until time.Time
 			if in.Until != "" {
