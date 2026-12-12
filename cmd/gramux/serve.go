@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"sort"
@@ -49,6 +48,7 @@ import (
 type instance struct {
 	handler  http.Handler
 	db       *sqlite.DB
+	release  func() // gives up the locks of the database and the sessions
 	runner   *jobs.Runner
 	live     *gotd.Live
 	fixture  *fake.Engine // set for the fixture engine
@@ -59,11 +59,19 @@ type instance struct {
 	alerts   []app.AlertRule
 }
 
-func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*instance, error) {
+// build composes the service. It takes the database and the sessions for this
+// process until the instance is closed, and upgrades the database; ctx ends
+// that early.
+func build(ctx context.Context, cfg *config.Config, getenv func(string) string, log *slog.Logger) (_ *instance, err error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
 	inst := &instance{log: log}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, inst.close())
+		}
+	}()
 	for a := range cfg.Accounts() {
 		inst.accounts = append(inst.accounts, a)
 	}
@@ -82,14 +90,12 @@ func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*i
 			return nil, err
 		}
 	}
-	if err := os.MkdirAll(filepath.Dir(cfg.Database), 0700); err != nil {
+	if inst.release, err = claim(ctx, cfg, log); err != nil {
 		return nil, err
 	}
-	light := cfg.Light()
-	features := databaseFeatures(cfg, light)
-	db, err := sqlite.OpenFor(cfg.Database, features)
+	db, err := sqlite.Open(cfg.Database)
 	if err != nil {
-		return nil, fmt.Errorf("open %s: %w", cfg.Database, err)
+		return nil, err
 	}
 	inst.db = db
 
@@ -97,11 +103,11 @@ func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*i
 	var login engine.Login
 	var bots map[engine.Account]bool
 	var chat engine.Chats
+	light := cfg.Light()
 	switch cfg.Engine {
 	case config.EngineFixture:
 		f, err := fixture.Parse(gramux.Fixture)
 		if err != nil {
-			_ = db.Close()
 			return nil, err
 		}
 		inst.fixture = fake.New(f)
@@ -178,7 +184,7 @@ func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*i
 			inst.live.OnApprovalPress = svc.HandlePress
 		}
 	}
-	if !features.Research {
+	if !slices.ContainsFunc(cfg.Tokens, func(t config.Token) bool { return slices.Contains(t.Scopes, app.ScopeResearch) }) {
 		inst.runner = nil
 		svc.Wake = nil
 	}
@@ -227,8 +233,17 @@ func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*i
 	return inst, nil
 }
 
-// close releases the database; the error says whether the last writes reached it.
-func (i *instance) close() error { return i.db.Close() }
+// close releases the database and the locks; the error says whether the last
+// writes reached it.
+func (i *instance) close() (err error) {
+	if i.db != nil {
+		err = i.db.Close()
+	}
+	if i.release != nil {
+		i.release()
+	}
+	return err
+}
 
 // webhooks reads the hooks' secrets, which only the owner may be able to
 // read.
@@ -322,7 +337,7 @@ func (i *instance) work(ctx context.Context) {
 }
 
 func serve(ctx context.Context, cfg *config.Config, getenv func(string) string, log *slog.Logger, afterListen func(context.Context, string) error) (err error) {
-	inst, err := build(cfg, getenv, log)
+	inst, err := build(ctx, cfg, getenv, log)
 	if err != nil {
 		return err
 	}
@@ -363,16 +378,6 @@ func serve(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 		err = nil
 	}
 	return errors.Join(startupErr, err)
-}
-
-func databaseFeatures(cfg *config.Config, light map[engine.Account]bool) sqlite.Features {
-	features := sqlite.Features{Normal: len(light) < len(cfg.AccountList), Mirror: cfg.Mirror}
-	for _, t := range cfg.Tokens {
-		features.Research = features.Research || slices.Contains(t.Scopes, app.ScopeResearch)
-		features.Bots = features.Bots || slices.Contains(t.Scopes, app.ScopeInteract)
-		features.Join = features.Join || slices.Contains(t.Scopes, app.ScopeJoin)
-	}
-	return features
 }
 
 // remoteAuth knows the configured tokens and those OAuth issued, which

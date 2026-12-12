@@ -18,7 +18,7 @@ var (
 
 func open(t *testing.T) (*botstore.Store, *sqlite.DB, *time.Time) {
 	t.Helper()
-	db, err := sqlite.OpenFor(filepath.Join(t.TempDir(), "b.db"), sqlite.Features{})
+	db, err := sqlite.Open(filepath.Join(t.TempDir(), "b.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

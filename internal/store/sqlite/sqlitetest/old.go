@@ -1,15 +1,18 @@
-// Package sqlite opens the single service database with its settings
-// and applies the schema.
-package sqlite
+package sqlitetest
 
-import (
-	"database/sql"
-	"fmt"
-	"net/url"
-	"os"
+// The schema text of versions 0 to 2, as those builds had it. It never
+// changes.
 
-	_ "modernc.org/sqlite" // pure-Go driver, no cgo
-)
+// firstJournal is the journal of the first live database: the caller was
+// folded into the key behind a zero byte, and neither the request nor the end
+// time was kept.
+const firstJournal = `
+CREATE TABLE bot_action (
+	id TEXT PRIMARY KEY, tenant TEXT NOT NULL, account TEXT NOT NULL, caller TEXT NOT NULL,
+	idem_key TEXT NOT NULL, kind TEXT NOT NULL, bot TEXT NOT NULL, request_hash TEXT NOT NULL,
+	random_id INTEGER NOT NULL, state TEXT NOT NULL, result TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX bot_action_key ON bot_action (tenant, account, idem_key);`
 
 const updatesSchema = `
 CREATE TABLE IF NOT EXISTS update_state (
@@ -227,148 +230,53 @@ CREATE TABLE IF NOT EXISTS job_record (
 );
 `
 
-// Open opens the database at path, in WAL mode with full synchronous
-// commits and a 5 s busy timeout, and brings its schema up to date.
-func Open(path string) (*DB, error) {
-	return OpenFor(path, Features{Normal: true, Research: true, Mirror: true, Bots: true})
-}
+const upgradeV2 = `
+ALTER TABLE bot_action DROP COLUMN request;
+UPDATE bot_action SET result=json_remove(result,'$.messages','$.answer','$.deleted')
+ WHERE state='done' AND json_valid(result);
+CREATE INDEX action_age ON bot_action(created_at);
 
-// Features chooses which tables to create. Disabling a feature preserves
-// existing tables so it can be turned back on without losing state.
-type Features struct{ Normal, Research, Mirror, Bots, Join bool }
+CREATE TABLE hashes_v2(
+ user_id INTEGER NOT NULL,kind TEXT NOT NULL,id INTEGER NOT NULL,hash INTEGER NOT NULL,
+ PRIMARY KEY(user_id,kind,id)
+) WITHOUT ROWID;
+INSERT INTO hashes_v2 SELECT user_id,kind,id,hash FROM access_hash;
+DROP TABLE access_hash;
+ALTER TABLE hashes_v2 RENAME TO access_hash;
 
-func OpenFor(path string, features Features) (*DB, error) {
-	// The file holds post text and access hashes. It is created private;
-	// SQLite gives its journal files the mode of the database file.
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	if err := f.Close(); err != nil {
-		return nil, err
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		return nil, err
-	}
-	writer, err := pool(path, 1, "journal_mode(WAL)", "synchronous(FULL)", "busy_timeout(5000)", "cache_size(-8192)", "foreign_keys(ON)")
-	if err != nil {
-		return nil, err
-	}
-	if err := migrate(writer, features); err != nil {
-		writer.Close()
-		return nil, fmt.Errorf("bring the database up to date: %w", err)
-	}
-	reader, err := pool(path, readers, "query_only(ON)", "busy_timeout(5000)", "cache_size(-2048)")
-	if err != nil {
-		writer.Close()
-		return nil, err
-	}
-	return &DB{DB: writer, reader: reader}, nil
-}
+`
+const upgradeChats = `
+DELETE FROM chat WHERE user_id<0;
+DELETE FROM chat_sync WHERE user_id<0;
+DELETE FROM chat_message WHERE user_id<0;
+DELETE FROM chat_load WHERE user_id<0;
+DELETE FROM chat_load_state WHERE user_id<0;
 
-// pool is up to n connections to the file, each with the pragmas.
-func pool(path string, n int, pragmas ...string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite", "file:"+path+"?"+url.Values{"_pragma": pragmas}.Encode())
-	if err != nil {
-		return nil, err
-	}
-	db.SetMaxOpenConns(n)
-	db.SetMaxIdleConns(n)
-	return db, nil
-}
+CREATE INDEX chat_order ON chat(user_id,pinned DESC,top_date DESC,peer_id);
+CREATE INDEX chat_repair ON chat(user_id,ns,peer_id) WHERE repair=1;
+CREATE TABLE chat_counts(
+ user_id INTEGER NOT NULL,kind TEXT NOT NULL,total INTEGER NOT NULL,
+ unread INTEGER NOT NULL, archived INTEGER NOT NULL,PRIMARY KEY(user_id,kind)
+) WITHOUT ROWID;
+INSERT INTO chat_counts SELECT user_id,kind,count(*),sum(unread>0 OR marked),sum(folder=1)
+ FROM chat GROUP BY user_id,kind;
+CREATE TRIGGER chat_added AFTER INSERT ON chat BEGIN
+ ` + addCount + `
+END;
+CREATE TRIGGER chat_removed AFTER DELETE ON chat BEGIN
+ ` + removeCount + `
+END;
+CREATE TRIGGER chat_changed AFTER UPDATE OF kind,unread,marked,folder ON chat
+ WHEN OLD.kind<>NEW.kind OR (OLD.unread>0 OR OLD.marked)<>(NEW.unread>0 OR NEW.marked)
+ OR OLD.folder<>NEW.folder BEGIN
+ ` + removeCount + addCount + `
+END;`
 
-// version is the schema version this build writes to PRAGMA user_version.
-const version = 2
-
-func hasColumn(tx *sql.Tx, table, column string) (bool, error) {
-	var n int
-	err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info(?) WHERE name = ?`, table, column).Scan(&n)
-	return n > 0, err
-}
-
-// migrate changes a database written by an older build. The schema above
-// only creates what is missing; what has to change in place is done here,
-// once, in one transaction.
-func migrate(db *sql.DB, f Features) error {
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var have int
-	if err := tx.QueryRow(`PRAGMA user_version`).Scan(&have); err != nil {
-		return err
-	}
-	if have > version {
-		return fmt.Errorf("unsupported database version %d", have)
-	}
-	schema := hashSchema + actionSchema + auditSchema
-	if f.Normal {
-		schema += updatesSchema + chatSchema
-	}
-	if f.Research || f.Join || f.Mirror {
-		schema += sourcesSchema
-	}
-	if f.Research {
-		schema += outboxSchema + jobsSchema
-	}
-	if f.Mirror {
-		schema += mirrorSchema
-	}
-	if f.Bots {
-		schema += botSchema
-	}
-	if _, err := tx.Exec(schema); err != nil {
-		return err
-	}
-	// A v1 database may already have normal chats even in a light-only deployment.
-	var chats, counts bool
-	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='chat'), EXISTS(SELECT 1 FROM sqlite_master WHERE name='chat_counts')").Scan(&chats, &counts); err != nil {
-		return err
-	}
-	if chats && !counts {
-		if _, err := tx.Exec(upgradeChats); err != nil {
-			return err
-		}
-	}
-	if have == version {
-		return tx.Commit()
-	}
-	if have < 1 {
-		// 1: the journal keeps the request and the end time, and a key is
-		// stored as the caller gave it. It used to carry the caller in front,
-		// behind a zero byte, which tools that read text stop at.
-		for column, def := range map[string]string{
-			"request":     "TEXT NOT NULL DEFAULT ''",
-			"finished_at": "INTEGER NOT NULL DEFAULT 0",
-		} {
-			has, err := hasColumn(tx, "bot_action", column)
-			if err != nil {
-				return err
-			}
-			if !has {
-				if _, err := tx.Exec(`ALTER TABLE bot_action ADD COLUMN ` + column + ` ` + def); err != nil {
-					return err
-				}
-			}
-		}
-		for _, stmt := range []string{
-			// The old index goes first: it allowed one action without a key.
-			`DROP INDEX IF EXISTS bot_action_key`,
-			`UPDATE bot_action SET idem_key = '' WHERE idem_key LIKE 'auto:%'`,
-			`UPDATE bot_action SET idem_key = CAST(substr(CAST(idem_key AS BLOB), length(CAST(caller AS BLOB)) + 6) AS TEXT)
-			WHERE idem_key LIKE 'key:%'`,
-		} {
-			if _, err := tx.Exec(stmt); err != nil {
-				return err
-			}
-		}
-	}
-	if _, err := tx.Exec(upgradeV2); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version=%d", version)); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
+const addCount = `
+ INSERT INTO chat_counts VALUES(NEW.user_id,NEW.kind,1,NEW.unread>0 OR NEW.marked,NEW.folder=1)
+ ON CONFLICT(user_id,kind) DO UPDATE SET total=total+1,unread=unread+excluded.unread,archived=archived+excluded.archived;
+`
+const removeCount = `
+ UPDATE chat_counts SET total=total-1,unread=unread-(OLD.unread>0 OR OLD.marked),
+ archived=archived-(OLD.folder=1) WHERE user_id=OLD.user_id AND kind=OLD.kind;
+`

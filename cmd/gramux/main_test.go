@@ -87,7 +87,7 @@ func TestInstanceOnlyExposesMCPAndAdmin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inst, err := build(cfg, func(string) string { return "" }, nil)
+	inst, err := build(t.Context(), cfg, func(string) string { return "" }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,18 +125,18 @@ func TestTheLiveEngineNeedsItsCredentialsFromTheEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = build(cfg, func(string) string { return "" }, nil)
+	_, err = build(t.Context(), cfg, func(string) string { return "" }, nil)
 	if err == nil || !strings.Contains(err.Error(), "TELEGRAM_API_ID") {
 		t.Fatalf("build without credentials: %v", err)
 	}
 	env := map[string]string{"TELEGRAM_API_ID": "12345", "TELEGRAM_API_HASH": "x"}
-	inst, err := build(cfg, func(k string) string { return env[k] }, nil)
+	inst, err := build(t.Context(), cfg, func(k string) string { return env[k] }, nil)
 	if err != nil {
 		t.Fatalf("build with credentials: %v", err)
 	}
 	inst.close()
 	env["TELEGRAM_API_ID"] = "not-a-number"
-	if _, err := build(cfg, func(k string) string { return env[k] }, nil); err == nil {
+	if _, err := build(t.Context(), cfg, func(k string) string { return env[k] }, nil); err == nil {
 		t.Error("an API id that is not a number was accepted")
 	}
 }
@@ -190,7 +190,7 @@ func TestQuickstartFromFreshConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inst, err := build(cfg, func(string) string { return "" }, nil)
+	inst, err := build(t.Context(), cfg, func(string) string { return "" }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

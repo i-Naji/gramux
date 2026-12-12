@@ -50,7 +50,7 @@ func startLogin(t *testing.T, edit func(*loginRig)) *loginRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inst, err := build(cfg, func(string) string { return "" }, nil)
+	inst, err := build(t.Context(), cfg, func(string) string { return "" }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestSetupLoginUsesOnlyMatchingLocalOwner(t *testing.T) {
 	w := newWorld(t)
 	w.must("setup", "--listen", "127.0.0.1:0", "--config", w.cfg, "--fixture", "--non-interactive")
 	cfg := w.load()
-	inst, err := build(cfg, func(string) string { return "" }, nil)
+	inst, err := build(t.Context(), cfg, func(string) string { return "" }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

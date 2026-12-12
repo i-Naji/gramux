@@ -5,9 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/gotd/td/session"
@@ -21,7 +19,8 @@ import (
 // session file: one from Telegram Desktop's tdata folder, or a session string
 // of Telethon, Pyrogram, GramJS or gogram. The credential is read from a
 // file, never from the command line, and is never printed.
-func importSession(ctx context.Context, args []string, out io.Writer) error {
+func (c *cli) importSession(ctx context.Context, args []string) error {
+	out := c.out
 	flags := flag.NewFlagSet("import", flag.ContinueOnError)
 	flags.SetOutput(out)
 	path := flags.String("config", "", "configuration file")
@@ -96,12 +95,24 @@ func importSession(ctx context.Context, args []string, out io.Writer) error {
 		from = "Telegram Desktop"
 	}
 
-	file := filepath.Join(cfg.Sessions, target.Tenant, target.User+".session")
+	// The service reads the session on every connection and writes it back, so
+	// it is replaced only while nobody serves.
+	freeDatabase, err := lockDatabase(cfg)
+	if err != nil {
+		return err
+	}
+	defer freeDatabase()
+	if err := c.notServing(ctx, cfg, *path); err != nil {
+		return err
+	}
+	freeSession, err := lockSessions(cfg, target)
+	if err != nil {
+		return err
+	}
+	defer freeSession()
+	file := sessionFile(cfg, target)
 	if _, err := os.Stat(file); err == nil && !*force {
 		return fmt.Errorf("%s already has a session; pass --force to replace it", target)
-	}
-	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
-		return err
 	}
 	if err := (&session.Loader{Storage: &session.FileStorage{Path: file}}).Save(ctx, data); err != nil {
 		return err

@@ -4,11 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/i-Naji/gramux/internal/oauth"
-	"github.com/i-Naji/gramux/internal/store/sqlite"
 )
 
 // oauthCmd lists the remote clients that connected with OAuth, and
@@ -34,10 +32,7 @@ func (c *cli) oauthCmd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := os.Stat(cfg.Database); errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("no database at %s yet", cfg.Database)
-	}
-	db, err := sqlite.OpenFor(cfg.Database, databaseFeatures(cfg, cfg.Light()))
+	db, err := openDatabase(cfg)
 	if err != nil {
 		return err
 	}

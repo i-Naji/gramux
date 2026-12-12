@@ -629,11 +629,11 @@ func (l *Live) Run(ctx context.Context, accounts []engine.Account) error {
 			defer wg.Done()
 			l.Keep(ctx, a, func(ctx context.Context) error {
 				if l.isBot(a) {
-					lock, err := l.lockBot(a)
+					release, err := l.lockBot(a)
 					if err != nil {
 						return err
 					}
-					defer lock.release()
+					defer release()
 				}
 				storage, err := l.storage(ctx, a)
 				if err != nil {

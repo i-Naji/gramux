@@ -134,7 +134,7 @@ func TestTheLiveConnectorTakesTheConnectionSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := map[string]string{"TELEGRAM_API_ID": "1", "TELEGRAM_API_HASH": "h"}
-	inst, err := build(cfg, func(k string) string { return env[k] }, nil)
+	inst, err := build(t.Context(), cfg, func(k string) string { return env[k] }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

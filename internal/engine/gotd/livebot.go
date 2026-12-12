@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -22,6 +21,7 @@ import (
 
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/gotd/state"
+	"github.com/i-Naji/gramux/internal/filelock"
 )
 
 // BotAccount is a bot the service runs: it signs in with the token in
@@ -350,39 +350,19 @@ func (l *Live) pairFrom(ctx context.Context, a engine.Account, u tg.UpdatesClass
 	}
 }
 
-// botLock is the held lock of a bot token.
-type botLock struct {
-	mu   sync.Mutex
-	file *os.File
-}
-
-func (b *botLock) release() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.file != nil {
-		unlock(b.file)
-		_ = b.file.Close()
-		b.file = nil
-	}
-}
-
 // lockBot takes the host-wide lock of a bot's token, or says that another
 // process receives its updates.
-func (l *Live) lockBot(a engine.Account) (*botLock, error) {
+func (l *Live) lockBot(a engine.Account) (release func(), err error) {
 	token, err := readBotToken(l.Bots[a].TokenFile)
 	if err != nil {
 		return nil, err
 	}
-	path := l.lockPath(token)
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return nil, err
+	release, err = filelock.Take(l.lockPath(token))
+	var held *filelock.InUse
+	if errors.As(err, &held) {
+		return nil, fmt.Errorf("%w: another process already receives the updates of %s's bot token: %w; stop it first", engine.ErrRejected, a, held)
 	}
-	if err := tryLock(f); err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("%w: another process already receives the updates of %s's bot token (lock %s); stop it first", engine.ErrRejected, a, path)
-	}
-	return &botLock{file: f}, nil
+	return release, err
 }
 
 // BotHealth says whether a bot is connected, since when, and when an update

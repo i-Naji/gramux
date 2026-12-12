@@ -23,7 +23,6 @@ import (
 	"github.com/i-Naji/gramux/internal/configfile"
 	"github.com/i-Naji/gramux/internal/diag"
 	"github.com/i-Naji/gramux/internal/pdftext"
-	"github.com/i-Naji/gramux/internal/store/sqlite"
 	"github.com/i-Naji/gramux/internal/version"
 )
 
@@ -53,7 +52,8 @@ Agents
   gramux skill install|uninstall [--client codex,claude | --dir DIR]
 
 More
-  gramux migrate                     upgrade the database offline
+  gramux backup FILE                 copy the database, also while the service runs
+  gramux migrate                     upgrade the database offline, after a backup
   gramux demo                        scripted walkthrough on the fixture; no network
   gramux token                       print a new caller token and its hash (manual configuration)
   gramux version
@@ -80,8 +80,23 @@ Use --dry-run to preview changes or --fixture to try sample chats.
 Without a terminal, or with --non-interactive, everything comes from flags and
 nothing is registered or installed unless named. A live account is never chosen
 for you: name it with --account.`,
-	"serve":   "gramux serve [--config FILE]\n\nRuns the service in the foreground until interrupted. It upgrades the database on start.\nConfiguration changes take effect when serve restarts.",
-	"migrate": "gramux migrate [--config FILE]\n\nUpgrades an existing database without starting the service.",
+	"serve": `gramux serve [--config FILE]
+
+Runs the service in the foreground until interrupted. It takes the database and
+its session files for itself, so a second service on them does not start. A
+database that an older build wrote is copied first and then upgraded; the log
+names the copy. Configuration changes take effect when serve restarts.`,
+	"migrate": `gramux migrate [--config FILE]
+
+Upgrades an existing database without starting the service. Stop the service
+first. The database as it was stays beside it as DATABASE.vVERSION-UNIXTIME; the
+newest three such copies are kept.`,
+	"backup": `gramux backup FILE [--config FILE]
+
+Copies the database to FILE, a new file that only you can read, and checks the
+copy. The service may go on running. Sessions, the configuration and tokens are
+not in it. To restore: stop the service, move the database and its -wal and -shm
+files away, and put FILE in the database's place.`,
 	"login": `gramux login --account ID [--config FILE] [--url URL] [--token-file FILE]
 
 Connects a managed account through the running service: shows a QR code to scan
@@ -93,7 +108,7 @@ configuration, in that order.`,
              [--tenant ID] [--passcode-file FILE] [--tdata-account N] [--force]
 
 Copies an existing authorization into the account's own session file. Stop the
-service first. The credential is read from a file, never from the command line.`,
+service first: import does not run beside it. The credential is read from a file, never from the command line.`,
 	"mcp": `gramux mcp [--url URL] [--token-file FILE] [--account ID] [--tools LIST]
 gramux mcp add CLIENT [--access NAME] [--name telegram] [--tools LIST] [--account ID]
                       [--dry-run] [--replace] [--file FILE] [--config FILE]
@@ -235,8 +250,12 @@ func (c *cli) dispatch(ctx context.Context, args []string) error {
 	case "version", "--version":
 		fmt.Fprintf(c.out, "%s %s\n", version.Name, version.Version)
 		return nil
-	case "serve", "migrate":
-		return c.serveCmd(ctx, args[0], args[1:])
+	case "serve":
+		return c.serveCmd(ctx, args[1:])
+	case "migrate":
+		return c.migrateCmd(ctx, args[1:])
+	case "backup":
+		return c.backupCmd(ctx, args[1:])
 	case "login":
 		return c.loginCmd(ctx, args[1:])
 	case "import":
@@ -408,8 +427,18 @@ func (c *cli) tokenFrom(file string) (string, error) {
 	return strings.TrimSpace(c.getenv("TELEGRAM_SERVICE_TOKEN")), nil
 }
 
-func (c *cli) serveCmd(ctx context.Context, name string, args []string) error {
-	fs := c.flags(name, c.out)
+// notServing fails if a service answers at the configuration's address. It
+// finds one of any version and any database, where locks do not.
+func (c *cli) notServing(ctx context.Context, cfg *config.Config, file string) error {
+	base := diag.BaseURL(cfg.Listen)
+	if r := diag.Probe(ctx, base, "/healthz", time.Second); r.Status == diag.OK {
+		return fmt.Errorf("a service already answers at %s; stop it first, or check it with gramux status%s", base, c.configArg(file))
+	}
+	return nil
+}
+
+func (c *cli) serveCmd(ctx context.Context, args []string) error {
+	fs := c.flags("serve", c.out)
 	path := fs.String("config", "", "configuration file")
 	if done, err := parse(fs, args); done {
 		return err
@@ -418,19 +447,8 @@ func (c *cli) serveCmd(ctx context.Context, name string, args []string) error {
 	if err != nil {
 		return err
 	}
-	if name == "migrate" {
-		if _, err := os.Stat(cfg.Database); err != nil {
-			return err
-		}
-		db, err := sqlite.OpenFor(cfg.Database, databaseFeatures(cfg, cfg.Light()))
-		if err != nil {
-			return err
-		}
-		return db.Close()
-	}
-	base := diag.BaseURL(cfg.Listen)
-	if r := diag.Probe(ctx, base, "/healthz", time.Second); r.Status == diag.OK {
-		return fmt.Errorf("a service already answers at %s; stop it first, or check it with gramux status%s", base, c.configArg(file))
+	if err := c.notServing(ctx, cfg, file); err != nil {
+		return err
 	}
 	log := slog.New(slog.NewTextHandler(c.errOut, nil))
 	return serve(ctx, cfg, c.getenv, log, nil)
@@ -495,7 +513,7 @@ func (c *cli) importCmd(ctx context.Context, args []string) error {
 		}
 		args = append([]string{"--config", path}, args...)
 	}
-	return importSession(ctx, args, c.out)
+	return c.importSession(ctx, args)
 }
 
 func containsHelp(args []string) bool {

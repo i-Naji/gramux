@@ -10,11 +10,7 @@ import (
 
 // LockBotForTest takes a bot's receiver lock and returns its release.
 func LockBotForTest(l *Live, a engine.Account) (func(), error) {
-	lock, err := l.lockBot(a)
-	if err != nil {
-		return nil, err
-	}
-	return lock.release, nil
+	return l.lockBot(a)
 }
 
 // KeepBotUpdateForTest keeps what a bot update carries, as the update loop
