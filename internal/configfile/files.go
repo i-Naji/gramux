@@ -26,7 +26,7 @@ func WriteAtomic(path string, data []byte, perm fs.FileMode) error {
 	ok := false
 	defer func() {
 		if !ok {
-			tmp.Close()
+			_ = tmp.Close()
 			os.Remove(name)
 		}
 	}()
@@ -71,7 +71,7 @@ func refuseUnsafe(path string) error {
 func syncDir(dir string) {
 	if d, err := os.Open(dir); err == nil {
 		_ = d.Sync()
-		d.Close()
+		_ = d.Close()
 	}
 }
 
@@ -97,7 +97,7 @@ func Backup(path string, now time.Time) (string, error) {
 			return "", err
 		}
 		if _, err := f.Write(data); err != nil {
-			f.Close()
+			_ = f.Close()
 			os.Remove(name)
 			return "", err
 		}

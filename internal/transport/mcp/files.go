@@ -165,7 +165,7 @@ func pdfText(path string) (text string, pages int, err error) {
 			done <- result{err: errors.New("not a PDF this reader understands")}
 			return
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 		plain, err := r.GetPlainText()
 		if err != nil {
 			done <- result{pages: r.NumPage(), err: errors.New("its text could not be read")}

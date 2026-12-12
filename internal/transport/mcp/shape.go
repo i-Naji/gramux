@@ -152,7 +152,7 @@ func (o outputArgs) messages(list []any, senders map[string]map[string]string) a
 			}
 		}
 		var b strings.Builder
-		b.WriteString(fmt.Sprint(m["id"]))
+		fmt.Fprint(&b, m["id"])
 		if run > 1 {
 			fmt.Fprintf(&b, "..%v", list[i+run-1].(map[string]any)["id"])
 		}

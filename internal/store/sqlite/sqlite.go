@@ -244,7 +244,9 @@ func OpenFor(path string, features Features) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	f.Close()
+	if err := f.Close(); err != nil {
+		return nil, err
+	}
 	if err := os.Chmod(path, 0o600); err != nil {
 		return nil, err
 	}

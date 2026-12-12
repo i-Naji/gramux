@@ -1,0 +1,38 @@
+version: "2"
+
+# The standard linters (errcheck, govet, ineffassign, staticcheck, unused),
+# kept small on purpose. Each exclusion below says why.
+linters:
+  default: standard
+  settings:
+    errcheck:
+      # Cleanup calls whose failure the caller cannot act on: closing a
+      # reader, rolling back after an error, writing to a terminal or builder.
+      exclude-functions:
+        - (*database/sql.DB).Close
+        - (*database/sql.Rows).Close
+        - (*database/sql.Stmt).Close
+        - (*database/sql.Tx).Rollback
+        - (*io.PipeWriter).Close
+        - (net.Listener).Close
+        - (*net/http.Server).Close
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+        - io.WriteString
+        - os.Remove
+        - os.RemoveAll
+  exclusions:
+    rules:
+      # Tests set up temporary folders and files; a failed setup call shows
+      # up as the test failing right after, so checking each is noise.
+      - path: _test\.go
+        linters: [errcheck]
+      # Error strings that start with "Telegram" are shown to people as
+      # written, and the name is a proper noun.
+      - linters: [staticcheck]
+        text: "ST1005"
+      # De Morgan rewrites are a matter of taste; the negated forms read as
+      # the rule they state.
+      - linters: [staticcheck]
+        text: "QF1001"

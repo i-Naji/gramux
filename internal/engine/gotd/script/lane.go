@@ -65,7 +65,7 @@ func (l *Lane) Start(ctx context.Context, a engine.Account, opt gotd.RunOptions)
 // Close stops the guards and releases the database.
 func (l *Lane) Close() {
 	l.stop()
-	l.DB.Close()
+	_ = l.DB.Close()
 }
 
 // Open builds the lane on the database at path. Opening the same path again

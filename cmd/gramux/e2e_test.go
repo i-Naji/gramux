@@ -501,7 +501,7 @@ func TestTheAuditLogFromAgentAndOwner(t *testing.T) {
 		"--profile", "reply", "--chats", "user:501", "--send-to", "user:501")
 	w.daemon(t)
 	url := diag.BaseURL(w.load().Listen) + "/mcp"
-	answers, err := w.stdio(t, nil, append(mcpHello,
+	_, err := w.stdio(t, nil, append(mcpHello,
 		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"send","arguments":{"chat":"user:501","text":"the vault code is 4711","idempotency_key":"a-1"}}}`,
 		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"send","arguments":{"chat":"user:502","text":"nope","idempotency_key":"a-2"}}}`,
 	), "--url", url, "--token-file", w.tokenFile("agent"), "--tools", "core", "--account", "U1")
@@ -509,7 +509,7 @@ func TestTheAuditLogFromAgentAndOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The launcher runs calls side by side: ask the audit once they are done.
-	answers, err = w.stdio(t, nil, append(mcpHello,
+	answers, err := w.stdio(t, nil, append(mcpHello,
 		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"audit","arguments":{}}}`,
 	), "--url", url, "--token-file", w.tokenFile("agent"), "--tools", "core", "--account", "U1")
 	if err != nil {

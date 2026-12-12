@@ -103,12 +103,12 @@ func (s *Service) outFile(ctx context.Context, g Grant, a engine.Account, in Fil
 		if err != nil {
 			return f, "", bad("path", "names no file of the files folder")
 		}
-		defer root.Close()
+		defer func() { _ = root.Close() }()
 		file, err := root.Open(in.Path)
 		if err != nil {
 			return f, "", bad("path", "names no file of the files folder")
 		}
-		defer file.Close()
+		defer func() { _ = file.Close() }()
 		info, err := file.Stat()
 		if err != nil || !info.Mode().IsRegular() {
 			return f, "", bad("path", "names no file of the files folder")
@@ -135,13 +135,13 @@ func (s *Service) outFile(ctx context.Context, g Grant, a engine.Account, in Fil
 				if err != nil {
 					return nil, err
 				}
-				defer r.Close()
+				defer func() { _ = r.Close() }()
 				again, err := r.Open(path)
 				if err != nil {
 					return nil, err
 				}
 				if now, err := again.Stat(); err != nil || now.Size() != info.Size() || !now.ModTime().Equal(info.ModTime()) {
-					again.Close()
+					_ = again.Close()
 					return nil, errors.New("the file changed while it was being sent")
 				}
 				return again, nil
@@ -176,7 +176,7 @@ func shape(f *engine.OutFile) error {
 	if err != nil {
 		return err
 	}
-	defer body.Close()
+	defer func() { _ = body.Close() }()
 	at, ok := body.(io.ReaderAt)
 	if !ok {
 		return fmt.Errorf("app: %T cannot be read in places", body)

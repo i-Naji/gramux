@@ -119,7 +119,7 @@ func (s *Service) Inbox(ctx context.Context, g Grant, account string, q InboxQue
 			return nil
 		})
 	}
-	group.Wait()
+	_ = group.Wait() // every task returns nil; failures are recorded per chat
 	if err := ctx.Err(); err != nil {
 		return InboxView{}, err
 	}

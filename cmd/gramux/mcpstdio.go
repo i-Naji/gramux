@@ -33,7 +33,7 @@ func bridge(ctx context.Context, in io.Reader, out io.Writer, url, token string)
 		defer cancel()
 		if req, err := request(ctx, http.MethodDelete, url, token, session, nil); err == nil {
 			if res, err := client.Do(req); err == nil {
-				res.Body.Close()
+				_ = res.Body.Close()
 			}
 		}
 	}()
@@ -155,7 +155,7 @@ func forward(ctx context.Context, client *http.Client, url, token, session strin
 	if err != nil {
 		return nil, err
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(res.Body, (16<<20)+1))
 	if err != nil {
 		return nil, err

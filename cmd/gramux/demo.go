@@ -212,7 +212,7 @@ func demo(ctx context.Context, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	all := []string{app.ScopeResearch, app.ScopeJoin, app.ScopeDeliver, app.ScopeEvidence, app.ScopeAccounts}
 	w := &demoWorld{out: out, f: f, eng: fake.New(f), clock: f.Now,
@@ -310,7 +310,7 @@ func demo(ctx context.Context, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("mcp connect: %w", err)
 	}
-	defer session.Close()
+	defer func() { _ = session.Close() }()
 	tools, err := session.ListTools(ctx, nil)
 	if err != nil {
 		return err
@@ -346,7 +346,7 @@ func (w *demoWorld) conversation(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("mcp connect: %w", err)
 	}
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 	tools, err := s.ListTools(ctx, nil)
 	if err != nil {
 		return err

@@ -361,7 +361,7 @@ func (b *botLock) release() {
 	defer b.mu.Unlock()
 	if b.file != nil {
 		unlock(b.file)
-		b.file.Close()
+		_ = b.file.Close()
 		b.file = nil
 	}
 }
@@ -379,7 +379,7 @@ func (l *Live) lockBot(a engine.Account) (*botLock, error) {
 		return nil, err
 	}
 	if err := tryLock(f); err != nil {
-		f.Close()
+		_ = f.Close()
 		return nil, fmt.Errorf("%w: another process already receives the updates of %s's bot token (lock %s); stop it first", engine.ErrRejected, a, path)
 	}
 	return &botLock{file: f}, nil

@@ -107,7 +107,7 @@ func NewTimed(t testing.TB, writeTimeout time.Duration) *World {
 	w.Server.Start()
 	t.Cleanup(func() {
 		w.Server.Close()
-		db.Close()
+		_ = db.Close()
 	})
 	return w
 }

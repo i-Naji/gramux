@@ -83,7 +83,7 @@ func (o loginOptions) call(ctx context.Context, method, path string, body any) (
 	if err != nil {
 		return engine.LoginState{}, err
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if err != nil {
 		return engine.LoginState{}, err

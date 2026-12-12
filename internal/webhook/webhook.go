@@ -184,7 +184,7 @@ func (r *Runner) post(ctx context.Context, h Hook, d Delivery) error {
 	if err != nil {
 		return err
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10))
 	if res.StatusCode/100 != 2 {
 		return fmt.Errorf("the receiver answered %s", res.Status)

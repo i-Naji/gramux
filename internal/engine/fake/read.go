@@ -221,14 +221,10 @@ func (e *Engine) WaitAny(_ context.Context, a engine.Account, _ func(string) boo
 		return nil, err
 	}
 	e.LastWait = wait
-	out := []engine.FoundMessage{}
-	for _, f := range []engine.FoundMessage{
+	return []engine.FoundMessage{
 		{Chat: "user:501", ChatTitle: "Alice", ChatMessage: engine.ChatMessage{ID: 13, Date: e.f.Now, Text: "are you there?", From: "Alice"}},
 		{Chat: "user:502", ChatTitle: "Bob", ChatMessage: engine.ChatMessage{ID: 21, Date: e.f.Now, Text: "lunch?", From: "Bob"}},
-	} {
-		out = append(out, f)
-	}
-	return out, nil
+	}, nil
 }
 
 // Transcribe implements engine.ChatExtras: Alice's message 8 is a voice

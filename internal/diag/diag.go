@@ -144,7 +144,7 @@ func Probe(ctx context.Context, base, path string, timeout time.Duration) Reach 
 	if err != nil {
 		return Reach{Unavailable, unreachable(base, err)}
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	body, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
 	var v struct{ Status string }
 	_ = json.Unmarshal(body, &v)
@@ -357,7 +357,7 @@ func getJSON(ctx context.Context, u, token string, timeout time.Duration, v any)
 	if err != nil {
 		return 0, errors.New(unreachable(u, err))
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if res.StatusCode == http.StatusOK {
 		_ = json.Unmarshal(raw, v)
@@ -408,7 +408,7 @@ func ListTools(ctx context.Context, base, token, tools, account string, timeout 
 	if err != nil {
 		return ToolsResult{}, status, err
 	}
-	defer s.Close()
+	defer func() { _ = s.Close() }()
 	var res ToolsResult
 	if init := s.InitializeResult(); init != nil && init.ServerInfo != nil {
 		res.Server = init.ServerInfo.Name + " " + init.ServerInfo.Version
@@ -492,7 +492,7 @@ func Summary(ctx context.Context, path string, timeout time.Duration) (lines []s
 		if light[accountKey(a)] {
 			mode = "light"
 		}
-		auth := "managed login"
+		var auth string
 		switch {
 		case a.IsBot():
 			auth = "bot (token file " + a.BotToken + "; pair its owner with gramux login)"

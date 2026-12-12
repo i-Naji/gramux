@@ -48,12 +48,6 @@ func do(t *testing.T, w *World, token, method, path string, body any) reply {
 	return out
 }
 
-func (r reply) code() string {
-	e, _ := r.body["error"].(map[string]any)
-	c, _ := e["code"].(string)
-	return c
-}
-
 func TestACallerWithoutAValidTokenGetsNothing(t *testing.T) {
 	w := New(t)
 	for _, token := range []string{"", "wrong"} {

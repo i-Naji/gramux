@@ -41,7 +41,7 @@ func (c *cli) auditCmd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	list, err := audit.New(db, c.now, time.Duration(cfg.AuditDays)*24*time.Hour).List(ctx, audit.Query{
 		Caller: *caller, Account: *account, Since: from, DeniedOnly: *denied, Limit: *limit})
 	if err != nil {

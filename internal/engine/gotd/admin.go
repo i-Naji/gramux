@@ -890,7 +890,7 @@ func (e *Engine) storyPost(ctx context.Context, c *Client, op engine.AdminOp) (e
 	if err != nil {
 		return engine.AdminResult{}, fmt.Errorf("%w: %w", engine.ErrNotSent, err)
 	}
-	defer body.Close()
+	defer func() { _ = body.Close() }()
 	file, err := uploader.NewUploader(c.API).Upload(ctx, uploader.NewUpload(op.File.Name, body, op.File.Size))
 	if err != nil {
 		return engine.AdminResult{}, notSent("upload", err)

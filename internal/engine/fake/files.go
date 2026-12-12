@@ -74,7 +74,7 @@ func (e *Engine) Upload(_ context.Context, a engine.Account, chatID string, f en
 	if err != nil {
 		return engine.Upload{}, fmt.Errorf("%w: %w", engine.ErrNotSent, err)
 	}
-	defer body.Close()
+	defer func() { _ = body.Close() }()
 	data, err := io.ReadAll(body)
 	if err != nil {
 		return engine.Upload{}, fmt.Errorf("%w: %w", engine.ErrNotSent, err)

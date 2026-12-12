@@ -1,0 +1,29 @@
+# Build and check Gramux. Run from this directory.
+
+GO ?= go
+
+.PHONY: build check fmt vet lint test vuln
+
+build:
+	$(GO) build -o bin/gramux ./cmd/gramux
+
+# check is the gate for every change: formatting, vet, lint and race tests.
+check: fmt vet lint test
+
+fmt:
+	@out=$$(gofmt -l *.go cmd internal); \
+	if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
+
+vet:
+	$(GO) vet ./...
+
+lint:
+	golangci-lint run ./...
+
+test:
+	$(GO) test -race -count=1 ./...
+
+# vuln reports known vulnerabilities in the dependencies and the standard
+# library. It needs network access and runs a pinned govulncheck; raise the version now and then.
+vuln:
+	$(GO) run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...

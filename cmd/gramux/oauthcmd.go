@@ -41,7 +41,7 @@ func (c *cli) oauthCmd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 	srv := &oauth.Server{DB: db, Now: c.now}
 	if args[0] == "revoke" {
 		found, err := srv.Revoke(ctx, id)

@@ -405,7 +405,10 @@ func (c *Change) Commit() (res Result, err error) {
 		}
 		return Result{}, err
 	}
-	f.Close()
+	if err = f.Close(); err != nil {
+		_ = os.Remove(lock)
+		return Result{}, err
+	}
 	defer os.Remove(lock)
 	if err = d.checkUnchanged(); err != nil {
 		return Result{}, err

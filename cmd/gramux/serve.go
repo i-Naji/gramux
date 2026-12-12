@@ -100,7 +100,7 @@ func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*i
 	case config.EngineFixture:
 		f, err := fixture.Parse(gramux.Fixture)
 		if err != nil {
-			db.Close()
+			_ = db.Close()
 			return nil, err
 		}
 		inst.fixture = fake.New(f)
@@ -226,7 +226,8 @@ func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*i
 	return inst, nil
 }
 
-func (i *instance) close() { i.db.Close() }
+// close releases the database; the error says whether the last writes reached it.
+func (i *instance) close() error { return i.db.Close() }
 
 // webhooks reads the hooks' secrets, which only the owner may be able to
 // read.
@@ -314,12 +315,12 @@ func (i *instance) work(ctx context.Context) {
 	wg.Wait()
 }
 
-func serve(ctx context.Context, cfg *config.Config, getenv func(string) string, log *slog.Logger, afterListen func(context.Context, string) error) error {
+func serve(ctx context.Context, cfg *config.Config, getenv func(string) string, log *slog.Logger, afterListen func(context.Context, string) error) (err error) {
 	inst, err := build(cfg, getenv, log)
 	if err != nil {
 		return err
 	}
-	defer inst.close()
+	defer func() { err = errors.Join(err, inst.close()) }()
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		return err

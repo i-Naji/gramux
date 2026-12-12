@@ -29,7 +29,7 @@ func uploadWith(ctx context.Context, api *tg.Client, in tg.InputPeerClass, f eng
 	if err != nil {
 		return engine.Upload{}, fmt.Errorf("%w: %w", engine.ErrNotSent, err)
 	}
-	defer body.Close()
+	defer func() { _ = body.Close() }()
 	file, err := uploader.NewUploader(api).Upload(ctx, uploader.NewUpload(f.Name, body, f.Size))
 	if err != nil {
 		return engine.Upload{}, notSent("upload", err)
