@@ -32,6 +32,16 @@ func (f families) Authenticate(token string) (app.Principal, error) {
 	return p, err
 }
 
+func (f families) Current(ctx context.Context, tenant, credential string) (app.Grant, error) {
+	for token, c := range f.of {
+		if c == credential {
+			p, err := f.Grants.Authenticate(token)
+			return p.Grant, err
+		}
+	}
+	return f.Grants.Current(ctx, tenant, credential)
+}
+
 // sessionWorld is a service with its own MCP handler, whose sessions end
 // after idle without a call.
 func sessionWorld(t *testing.T, idle time.Duration) (*World, *mcpapi.Handler) {
@@ -39,8 +49,10 @@ func sessionWorld(t *testing.T, idle time.Duration) (*World, *mcpapi.Handler) {
 	w := New(t)
 	twin := w.Grants[OwnerToken]
 	w.Grants["twin-token"], w.Grants["family-1"], w.Grants["family-2"] = twin, twin, twin
+	auth := families{w.Grants, map[string]string{"family-1": "o:f", "family-2": "o:f"}}
+	w.Service.Authority = auth
 	h := mcpapi.NewIdle(w.Service, idle)
-	w.Server = httptest.NewServer(httpapi.New(w.Service, families{w.Grants, map[string]string{"family-1": "o:f", "family-2": "o:f"}}, h, w.DB))
+	w.Server = httptest.NewServer(httpapi.New(w.Service, auth, h, w.DB))
 	t.Cleanup(w.Server.Close)
 	t.Cleanup(h.Close) // first: an open stream would hold the server
 	return w, h
@@ -245,5 +257,31 @@ func TestTwoCredentialsShareNoServer(t *testing.T) {
 	toolNames(t, w, "family-2")
 	if n := h.Servers(); n != 3 {
 		t.Errorf("%d servers with a third client that refreshed its token", n)
+	}
+}
+
+// ending lets a token in and then says that its access has ended, as when the
+// accesses are replaced in between.
+type ending struct{ Grants }
+
+func (ending) Current(context.Context, string, string) (app.Grant, error) {
+	return app.Grant{}, app.ErrUnknownToken
+}
+
+func TestASessionOpenedWhileItsAccessEndsIsClosed(t *testing.T) {
+	w, _ := sessionWorld(t, time.Minute)
+	w.Service.Authority = ending{w.Grants}
+	code, id := ask(t, t.Context(), w, OwnerToken, http.MethodPost, "", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}`)
+	if code != http.StatusOK {
+		t.Fatal(code)
+	}
+	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		code, _ = ask(t, t.Context(), w, OwnerToken, http.MethodPost, id, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+		if code == http.StatusNotFound {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("it is still open: %d", code)
+		}
 	}
 }

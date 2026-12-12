@@ -2,10 +2,12 @@ package mcpapi
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -22,8 +24,9 @@ const maxSessions = 32
 type sessionLimit struct {
 	mu     sync.Mutex
 	count  map[string]int // by credential
-	open   map[*mcp.ServerSession]bool
+	open   map[*mcp.ServerSession]app.Principal
 	closed bool
+	stands func(context.Context, app.Principal) error // whether an access is still what it was
 }
 
 // opening is a request that may open a session. The server's middleware puts
@@ -68,7 +71,14 @@ func (l *sessionLimit) around(next http.Handler) http.Handler {
 				l.give(p.Credential)
 				return
 			}
-			l.keep(s)
+			l.keep(s, p)
+			// Its access may have ended since the request was let in, and with
+			// it the sessions that were open then.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+			defer cancel()
+			if l.stands(ctx, p) != nil {
+				go func() { _ = s.Close() }()
+			}
 			go func() {
 				_ = s.Wait()
 				l.drop(s)
@@ -100,7 +110,7 @@ func (l *sessionLimit) give(credential string) {
 	}
 }
 
-func (l *sessionLimit) keep(s *mcp.ServerSession) {
+func (l *sessionLimit) keep(s *mcp.ServerSession, p app.Principal) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed {
@@ -108,15 +118,31 @@ func (l *sessionLimit) keep(s *mcp.ServerSession) {
 		return
 	}
 	if l.open == nil {
-		l.open = map[*mcp.ServerSession]bool{}
+		l.open = map[*mcp.ServerSession]app.Principal{}
 	}
-	l.open[s] = true
+	l.open[s] = p
 }
 
 func (l *sessionLimit) drop(s *mcp.ServerSession) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.open, s)
+}
+
+// closeWhere ends the sessions of some callers, without waiting for the calls
+// they are at, and returns how many.
+func (l *sessionLimit) closeWhere(over func(app.Principal) bool) int {
+	l.mu.Lock()
+	open := maps.Clone(l.open)
+	l.mu.Unlock()
+	n := 0
+	for s, p := range open {
+		if over(p) {
+			n++
+			go func() { _ = s.Close() }()
+		}
+	}
+	return n
 }
 
 // close ends every session, without waiting for the calls they are at.

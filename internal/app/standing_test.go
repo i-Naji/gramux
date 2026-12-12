@@ -454,8 +454,8 @@ func TestTheOwnerOfTheOfferedAccessesIsAskedAboutAClient(t *testing.T) {
 	}
 	w.svc.ApprovalBots["T2"] = otherBot
 	w.svc.OwnerBots = map[string]engine.Account{"T1": cardBot, "T2": otherBot}
-	w.svc.OAuth, w.svc.OAuthTenant = d, "T2"
-	if err := w.svc.AskOAuth(ctx, "Claude", "https://x.test/cb", []app.Choice{{ID: "c1", Access: "claude"}, {ID: "c2"}}); err != nil || f.lastBot != otherBot || f.lastChat != "user:43" {
+	w.svc.OAuth, w.svc.OAuthTenant = d, func() string { return "T2" }
+	if err := w.svc.AskOAuth(ctx, "T2", "Claude", "https://x.test/cb", "K7QX", []app.Choice{{ID: "c1", Access: "claude"}, {ID: "c2"}}); err != nil || f.lastBot != otherBot || f.lastChat != "user:43" {
 		t.Fatalf("asked %v in %s: %v", f.lastBot, f.lastChat, err)
 	}
 	data := f.buttons[0][0].Data

@@ -46,8 +46,8 @@ func TestAServiceOfTwoTenantsKeepsThemApart(t *testing.T) {
 			t.Errorf("tenant %s: owner bot %s, approval bot %s", tenant, o, a)
 		}
 	}
-	if inst.svc.OAuthTenant != "B" || inst.live.OnApprovalPress == nil || inst.svc.Identities == nil || inst.svc.BotID == nil {
-		t.Errorf("remote clients are asked about in tenant %q", inst.svc.OAuthTenant)
+	if inst.svc.OAuthTenant() != "B" || inst.live.OnApprovalPress == nil || inst.svc.Identities == nil || inst.svc.BotID == nil {
+		t.Errorf("remote clients are asked about in tenant %q", inst.svc.OAuthTenant())
 	}
 	if w := inst.runner.Handler.(*app.Worker); w.Authority == nil || w.Authority != inst.svc.Authority {
 		t.Error("jobs and approvals ask different authorities")
@@ -58,7 +58,7 @@ func TestAServiceOfTwoTenantsKeepsThemApart(t *testing.T) {
 	const remote = oauth.Prefix + "remote"
 	until := time.Now().Add(time.Hour).Unix()
 	if _, err := inst.db.Exec(`INSERT INTO oauth_token (hash, kind, client, access, expires, family, access_credential, grant_digest)
-		VALUES (?, 'access', 'c', 'claude', ?, 'f', ?, ?)`, config.Hash(remote), until, offered.Credential, app.GrantDigest(offered.Grant)); err != nil {
+		VALUES (?1, 'access', 'c', 'claude', ?2, 'f', ?3, ?4), ('r', 'refresh', 'c', 'claude', ?2, 'f', ?3, ?4)`, config.Hash(remote), until, offered.Credential, app.GrantDigest(offered.Grant)); err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(inst.handler)

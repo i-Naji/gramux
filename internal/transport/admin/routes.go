@@ -163,6 +163,13 @@ func New(svc *app.Service, auth app.Authority, mcp http.Handler, store Pinger) h
 		bots, err := svc.BotHealth(r.Context(), g)
 		return map[string]any{"bots": bots}, err
 	})
+	// It reads the file the service was started with, and takes nothing else.
+	post(rt, "/admin/reload", func(r *http.Request, g app.Grant, _ none) (any, error) {
+		if n, _ := io.ReadFull(r.Body, make([]byte, 1)); n > 0 || r.URL.RawQuery != "" {
+			return nil, &app.InputError{Field: "body", Problem: "must be empty: the service reads the file it was started with"}
+		}
+		return svc.ReloadAccesses(r.Context(), g)
+	})
 	for _, path := range []string{"/admin/accounts", "/admin/accounts/{account}", "/admin/stats"} {
 		rt.mux.HandleFunc("GET "+path, rt.with(func(w http.ResponseWriter, r *http.Request, g app.Grant) {
 			if !g.Can(app.ScopeAccounts) {

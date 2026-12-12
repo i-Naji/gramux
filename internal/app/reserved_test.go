@@ -79,8 +79,8 @@ func TestAConsentButtonGivesTheAccessItShows(t *testing.T) {
 	w, f, _ := approvalWorld(t)
 	d := &decider{}
 	w.svc.OwnerBots = map[string]engine.Account{"T1": cardBot}
-	w.svc.OAuth, w.svc.OAuthTenant = d, "T1"
-	if err := w.svc.AskOAuth(ctx, "Claude", "https://x.test/cb", []app.Choice{{ID: "c1", Access: "reader"}, {ID: "c2", Access: "writer"}, {ID: "c3"}}); err != nil {
+	w.svc.OAuth, w.svc.OAuthTenant = d, func() string { return "T1" }
+	if err := w.svc.AskOAuth(ctx, "T1", "Claude", "https://x.test/cb", "K7QX", []app.Choice{{ID: "c1", Access: "reader"}, {ID: "c2", Access: "writer"}, {ID: "c3"}}); err != nil {
 		t.Fatal(err)
 	}
 	for i, want := range []string{"reader", "writer", "Deny"} {

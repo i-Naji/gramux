@@ -602,7 +602,11 @@ type Config struct {
 	PDFText *bool `json:"pdf_text,omitempty"`
 
 	grants map[string]app.Grant // by token hash
+	file   string
 }
+
+// File is the path that the configuration was read from.
+func (c *Config) File() string { return c.file }
 
 var name = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
@@ -654,6 +658,7 @@ func Parse(raw []byte, path string) (*Config, error) {
 	if err := c.check(); err != nil {
 		return nil, fmt.Errorf("config %s: %w", path, err)
 	}
+	c.file = path
 	dir := filepath.Dir(path)
 	if c.Files == "" {
 		c.Files = filepath.Join(filepath.Dir(c.Database), "files")

@@ -90,7 +90,7 @@ var problems = map[string]struct{ message, action string }{
 	"flood_wait":            {"Telegram asked to wait", ""},
 	"cap_reached":           {"a cap the owner set on writes is reached", ""},
 	"limited":               {"Telegram limits this account for now", "do not retry: sending is paused, and asking again prolongs the limit"},
-	"unavailable":           {"Telegram did not answer", "if you asked for a change, it may have been made: look before asking again"},
+	"unavailable":           {"Telegram did not answer", "a failed read can simply be tried again; a failed change may have been made: look before asking again"},
 	"internal":              {"the request could not be completed", "if you asked for a change, it may have been made: look before asking again"},
 }
 

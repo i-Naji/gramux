@@ -9,12 +9,15 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/i-Naji/gramux"
@@ -61,6 +64,10 @@ type instance struct {
 	svc      *app.Service
 	hooks    *webhook.Runner
 	alerts   []app.AlertRule
+
+	authority *access.Grants
+	file      string // the configuration, or "" if it is from none
+	reloading sync.Mutex
 }
 
 // build composes the service. It takes the database and the sessions for this
@@ -150,7 +157,7 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 		eng, login, chat = inst.live.Engine, inst.live, inst.live.Engine
 	}
 
-	authority := &access.Authority{Config: cfg}
+	authority := access.NewGrants(cfg)
 	limits := app.DefaultLimits()
 	store := jobs.NewStore(db, time.Now)
 	host, _ := os.Hostname()
@@ -170,7 +177,7 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 		Wake: inst.runner.Wake, Login: login, Research: eng, Chats: chat,
 		FilesDir: cfg.FilesDir(), MaxFile: cfg.MaxFile(), ReadPDFs: cfg.ReadPDFs(),
 		Actions: actions.NewStoreWithRetention(db, time.Now, time.Duration(cfg.ActionDays)*24*time.Hour), Log: log,
-		Files: files.New(db, time.Now), Accesses: cfg.Grants,
+		Files: files.New(db, time.Now), Accesses: authority.All,
 		Audit:     audit.New(db, time.Now, time.Duration(cfg.AuditDays)*24*time.Hour),
 		Authority: authority,
 	}
@@ -183,7 +190,7 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 		}
 		svc.Approvals = approval.New(db, time.Now)
 		svc.ApprovalsInSaved = cfg.ApprovalsInSaved()
-		svc.ApprovalsByClient = cfg.Elicits
+		svc.ApprovalsByClient = authority.Elicits
 		svc.ApprovalWindow = cfg.ApprovalWindow()
 		svc.OwnerBots, svc.ApprovalBots = cfg.BotsOf(cfg.OwnerBot), cfg.BotsOf(cfg.ApprovalBot)
 		svc.Identities, svc.BotID = identity.New(db), inst.live.BotID
@@ -191,7 +198,7 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 			inst.live.OnApprovalPress = svc.HandlePress
 		}
 	}
-	if !slices.ContainsFunc(cfg.Tokens, func(t config.Token) bool { return slices.Contains(t.Scopes, app.ScopeResearch) }) {
+	if !slices.ContainsFunc(cfg.Tokens, mayResearch) {
 		inst.runner = nil
 		svc.Wake = nil
 	}
@@ -220,13 +227,20 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 		inst.hooks = &webhook.Runner{Feed: feed, Hooks: hooks, Log: log, Client: &http.Client{Timeout: 20 * time.Second}}
 	}
 	var remote *oauth.Server
-	if offers := cfg.OAuthAccesses(); len(offers) > 0 {
-		remote = &oauth.Server{DB: db, Issuer: strings.TrimSuffix(cfg.OAuth.Issuer, "/"), Accesses: cfg.OAuthAccesses,
+	if len(cfg.OAuthAccesses()) > 0 {
+		remote = &oauth.Server{DB: db, Issuer: strings.TrimSuffix(cfg.OAuth.Issuer, "/"), Accesses: authority.Offered,
 			Ask: func(ctx context.Context, r oauth.Request, choices []app.Choice) error {
-				return svc.AskOAuth(ctx, r.ClientName, r.RedirectURI, choices)
+				return svc.AskOAuth(ctx, r.Tenant, r.ClientName, r.RedirectURI, r.Check, choices)
 			}}
-		svc.OAuth, svc.OAuthTenant = remote, offers[0].Tenant
+		svc.OAuth, svc.OAuthTenant = remote, authority.OfferedIn
 		authority.OAuth = remote
+	}
+	inst.authority = authority
+	if file := cfg.File(); file != "" {
+		if inst.file, err = filepath.Abs(file); err != nil {
+			return nil, err
+		}
+		svc.Reload = inst.reload
 	}
 	inst.mcp = mcpapi.New(svc)
 	inst.handler = httpapi.New(svc, authority, inst.mcp, db)
@@ -239,6 +253,8 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 	}
 	return inst, nil
 }
+
+func mayResearch(t config.Token) bool { return slices.Contains(t.Scopes, app.ScopeResearch) }
 
 // close releases the database and the locks; the error says whether the last
 // writes reached it.
@@ -362,6 +378,10 @@ func serve(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 	defer cancel()
 	worked := make(chan struct{})
 	go func() { defer close(worked); inst.work(ctx) }()
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGHUP)
+	defer signal.Stop(signals)
+	go inst.reloadOn(ctx, signals)
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 	log.Info("serving", "address", ln.Addr().String(), "engine", cfg.Engine, "accounts", len(inst.accounts))

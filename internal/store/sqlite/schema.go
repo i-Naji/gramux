@@ -189,7 +189,8 @@ CREATE TABLE oauth_request (
 	id TEXT PRIMARY KEY, client TEXT NOT NULL, redirect_uri TEXT NOT NULL,
 	challenge TEXT NOT NULL, state TEXT NOT NULL DEFAULT '', access TEXT NOT NULL DEFAULT '',
 	status TEXT NOT NULL, code TEXT NOT NULL DEFAULT '', expires INTEGER NOT NULL,
-	family TEXT NOT NULL DEFAULT '', access_credential TEXT NOT NULL DEFAULT '', grant_digest TEXT NOT NULL DEFAULT ''
+	family TEXT NOT NULL DEFAULT '', access_credential TEXT NOT NULL DEFAULT '', grant_digest TEXT NOT NULL DEFAULT '',
+	shown_code TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX oauth_request_code ON oauth_request (code);
 -- The buttons of a consent card, by the random id that each carries.

@@ -85,7 +85,8 @@ for you: name it with --account.`,
 Runs the service in the foreground until interrupted. It takes the database and
 its session files for itself, so a second service on them does not start. A
 database that an older build wrote is copied first and then upgraded; the log
-names the copy. Configuration changes take effect when serve restarts.`,
+names the copy. SIGHUP makes it read the accesses in the configuration again; an
+invalid file changes nothing. Other changes take effect when serve restarts.`,
 	"migrate": `gramux migrate [--config FILE]
 
 Upgrades an existing database without starting the service. Stop the service
@@ -94,7 +95,7 @@ newest three such copies are kept.`,
 	"backup": `gramux backup FILE [--config FILE]
 
 Copies the database to FILE, a new file that only you can read, and checks the
-copy. The service may go on running. Sessions, the configuration and tokens are
+copy. It names what killed backups left beside FILE. The service may go on running. Sessions, the configuration and tokens are
 not in it. To restore: stop the service, move the database and its -wal and -shm
 files away, and put FILE in the database's place.`,
 	"login": `gramux login --account ID [--config FILE] [--url URL] [--token-file FILE]
@@ -115,11 +116,13 @@ clears the account's pending approvals, research jobs and caches, and a bot's
 pairing with its owner, and sets the old session aside in a file beside it. With
 a source, that session takes its place: give it also if you imported it before
 and it was refused. --force alone is for a bot with a new token, or a new login
-with gramux login. The journal of sends, the audit log and downloads are kept.`,
+with gramux login. The journal of sends, the audit log and files are kept, but
+agents can send only what you put in owner/, not what was downloaded.`,
 	"mcp": `gramux mcp [--url URL] [--token-file FILE] [--account ID] [--tools LIST]
 gramux mcp add CLIENT [--access NAME] [--name telegram] [--tools LIST] [--account ID]
                       [--dry-run] [--replace] [--file FILE] [--config FILE]
-gramux mcp remove CLIENT [--name telegram] [--access NAME] [--revoke] [--force] [--dry-run]
+gramux mcp remove CLIENT [--name telegram] [--access NAME] [--revoke [--tenant T]]
+                         [--force] [--dry-run]
 
 Without add or remove: the stdio launcher. It reads MCP messages on stdin and
 forwards each to the running service; stdout carries only the protocol. The
@@ -129,7 +132,7 @@ add registers the launcher with codex or claude through their own commands,
 or merges it into Cursor's ~/.cursor/mcp.json; manual prints the entries for any
 client. The registration uses the access called CLIENT unless --access names
 another. remove deletes the registration; with --revoke it also deletes that
-access and its token.`,
+access and its token, or nothing if the access cannot be revoked.`,
 	"account": `gramux account list [--config FILE]
 gramux account add ID [--tenant T] (--qr | --tdata DIR [--tdata-account N]
                    [--passcode-file FILE] | --session-file FILE) [--mode light|normal]
@@ -152,7 +155,9 @@ named recipients. research searches the named public channels. When a name is in
 several tenants, --tenant says which access is meant.
 
 Changing an access's token, name or permissions ends what it asked for before:
-its research jobs, the writes that wait for approval and its OAuth clients.`,
+its research jobs, the writes that wait for approval and its OAuth clients.
+add and revoke tell a running service at once, with the owner's token, and say
+whether the change took effect.`,
 	"skill": `gramux skill install [--client codex,claude] [--dir DIR] [--force]
 gramux skill uninstall [--client codex,claude] [--dir DIR] [--force]
 

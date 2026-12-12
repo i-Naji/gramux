@@ -267,6 +267,47 @@ func (s *Store) RequestCancel(ctx context.Context, tenant, id string) (Job, bool
 	return s.Get(ctx, tenant, id)
 }
 
+// Unfinished returns the jobs of all tenants that have not ended, without
+// their results.
+func (s *Store) Unfinished(ctx context.Context) ([]Job, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+briefCols+` FROM job WHERE state IN (?, ?, ?)`, Queued, Waiting, Running)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Job
+	for rows.Next() {
+		j, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
+// Stop ends a job that nobody holds, with what also does in the same
+// transaction. It reports whether this call did.
+func (s *Store) Stop(ctx context.Context, id, state, reason string, also func(tx *sql.Tx) error) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE job SET state = ?, reason = ?, finished_at = ? WHERE id = ? AND state IN (?, ?)`,
+		state, reason, s.now().Unix(), id, Queued, Waiting)
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	if err := also(tx); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
 // Claim is a held job. Its methods fail with ErrLostLease once another
 // worker has taken the job over.
 type Claim struct {

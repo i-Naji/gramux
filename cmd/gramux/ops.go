@@ -148,7 +148,7 @@ func ensureAccess(ch *configfile.Change, r access.Request, rotate, replace bool)
 		case configfile.TokenUnusable:
 			why = fmt.Sprintf("has an unusable token file (%v)", terr)
 		}
-		return accessOutcome{}, fmt.Errorf("access %s %s; pass --rotate to make a new token (clients using the old one stop working after serve restarts)", r.Name, why)
+		return accessOutcome{}, fmt.Errorf("access %s %s; pass --rotate to make a new token (clients using the old one stop working)", r.Name, why)
 	}
 	state := "unchanged"
 	if rotate {

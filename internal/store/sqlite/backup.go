@@ -131,6 +131,23 @@ func copyTo(ctx context.Context, path string, tmp *os.File, file string) (err er
 	return flushFolder(filepath.Dir(file))
 }
 
+// cutOff ends the name of a copy that Backup did not finish, and of its
+// journal.
+var cutOff = regexp.MustCompile(`\.[0-9]+\.partial(-journal)?$`)
+
+// Unfinished returns the files beside a backup that earlier ones left when they
+// were killed.
+func Unfinished(file string) []string {
+	entries, _ := os.ReadDir(filepath.Dir(file))
+	var out []string
+	for _, e := range entries {
+		if e.Type().IsRegular() && cutOff.MatchString(e.Name()) {
+			out = append(out, filepath.Join(filepath.Dir(file), e.Name()))
+		}
+	}
+	return out
+}
+
 // place gives a finished copy its name, unless a file has it.
 func place(tmp, file string) error {
 	// A link, unlike a rename, never replaces a file.
@@ -142,7 +159,14 @@ func place(tmp, file string) error {
 	case errors.Is(err, os.ErrExist):
 		return exists(file)
 	}
-	// This file system has no hard links.
+	// This file system has no hard links. A rename that refuses to replace is
+	// as good, where there is one.
+	switch err := renameNew(tmp, file); {
+	case err == nil:
+		return nil
+	case errors.Is(err, os.ErrExist):
+		return exists(file)
+	}
 	if _, err := os.Lstat(file); err == nil {
 		return exists(file)
 	}

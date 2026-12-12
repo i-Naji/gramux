@@ -176,9 +176,9 @@ func (c *cli) accessCmd(ctx context.Context, args []string) error {
 		}
 		return nil
 	case "add":
-		return c.accessAdd(args[1:])
+		return c.accessAdd(ctx, args[1:])
 	case "revoke":
-		return c.accessRevoke(args[1:])
+		return c.accessRevoke(ctx, args[1:])
 	case "help", "-h", "--help":
 		fmt.Fprintln(c.out, help["access"])
 		return nil
@@ -250,12 +250,12 @@ func setBot(doc *configfile.Doc, in *configfile.Object, key, tenant, bot string)
 	return in.SetChild(key, bots)
 }
 
-func (c *cli) accessAdd(args []string) error {
+func (c *cli) accessAdd(ctx context.Context, args []string) error {
 	fs := c.flags("access add", c.out)
 	path := fs.String("config", "", "configuration file")
 	accounts := fs.String("account", "", "account(s) the agent may use, comma separated")
 	tenant := fs.String("tenant", "", "tenant of the accounts, when an id is in several")
-	rotate := fs.Bool("rotate", false, "make a new token; the old one stops working after serve restarts")
+	rotate := fs.Bool("rotate", false, "make a new token; the old one stops working")
 	replace := fs.Bool("replace-access", false, "change the permissions of an existing access")
 	approvalBot := fs.String("approval-bot", "", "the bot account that posts approval cards to its paired owner (sets approvals.bot)")
 	ownerBot := fs.String("owner-bot", "", "the bot account agents reach you through (sets owner_bot)")
@@ -332,13 +332,17 @@ func (c *cli) accessAdd(args []string) error {
 	}
 	fmt.Fprintf(c.out, "Token file: %s\n", got.TokenFile)
 	fmt.Fprintf(c.out, "Register it: gramux mcp add codex|claude|cursor|manual --access %s%s\n", name, c.configArg(file))
-	if got.State != "unchanged" {
-		c.restartNote(doc.Listen())
+	if got.State != "unchanged" || *approvalBot != "" || *ownerBot != "" {
+		tokens, err := doc.Tokens()
+		if err != nil {
+			return err
+		}
+		c.takeEffect(ctx, file, doc.Listen(), anyOwner(file, tokens))
 	}
 	return nil
 }
 
-func (c *cli) accessRevoke(args []string) error {
+func (c *cli) accessRevoke(ctx context.Context, args []string) error {
 	fs := c.flags("access revoke", c.out)
 	path := fs.String("config", "", "configuration file")
 	force := fs.Bool("force", false, "also revoke an owner access")
@@ -351,48 +355,68 @@ func (c *cli) accessRevoke(args []string) error {
 	if err != nil {
 		return err
 	}
-	return c.revoke(file, *tenant, name, *force)
-}
-
-func (c *cli) revoke(file, tenant, name string, force bool) error {
-	doc, err := configfile.Open(file)
+	revoke, err := c.revocation(file, *tenant, name, *force)
 	if err != nil {
 		return err
+	}
+	return revoke(ctx)
+}
+
+// revocation looks an access up and returns what revokes it. The error says
+// why it cannot be; nothing has changed then.
+func (c *cli) revocation(file, tenant, name string, force bool) (revoke func(context.Context) error, err error) {
+	doc, err := configfile.Open(file)
+	if err != nil {
+		return nil, err
 	}
 	t, found, err := doc.Token(tenant, name)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !found && tenant != "" {
-		return fmt.Errorf("there is no access called %s in tenant %s", name, tenant)
+		return nil, fmt.Errorf("there is no access called %s in tenant %s", name, tenant)
 	}
 	if !found {
-		return fmt.Errorf("there is no access called %s", name)
+		return nil, fmt.Errorf("there is no access called %s", name)
 	}
 	if access.IsOwner(t) && !force {
-		return fmt.Errorf("%s is an owner access; without it accounts cannot be logged in. Pass --force to revoke it anyway", name)
+		return nil, fmt.Errorf("%s is an owner access; without it accounts cannot be logged in. Pass --force to revoke it anyway", name)
 	}
+	tokens, err := doc.Tokens()
+	if err != nil {
+		return nil, err
+	}
+	owner := anyOwner(file, tokens) // it may be the one that is revoked
 	// Accesses of one name in several tenants share the name of a token file.
 	// It goes only with the access whose token it holds.
 	inFile, _, _ := configfile.CheckToken(file, name, t.SHA256)
 	if _, err := doc.RemoveToken(t.Tenant, name); err != nil {
-		return err
+		return nil, err
 	}
 	_, shared, err := doc.Token("", name)
 	shared = shared || err != nil // in several still
 	if _, err := doc.Check(); err != nil {
-		return fmt.Errorf("the configuration would not be valid without %s: %w", name, err)
+		return nil, fmt.Errorf("the configuration would not be valid without %s: %w", name, err)
 	}
+	return func(ctx context.Context) error {
+		return c.revoked(ctx, doc, name, owner, !shared || inFile == configfile.TokenMatches)
+	}, nil
+}
+
+// revoked writes a configuration that has an access no more, deletes its token
+// file if that is the access's own, and tells the running service.
+func (c *cli) revoked(ctx context.Context, doc *configfile.Doc, name, owner string, ownFile bool) error {
+	file := doc.Path
 	ch := &configfile.Change{Doc: doc, Now: c.now}
 	res, err := ch.Commit()
 	if err != nil {
 		return err
 	}
 	removed := false
-	if !shared || inFile == configfile.TokenMatches {
-		if removed, err = configfile.RemoveTokenFile(file, name); err != nil {
-			return err
-		}
+	var fileErr error
+	if ownFile {
+		// Whatever becomes of the file, the service has to know.
+		removed, fileErr = configfile.RemoveTokenFile(file, name)
 	}
 	fmt.Fprintf(c.out, "Revoked access %s.", name)
 	if removed {
@@ -403,8 +427,8 @@ func (c *cli) revoke(file, tenant, name string, force bool) error {
 		fmt.Fprintf(c.out, "Previous configuration saved as %s.\n", res.Backup)
 	}
 	fmt.Fprintln(c.out, "Client registrations that used it stay until you remove them: gramux mcp remove CLIENT.")
-	c.restartNote(doc.Listen())
-	return nil
+	c.takeEffect(ctx, file, doc.Listen(), owner)
+	return fileErr
 }
 
 // clientFlags are shared by mcp add and remove.
@@ -509,7 +533,8 @@ func (c *cli) registerClient(ctx context.Context, id string, reg clients.Registr
 
 func (c *cli) mcpRemove(ctx context.Context, args []string) error {
 	fs, f := c.mcpClientFlags("remove")
-	revoke := fs.Bool("revoke", false, "also revoke the access and delete its token")
+	alsoRevoke := fs.Bool("revoke", false, "also revoke the access and delete its token")
+	tenant := fs.String("tenant", "", "with --revoke: tenant of the access, when the name is in several")
 	force := fs.Bool("force", false, "remove the registration even if gramux did not make it")
 	id, done, err := parseWithName(fs, args, "a client: codex, claude or cursor")
 	if done {
@@ -522,6 +547,13 @@ func (c *cli) mcpRemove(ctx context.Context, args []string) error {
 	name := *f.accessName
 	if name == "" {
 		name = id
+	}
+	var revoke func(context.Context) error
+	if *alsoRevoke {
+		// First, so that nothing is removed if it cannot be revoked.
+		if revoke, err = c.revocation(file, *tenant, name, false); err != nil {
+			return fmt.Errorf("nothing was removed: %w", err)
+		}
 	}
 	// What our entry looks like, to recognise it; the configuration may be
 	// gone already.
@@ -543,8 +575,8 @@ func (c *cli) mcpRemove(ctx context.Context, args []string) error {
 	if *f.dry {
 		return nil
 	}
-	if *revoke {
-		return c.revoke(file, "", name, false)
+	if revoke != nil {
+		return revoke(ctx)
 	}
 	fmt.Fprintf(c.out, "Access %s and its token are kept; revoke them with gramux access revoke %s%s.\n", name, name, c.configArg(file))
 	return nil

@@ -181,9 +181,18 @@ func TestOnboardingEndToEndOnAnIsolatedPort(t *testing.T) {
 		t.Error("GRAMUX_TOKEN does not come before TELEGRAM_SERVICE_TOKEN")
 	}
 
-	// New access needs a restart; doctor says so.
+	// New access works at once. Where the service could not be told it needs a
+	// restart; doctor says so.
 	w.must("access", "add", "reader2", "--config", w.cfg, "--chats", "user:501")
-	out, err = w.run("doctor", "--config", w.cfg, "--access", "reader2")
+	w.must("doctor", "--config", w.cfg, "--access", "reader2")
+	if err := os.Rename(w.tokenFile("owner"), w.tokenFile("owner")+".away"); err != nil {
+		t.Fatal(err)
+	}
+	w.must("access", "add", "reader3", "--config", w.cfg, "--chats", "user:501")
+	if err := os.Rename(w.tokenFile("owner")+".away", w.tokenFile("owner")); err != nil {
+		t.Fatal(err)
+	}
+	out, err = w.run("doctor", "--config", w.cfg, "--access", "reader3")
 	if err == nil {
 		t.Fatalf("doctor passed before restart:\n%s", out)
 	}

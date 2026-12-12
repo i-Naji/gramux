@@ -384,6 +384,12 @@ CREATE TABLE file (
 	return err
 }
 
+// consentCode keeps the code that the waiting page and the consent card show.
+func consentCode(tx *sql.Tx) error {
+	_, err := tx.Exec(`ALTER TABLE oauth_request ADD COLUMN shown_code TEXT NOT NULL DEFAULT ''`)
+	return err
+}
+
 func hasTable(tx *sql.Tx, table string) (has bool, err error) {
 	err = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)`, table).Scan(&has)
 	return has, err

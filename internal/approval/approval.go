@@ -222,9 +222,17 @@ func (s *Store) Expire(ctx context.Context, id string) (bool, error) {
 }
 
 // Drop ends a request that was never put before the owner.
-func (s *Store) Drop(ctx context.Context, id string) (bool, error) {
+func (s *Store) Drop(ctx context.Context, id string) (bool, error) { return s.End(ctx, id, noCard) }
+
+// End ends a request that waits, for a reason that is not an answer.
+func (s *Store) End(ctx context.Context, id, reason string) (bool, error) {
 	return s.change(ctx, `UPDATE approval SET state = 'failed', reason = ?, decided = ?, payload = ''
-		WHERE id = ? AND state = 'pending'`, noCard, s.now().Unix(), id)
+		WHERE id = ? AND state = 'pending'`, reason, s.now().Unix(), id)
+}
+
+// Waiting returns the requests that wait for an answer.
+func (s *Store) Waiting(ctx context.Context) ([]Request, error) {
+	return s.list(ctx, `state = 'pending'`)
 }
 
 // noCard is the reason of a request that was never put before the owner.

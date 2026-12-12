@@ -375,6 +375,7 @@ var schemas = mcp.NewSchemaCache()
 type Handler struct {
 	servers  serverCache
 	sessions sessionLimit
+	stands   func(context.Context, app.Principal) error
 	plain    http.Handler // /mcp
 	session  http.Handler // /mcp/session
 }
@@ -393,8 +394,16 @@ func New(svc *app.Service) *Handler { return newHandler(svc, sessionIdle) }
 // Close ends the sessions of /mcp/session, and the streams they hold open.
 func (h *Handler) Close() { h.sessions.close() }
 
+// EndLeftBehind ends the sessions, with their streams, of callers whose access
+// is gone or changed, and returns how many. Run it after the accesses were
+// replaced.
+func (h *Handler) EndLeftBehind(ctx context.Context) int {
+	return h.sessions.closeWhere(func(p app.Principal) bool { return h.stands(ctx, p) != nil })
+}
+
 func newHandler(svc *app.Service, idle time.Duration) *Handler {
-	h := &Handler{}
+	h := &Handler{stands: svc.Stands}
+	h.sessions.stands = svc.Stands
 	factory := func(sessions bool) func(r *http.Request) *mcp.Server {
 		return func(r *http.Request) *mcp.Server {
 			p, _ := app.PrincipalFrom(r.Context())
@@ -406,10 +415,11 @@ func newHandler(svc *app.Service, idle time.Duration) *Handler {
 			if g, err = narrowed(g, r.URL.Query().Get("account")); err != nil {
 				return nil
 			}
-			key := p.Credential + "\x00" + grantKey(g) + choice + fmt.Sprint(sessions)
+			elicits := sessions && svc.ApprovalsByClient != nil && svc.ApprovalsByClient(p)
+			key := p.Credential + "\x00" + grantKey(g) + choice + fmt.Sprint(sessions, elicits)
 			return h.servers.get(key, func() *mcp.Server {
 				s := server(svc, g, choice)
-				if sessions && svc.ApprovalsByClient != nil && svc.ApprovalsByClient(p) {
+				if elicits {
 					s.elicit = elicitApproval(svc, g)
 				}
 				allLight := len(g.Accounts) > 0

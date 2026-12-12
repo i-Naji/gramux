@@ -366,3 +366,45 @@ func TestAListStopsWhenItHasEnoughAndLeavesTheResults(t *testing.T) {
 		t.Errorf("a failing check: %v", err)
 	}
 }
+
+func TestAStoppedJobEndsWithWhatBelongsToIt(t *testing.T) {
+	s, _, _ := open(t)
+	waits, held := create(t, s, newJob("T", "A", "k1", "{}")), create(t, s, newJob("T", "B", "k2", "{}"))
+	for {
+		c, err := s.Claim(t.Context(), "w", time.Minute)
+		if err != nil || c == nil {
+			t.Fatalf("no claim: %v", err)
+		}
+		if c.Job.ID == held.ID {
+			break
+		}
+		if err := c.Wait(t.Context(), time.Now().Add(1000*time.Hour), "later"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	note := func(fail error) func(*sql.Tx) error {
+		return func(tx *sql.Tx) error {
+			_, err := tx.Exec(`UPDATE job SET delivery = 'settled' WHERE id = ?`, waits.ID)
+			return errors.Join(err, fail)
+		}
+	}
+	if done, err := s.Stop(t.Context(), waits.ID, jobs.Failed, "why", note(errors.New("full"))); done || err == nil {
+		t.Errorf("with a fault: %v %v", done, err)
+	}
+	if j, _, _ := s.Get(t.Context(), "T", waits.ID); j.State != jobs.Waiting {
+		t.Errorf("half of it was done: %s", j.State)
+	}
+	if done, err := s.Stop(t.Context(), waits.ID, jobs.Failed, "why", note(nil)); !done || err != nil {
+		t.Errorf("%v %v", done, err)
+	}
+	if j, _, _ := s.Get(t.Context(), "T", waits.ID); j.State != jobs.Failed || j.Reason != "why" || j.Delivery != "settled" || j.Finished.IsZero() {
+		t.Errorf("%+v", j)
+	}
+	// One that a worker holds is the worker's to end.
+	if done, err := s.Stop(t.Context(), held.ID, jobs.Failed, "why", func(*sql.Tx) error { return nil }); done || err != nil {
+		t.Errorf("a held job: %v %v", done, err)
+	}
+	if list, err := s.Unfinished(t.Context()); err != nil || len(list) != 1 || list[0].ID != held.ID {
+		t.Errorf("unfinished: %v %v", list, err)
+	}
+}

@@ -590,10 +590,14 @@ func TestACardDoesNotSayDoneWhenNobodyKnows(t *testing.T) {
 func TestConsentWorksWithSeparateOwnerAndApprovalBots(t *testing.T) {
 	w, f, _ := approvalWorld(t)
 	d, mine := &decider{}, engine.Account{Tenant: "T1", User: "mybot"}
-	w.svc.OwnerBots, w.svc.OAuth, w.svc.OAuthTenant = map[string]engine.Account{"T1": mine}, d, "T1"
+	w.svc.OwnerBots, w.svc.OAuth = map[string]engine.Account{"T1": mine}, d
+	w.svc.OAuthTenant = func() string { return "T1" }
 	w.db.Exec(`INSERT INTO bot_owner (tenant, account, owner_id, paired_at) VALUES ('T1', 'mybot', 43, 1)`)
-	if err := w.svc.AskOAuth(ctx, "Claude", "https://x.test/cb", []app.Choice{{ID: "c1", Access: "claude"}, {ID: "c2"}}); err != nil || f.lastBot != mine || f.lastChat != "user:43" {
+	if err := w.svc.AskOAuth(ctx, "T1", "Claude", "https://x.test/cb", "K7QX", []app.Choice{{ID: "c1", Access: "claude"}, {ID: "c2"}}); err != nil || f.lastBot != mine || f.lastChat != "user:43" {
 		t.Fatalf("asked by %v in %s: %v", f.lastBot, f.lastChat, err)
+	}
+	if !strings.Contains(f.lastText, "K7QX") {
+		t.Errorf("the card lacks the code of the page: %q", f.lastText)
 	}
 	data := f.buttons[0][0].Data
 	w.svc.HandlePress(ctx, cardBot, botstore.Press{Chat: "user:42", FromID: "user:42", Data: data})

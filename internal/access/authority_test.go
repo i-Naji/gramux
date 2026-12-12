@@ -22,7 +22,7 @@ func TestTheAuthorityAnswersForBothKindsOfToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := &access.Authority{Config: cfg}
+	a := access.NewGrants(cfg)
 	static, err := a.Authenticate("gmx_a")
 	if err != nil {
 		t.Fatal(err)
@@ -38,7 +38,7 @@ func TestTheAuthorityAnswersForBothKindsOfToken(t *testing.T) {
 	}
 
 	db := testkit.DB(t)
-	a.OAuth = &oauth.Server{DB: db, Issuer: cfg.OAuth.Issuer, Accesses: cfg.OAuthAccesses}
+	a.OAuth = &oauth.Server{DB: db, Issuer: cfg.OAuth.Issuer, Accesses: a.Offered}
 	if _, err := db.Exec(`INSERT INTO oauth_token (hash, kind, client, access, expires, family, access_credential, grant_digest)
 		VALUES (?, 'access', 'c', 'claude', ?, 'f', ?, ?), ('r', 'refresh', 'c', 'claude', ?, 'f', ?, ?)`,
 		config.Hash(oauth.Prefix+"x"), time.Now().Add(time.Hour).Unix(), static.Credential, app.GrantDigest(static.Grant),

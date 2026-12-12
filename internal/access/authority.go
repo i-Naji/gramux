@@ -2,7 +2,9 @@ package access
 
 import (
 	"context"
+	"errors"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/i-Naji/gramux/internal/app"
@@ -10,19 +12,64 @@ import (
 	"github.com/i-Naji/gramux/internal/oauth"
 )
 
-// Authority answers for both kinds of token: those in the configuration, and
-// those OAuth issued, which stand for an access of the configuration.
-type Authority struct {
-	Config *config.Config
-	OAuth  *oauth.Server // nil when remote clients cannot connect
+// Grants answers for both kinds of token: those in the configuration, and
+// those OAuth issued, which stand for an access of the configuration. What it
+// answers from can be replaced while requests are served: each question is
+// answered from one table, the old one or the new one.
+type Grants struct {
+	p     atomic.Pointer[table]
+	OAuth *oauth.Server // nil when remote clients cannot connect; set before serving
 }
 
-var _ app.Authority = (*Authority)(nil)
+// table is a configuration whose accesses count. It is never changed.
+type table struct{ cfg *config.Config }
+
+var _ app.Authority = (*Grants)(nil)
+
+// NewGrants answers from the accesses of cfg.
+func NewGrants(cfg *config.Config) *Grants {
+	a := &Grants{}
+	a.p.Store(&table{cfg})
+	return a
+}
+
+// Replace puts the accesses of a checked configuration in the place of those
+// that count now. Its other settings change nothing.
+func (a *Grants) Replace(next *config.Config) error {
+	if next == nil || !next.Checked() {
+		return errors.New("a configuration that was not checked replaces nothing")
+	}
+	a.p.Store(&table{a.cfg().WithAccesses(next)})
+	return nil
+}
+
+func (a *Grants) cfg() *config.Config { return a.p.Load().cfg }
+
+// Config is the configuration that counts now: the one the service started
+// with, with the accesses of the last Replace.
+func (a *Grants) Config() *config.Config { return a.cfg() }
+
+// Offered are the accesses that a remote client may be given.
+func (a *Grants) Offered() []app.Principal { return a.cfg().OAuthAccesses() }
+
+// OfferedIn is the tenant of the accesses that are offered, or "" if none are.
+func (a *Grants) OfferedIn() string {
+	if offers := a.Offered(); len(offers) > 0 {
+		return offers[0].Tenant
+	}
+	return ""
+}
+
+// All are the grants of all accesses.
+func (a *Grants) All() []app.Grant { return a.cfg().Grants() }
+
+// Elicits reports whether the client of a caller may ask the person to approve.
+func (a *Grants) Elicits(p app.Principal) bool { return a.cfg().Elicits(p) }
 
 // Authenticate implements app.Authority.
-func (a *Authority) Authenticate(token string) (app.Principal, error) {
+func (a *Grants) Authenticate(token string) (app.Principal, error) {
 	if !strings.HasPrefix(token, oauth.Prefix) {
-		return a.Config.Authenticate(token)
+		return a.cfg().Authenticate(token)
 	}
 	if a.OAuth == nil {
 		return app.Principal{}, app.ErrUnknownToken
@@ -33,9 +80,9 @@ func (a *Authority) Authenticate(token string) (app.Principal, error) {
 }
 
 // Current implements app.Authority.
-func (a *Authority) Current(ctx context.Context, tenant, credential string) (app.Grant, error) {
+func (a *Grants) Current(ctx context.Context, tenant, credential string) (app.Grant, error) {
 	if !strings.HasPrefix(credential, oauth.Credential) {
-		return a.Config.Current(ctx, tenant, credential)
+		return a.cfg().Current(ctx, tenant, credential)
 	}
 	if a.OAuth == nil {
 		return app.Grant{}, app.ErrUnknownToken
@@ -44,7 +91,7 @@ func (a *Authority) Current(ctx context.Context, tenant, credential string) (app
 }
 
 // ResourceMetadata is where a remote client learns how to connect, or "".
-func (a *Authority) ResourceMetadata() string {
+func (a *Grants) ResourceMetadata() string {
 	if a.OAuth == nil {
 		return ""
 	}

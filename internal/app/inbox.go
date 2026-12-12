@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/recovery"
@@ -121,8 +122,8 @@ func (s *Service) Inbox(ctx context.Context, g Grant, account string, q InboxQue
 			return nil
 		})
 	}
-	_ = group.Wait() // every task returns nil; failures are recorded per chat
-	if err := ctx.Err(); err != nil {
+	// A chat that fails says so in its place, so this is none of theirs.
+	if err := errors.Join(group.Wait(), ctx.Err()); err != nil {
 		return InboxView{}, err
 	}
 	return view, nil

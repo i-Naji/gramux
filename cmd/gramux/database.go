@@ -181,5 +181,11 @@ func (c *cli) backupCmd(ctx context.Context, args []string) error {
 		return fmt.Errorf("no backup was made: %w", err)
 	}
 	fmt.Fprintf(c.out, "Copied %s to %s. Sessions, the configuration and tokens are not in it.\n", cfg.Database, file)
+	if left := sqlite.Unfinished(file); len(left) > 0 {
+		fmt.Fprintln(c.out, "Beside it are copies that a backup did not finish. They are no backups: delete them, unless another backup runs just now.")
+		for _, f := range left {
+			fmt.Fprintf(c.out, "  %s\n", f)
+		}
+	}
 	return nil
 }

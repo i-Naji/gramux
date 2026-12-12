@@ -311,7 +311,7 @@ func cardOf(r approval.Request) string {
 	case r.State == approval.Expired:
 		return "⌛ Expired. Nothing was done."
 	case r.Reason == approval.AccessEnded:
-		return "🚫 Nothing was done: the access changed, and it asked for the same again. The new request has a card of its own."
+		return "🚫 Nothing was done: the access that asked was revoked or changed. If it asks again, that request has a card of its own."
 	case r.Reason == approval.AskedAgain:
 		return "🚫 Nothing was done: the same was asked for again. The newest request has a card of its own."
 	}
@@ -461,9 +461,9 @@ type OAuthDecider interface {
 }
 
 // AskOAuth asks the owner, through the owner bot, which access a remote
-// client gets, if any.
-func (s *Service) AskOAuth(ctx context.Context, client, redirect string, choices []Choice) error {
-	bot, has := s.OwnerBots[s.OAuthTenant]
+// client gets, if any. tenant is whose accesses the choices are; check is on the client's page too.
+func (s *Service) AskOAuth(ctx context.Context, tenant, client, redirect, check string, choices []Choice) error {
+	bot, has := s.OwnerBots[tenant]
 	if !has || s.BotWriter == nil || s.BotStore == nil {
 		return fmt.Errorf("%w: no owner bot is running", ErrUnsupported)
 	}
@@ -483,7 +483,7 @@ func (s *Service) AskOAuth(ctx context.Context, client, redirect string, choices
 		}
 		rows = append(rows, []engine.OutButton{{Text: text, Data: engine.ApprovalPrefix + "c:" + c.ID}})
 	}
-	text := fmt.Sprintf("🔌 %s asks to connect to your Telegram through Gramux.\nIt will return to %s.\n\nOnly approve if you started this yourself, just now. Choose the access it gets, or deny. The request lapses in five minutes.", client, host)
+	text := fmt.Sprintf("🔌 %s asks to connect to your Telegram through Gramux.\nIt will return to %s.\n\nOnly approve if you started this yourself, just now. The page in your browser shows the code %s; if it shows another one, or none, deny.\n\nChoose the access it gets, or deny. The request lapses in five minutes.", client, host, check)
 	_, err = s.BotWriter.SendTo(ctx, bot, owner, randomID(), text, engine.SendOptions{Buttons: rows})
 	return err
 }
@@ -491,7 +491,7 @@ func (s *Service) AskOAuth(ctx context.Context, client, redirect string, choices
 // consentPress takes a press on a consent card from the owner of the bot that
 // showed it.
 func (s *Service) consentPress(ctx context.Context, bot engine.Account, owner string, p botstore.Press, parts []string) {
-	if s.OAuth == nil || bot.Tenant != s.OAuthTenant {
+	if s.OAuth == nil || s.OAuthTenant == nil || bot.Tenant != s.OAuthTenant() {
 		return
 	}
 	var status, access string

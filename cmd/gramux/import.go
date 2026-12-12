@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -47,6 +49,9 @@ func (c *cli) importSession(ctx context.Context, args []string) error {
 	force := flags.Bool("force", false, "replace the account's session, which is set aside, and clear its pending approvals, jobs and caches. Without a source: only that, for a bot or a QR login")
 	if err := flags.Parse(args); err != nil {
 		return err
+	}
+	if flags.NArg() > 0 {
+		return fmt.Errorf("import: unexpected argument %q", flags.Arg(0))
 	}
 	if *accountID == "" {
 		return errors.New("import needs --account ID")
@@ -140,6 +145,9 @@ func (c *cli) importSession(ctx context.Context, args []string) error {
 	if err := c.notServing(ctx, cfg, configured); err != nil {
 		return err
 	}
+	if cfg.Sessions == "" {
+		return fmt.Errorf("the configuration has no sessions folder: an import is for the %s engine, and this one is %s", config.EngineGotd, cfg.Engine)
+	}
 	freeSession, err := lockSessions(cfg, target)
 	if err != nil {
 		return err
@@ -157,6 +165,9 @@ func (c *cli) importSession(ctx context.Context, args []string) error {
 		// Before the session: if this stops in between, the old user goes on
 		// with nothing, and never the new one with what the old one left.
 		if err := forget(ctx, out, cfg, account); err != nil {
+			if aside != "" {
+				err = fmt.Errorf("%w. The session is still in its place; a copy of it is in %s, which the next try uses again", err, aside)
+			}
 			return err
 		}
 		if aside != "" {
@@ -203,15 +214,18 @@ func (c *cli) importSession(ctx context.Context, args []string) error {
 }
 
 // setAside copies an account's session, and its mark as an imported one, to
-// files beside it that replace none, and returns the first one's path. Without
-// a session it is "".
+// files beside it that replace none, and returns the first one's path. A copy
+// that is there already is kept as the one. Without a session it is "".
 func setAside(file string, now time.Time) (string, error) {
 	if info, err := os.Stat(file); errors.Is(err, os.ErrNotExist) || err == nil && info.Mode().IsRegular() && info.Size() == 0 {
 		return "", nil
 	} else if err != nil {
 		return "", err
 	}
-	aside, err := configfile.CopyAside(file, "old-", now)
+	aside, err := copyOf(file)
+	if err == nil && aside == "" {
+		aside, err = configfile.CopyAside(file, "old-", now)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -219,6 +233,29 @@ func setAside(file string, now time.Time) (string, error) {
 		return aside, nil
 	}
 	return aside, os.WriteFile(aside+".imported", []byte("external\n"), 0o600)
+}
+
+// copyOf returns the copy of a session that was set aside before, or "".
+func copyOf(file string) (string, error) {
+	want, err := os.ReadFile(file)
+	if err != nil {
+		return "", err
+	}
+	entries, err := os.ReadDir(filepath.Dir(file))
+	if err != nil {
+		return "", err
+	}
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil || !strings.HasPrefix(e.Name(), filepath.Base(file)+".old-") || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 && runtime.GOOS != "windows" {
+			continue
+		}
+		name := filepath.Join(filepath.Dir(file), e.Name())
+		if have, err := os.ReadFile(name); err == nil && bytes.Equal(have, want) {
+			return name, nil
+		}
+	}
+	return "", nil
 }
 
 // forget clears what an account's Telegram user left in the database, and says

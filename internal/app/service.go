@@ -87,9 +87,10 @@ type Service struct {
 	Caps        *caps.Store
 	AccountCaps map[engine.Account]caps.Limits
 	// OAuth takes the owner's answers to remote clients asking to connect.
-	// The accesses offered are all of OAuthTenant, whose owner bot asks.
-	OAuth       OAuthDecider
-	OAuthTenant string
+	OAuth OAuthDecider
+	// OAuthTenant is the tenant of the accesses that are offered, whose owner
+	// bot asks, or "" if there are none. It may change with the accesses.
+	OAuthTenant func() string
 	// ApprovalsByClient says whose own MCP client may ask the person to
 	// approve, where the client can; the card waits as well. Nil is nobody.
 	ApprovalsByClient func(Principal) bool
@@ -114,6 +115,8 @@ type Service struct {
 	BotWriter BotWriter
 	// BotStore keeps what bot accounts receive; their reads come from it.
 	BotStore *botstore.Store
+	// Reload reads the configuration again, for ReloadAccesses. It may be nil.
+	Reload func(context.Context) (Reloaded, error)
 	// Audit keeps writes and refusals. It may be nil.
 	Audit *audit.Store
 	// aliases holds the chats "me" and "@username" resolved to: see ResolveChat.
