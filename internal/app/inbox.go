@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/recovery"
 
 	"golang.org/x/sync/errgroup"
 )
@@ -101,20 +102,21 @@ func (s *Service) Inbox(ctx context.Context, g Grant, account string, q InboxQue
 			continue
 		}
 		group.Go(func() error {
-			ms, err := s.Chats.ChatHistory(ctx, a, ch.ID, engine.HistoryQuery{AfterID: ch.LastReadID, Limit: per})
+			err := recovery.Do(s.Log, "inbox", func() error {
+				ms, err := s.Chats.ChatHistory(ctx, a, ch.ID, engine.HistoryQuery{AfterID: ch.LastReadID, Limit: per})
+				for _, m := range ms {
+					if !m.Out {
+						in.Messages = append(in.Messages, m)
+					}
+				}
+				in.More = max(0, ch.Unread-len(in.Messages))
+				if err == nil && ch.Mentions > 0 {
+					in.MentionedIn, err = s.Chats.Unseen(ctx, a, ch.ID, engine.UnseenMentions, per)
+				}
+				return err
+			})
 			if err != nil {
 				in.Error = Code(err)
-			}
-			for _, m := range ms {
-				if !m.Out {
-					in.Messages = append(in.Messages, m)
-				}
-			}
-			in.More = max(0, ch.Unread-len(in.Messages))
-			if err == nil && ch.Mentions > 0 {
-				if in.MentionedIn, err = s.Chats.Unseen(ctx, a, ch.ID, engine.UnseenMentions, per); err != nil {
-					in.Error = Code(err)
-				}
 			}
 			return nil
 		})

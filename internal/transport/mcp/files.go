@@ -2,19 +2,16 @@ package mcpapi
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 	"unicode/utf8"
 
-	"github.com/ledongthuc/pdf"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/i-Naji/gramux/internal/app"
+	"github.com/i-Naji/gramux/internal/pdftext"
 )
 
 type fileSendArgs struct {
@@ -91,8 +88,8 @@ type viewed struct {
 }
 
 // view saves a message's file like download and shows it: an image to
-// look at, or the text of a text file.
-func view(saved app.SavedFile) (*mcp.CallToolResult, any, error) {
+// look at, or the text of a text file, and of a PDF when pdfs is set.
+func view(ctx context.Context, saved app.SavedFile, pdfs bool) (*mcp.CallToolResult, any, error) {
 	v := viewed{File: saved, Shown: "nothing"}
 	var extra mcp.Content
 	switch {
@@ -115,20 +112,26 @@ func view(saved app.SavedFile) (*mcp.CallToolResult, any, error) {
 		}
 		v.Shown, extra = "text", &mcp.TextContent{Text: string(data)}
 	case saved.MimeType == "application/pdf" || strings.EqualFold(filepath.Ext(saved.Name), ".pdf"):
-		if saved.Size > maxViewPDF {
+		if !pdfs {
+			v.Note = "taking the text out of PDFs is off here (pdf_text in the configuration); it is saved at file.path"
+			break
+		}
+		if saved.Size > pdftext.MaxInput {
 			v.Note = "the PDF is larger than 20 MB; it is saved at file.path"
 			break
 		}
-		text, pages, err := pdfText(saved.Path)
+		f, err := os.Open(saved.Path)
+		if err != nil {
+			return failed(err)
+		}
+		text, pages, err := pdftext.Extract(ctx, f)
+		_ = f.Close()
 		switch {
 		case err != nil:
 			v.Note = "the PDF's text could not be read (" + err.Error() + "); it is saved at file.path"
 		case strings.TrimSpace(text) == "":
 			v.Note = fmt.Sprintf("the PDF has %d pages but no text layer, such as a scan; it is saved at file.path", pages)
 		default:
-			if len(text) > maxViewText {
-				text = strings.ToValidUTF8(text[:maxViewText], "") + "\n[cut at 512 KB]"
-			}
 			v.Shown, v.Note, extra = "text", fmt.Sprintf("%d pages", pages), &mcp.TextContent{Text: text}
 		}
 	default:
@@ -139,46 +142,4 @@ func view(saved app.SavedFile) (*mcp.CallToolResult, any, error) {
 		res.Content = append(res.Content, extra)
 	}
 	return res, nil, nil
-}
-
-// maxViewPDF is the largest PDF view reads.
-const maxViewPDF = 20 << 20
-
-// pdfText takes the text out of a PDF, giving up after a while: a PDF is
-// someone else's file, and a reader can be led into a long walk or a
-// panic by a crafted one.
-func pdfText(path string) (text string, pages int, err error) {
-	type result struct {
-		text  string
-		pages int
-		err   error
-	}
-	done := make(chan result, 1)
-	go func() {
-		defer func() {
-			if p := recover(); p != nil {
-				done <- result{err: fmt.Errorf("the PDF is malformed")}
-			}
-		}()
-		f, r, err := pdf.Open(path)
-		if err != nil {
-			done <- result{err: errors.New("not a PDF this reader understands")}
-			return
-		}
-		defer func() { _ = f.Close() }()
-		plain, err := r.GetPlainText()
-		if err != nil {
-			done <- result{pages: r.NumPage(), err: errors.New("its text could not be read")}
-			return
-		}
-		var b strings.Builder
-		_, err = io.Copy(&b, io.LimitReader(plain, maxViewText+1))
-		done <- result{text: strings.ToValidUTF8(b.String(), ""), pages: r.NumPage(), err: err}
-	}()
-	select {
-	case r := <-done:
-		return r.text, r.pages, r.err
-	case <-time.After(15 * time.Second):
-		return "", 0, errors.New("reading it took too long")
-	}
 }

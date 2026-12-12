@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/recovery"
 )
 
 // AlertRule is an owner's rule: a new message from someone else in Chats
@@ -83,17 +84,12 @@ func (s *Service) alertLoop(ctx context.Context, a engine.Account, rules []Alert
 	}
 	pause := time.Second
 	cursor := ""
-	for ctx.Err() == nil {
+	round := func() error {
 		page, err := feed.Changes(ctx, a, cursor, keep, 45*time.Second, 200)
 		if err != nil {
-			if ctx.Err() == nil {
-				log.Warn("alerts cannot read changes", "account", a.String(), "err", err, "retry_in", pause)
-				sleepCtx(ctx, pause)
-				pause = min(2*pause, time.Minute)
-			}
-			continue
+			return err
 		}
-		pause, cursor = time.Second, page.Cursor
+		cursor = page.Cursor
 		var lines []string
 		// The owner bot's own messages, alerts among them, never alert.
 		botChat := ""
@@ -112,12 +108,25 @@ func (s *Service) alertLoop(ctx context.Context, a engine.Account, rules []Alert
 			}
 		}
 		if len(lines) == 0 {
-			continue
+			return nil
 		}
 		if err := s.tellOwner(ctx, alertText(lines)); err != nil {
 			log.Warn("alert not sent", "account", a.String(), "matches", len(lines), "err", err)
 		}
 		sleepCtx(ctx, alertGap)
+		return nil
+	}
+	for ctx.Err() == nil {
+		err := recovery.Do(log, "alerts", round)
+		if err == nil {
+			pause = time.Second
+			continue
+		}
+		if ctx.Err() == nil {
+			log.Warn("alerts cannot read changes", "account", a.String(), "err", err, "retry_in", pause)
+			sleepCtx(ctx, pause)
+			pause = min(2*pause, time.Minute)
+		}
 	}
 }
 

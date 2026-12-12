@@ -5,7 +5,10 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/gotd/td/tg"
+
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/engine/gotd/script"
 )
 
 func TestAMessageIsSentToAChatOfTheListOnce(t *testing.T) {
@@ -54,5 +57,20 @@ func TestAReplyNamesTheMessageItAnswers(t *testing.T) {
 	}
 	if got := srv.ReplyOf(id); got != asked {
 		t.Errorf("the reply answers message %d, want %d", got, asked)
+	}
+}
+
+func TestASendCarriesTheChannelItGoesOutAs(t *testing.T) {
+	l, srv := listedLane(t)
+	var as tg.InputPeerClass
+	script.Answer(srv, func(req *tg.MessagesSendMessageRequest) (*tg.UpdateShortSentMessage, error) {
+		as, _ = req.GetSendAs()
+		return &tg.UpdateShortSentMessage{Out: true, ID: 1, Pts: 1, PtsCount: 1, Date: 1}, nil
+	})
+	if _, err := l.Engine.SendTo(ctx, t1, "chat:601", 90, "news", engine.SendOptions{SendAs: "channel:701"}); err != nil {
+		t.Fatal(err)
+	}
+	if ch, ok := as.(*tg.InputPeerChannel); !ok || ch.ChannelID != 701 || ch.AccessHash == 0 {
+		t.Errorf("the request names %v as its sender", as)
 	}
 }

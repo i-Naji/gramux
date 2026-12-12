@@ -2,12 +2,14 @@ package gotd
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/recovery"
 )
 
 func TestSharedWaitCancellation(t *testing.T) {
@@ -84,4 +86,12 @@ func TestFiftySecondIdleRPCBudget(t *testing.T) {
 			t.Fatalf("50 second poll made %d reads, err %v", calls.Load(), err)
 		}
 	})
+}
+
+func TestAPanicInASharedPollReachesEveryWait(t *testing.T) {
+	c := new(Client)
+	_, _, err := c.poll(t.Context(), pollKey{"user:501", 7}, time.Second, func(context.Context) ([]engine.ChatMessage, error) { panic("odd message") })
+	if !errors.Is(err, recovery.ErrPanic) || len(c.polls) != 0 {
+		t.Errorf("poll: %v, %d left", err, len(c.polls))
+	}
 }

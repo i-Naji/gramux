@@ -34,6 +34,7 @@ func (s *Service) audit(what string, g Grant, a engine.Account, err error, attrs
 	if s.Audit == nil {
 		return
 	}
+	err = orPanic(err) // research is audited without a log line of record
 	outcome := Code(err)
 	if !audited[what] && outcome != "forbidden" {
 		return

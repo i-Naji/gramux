@@ -14,6 +14,7 @@ import (
 	"github.com/i-Naji/gramux/internal/chats"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/gotd/state"
+	"github.com/i-Naji/gramux/internal/recovery"
 )
 
 const (
@@ -377,7 +378,7 @@ func (c *Client) awaitLoad(ctx context.Context) error {
 		go func() {
 			lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Minute)
 			defer cancel()
-			l.err = c.loadDialogs(lctx)
+			l.err = recovery.Do(c.Log, "chat list", func() error { return c.loadDialogs(lctx) })
 			c.loadMu.Lock()
 			c.load = nil
 			c.loadMu.Unlock()

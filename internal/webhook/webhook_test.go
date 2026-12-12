@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -98,5 +99,38 @@ func TestChangesArePostedSignedAndRetried(t *testing.T) {
 	}
 	if rec.badSig || rec.attempts != 4 {
 		t.Errorf("bad signature %v, %d attempts", rec.badSig, rec.attempts)
+	}
+}
+
+// stumbling panics on its second look.
+type stumbling struct {
+	feed
+	looks *atomic.Int32
+}
+
+func (s stumbling) Changes(ctx context.Context, a engine.Account, cursor string, keep func(string) bool, wait time.Duration, limit int) (engine.ChangePage, error) {
+	if s.looks.Add(1) == 2 {
+		panic("odd change")
+	}
+	return s.feed.Changes(ctx, a, cursor, keep, wait, limit)
+}
+
+func TestAPanicInAWebhookLosesNoChange(t *testing.T) {
+	rec := &receiver{}
+	srv := httptest.NewServer(rec)
+	defer srv.Close()
+	log, looks := engine.NewChangeLog(50), &atomic.Int32{}
+	r := &webhook.Runner{Feed: stumbling{feed{log}, looks}, Log: slog.New(slog.DiscardHandler), Wait: 50 * time.Millisecond, Backoff: 200 * time.Millisecond,
+		Hooks: []webhook.Hook{{Name: "n8n", URL: srv.URL, Secret: []byte("0123456789abcdef!"), Chats: []string{"*"}}}}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { r.Run(ctx); close(done) }()
+	eventually(t, func() bool { return len(rec.deliveries()) == 1 && looks.Load() == 2 })
+	log.Add(engine.Change{Kind: engine.ChangeNew, Chat: "user:1", Message: &engine.ChatMessage{ID: 5, Text: "hello"}})
+	eventually(t, func() bool { return len(rec.deliveries()) == 2 })
+	cancel()
+	<-done
+	if d := rec.deliveries()[1]; d.Reset != "" || len(d.Changes) != 1 || d.Changes[0].Message.Text != "hello" {
+		t.Errorf("after the panic: %+v", d)
 	}
 }

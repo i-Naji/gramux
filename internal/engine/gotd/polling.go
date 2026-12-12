@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/recovery"
 )
 
 type pollKey struct {
@@ -42,7 +43,10 @@ func (c *Client) poll(ctx context.Context, key pollKey, look time.Duration, read
 				c.pollMu.Unlock()
 			}()
 			for {
-				p.messages, p.err = read(run)
+				p.err = recovery.Do(c.Log, "wait for messages", func() (err error) {
+					p.messages, err = read(run)
+					return err
+				})
 				if p.err != nil || len(p.messages) > 0 {
 					return
 				}

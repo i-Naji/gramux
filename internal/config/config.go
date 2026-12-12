@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -416,6 +417,10 @@ type Config struct {
 	// Webhooks post an account's changes to the owner's own receivers.
 	Webhooks  []Webhook `json:"webhooks,omitempty"`
 	MaxFileMB int       `json:"max_file_mb,omitempty"`
+	// PDFText lets view take the text out of PDFs. Not set is true on
+	// Linux, where the kernel can limit the process that reads them, and
+	// false elsewhere.
+	PDFText *bool `json:"pdf_text,omitempty"`
 
 	grants map[string]app.Grant // by token hash
 }
@@ -507,6 +512,14 @@ func (c *Config) Idle() time.Duration {
 		return DefaultIdle
 	}
 	return time.Duration(*c.Connection.IdleMinutes) * time.Minute
+}
+
+// ReadPDFs reports whether view takes the text out of PDFs.
+func (c *Config) ReadPDFs() bool {
+	if c.PDFText == nil {
+		return runtime.GOOS == "linux"
+	}
+	return *c.PDFText
 }
 
 // FilesDir is where downloaded files go.

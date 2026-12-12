@@ -11,6 +11,7 @@ import (
 
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/engine/fake"
 )
 
 var inboxer = app.Grant{Name: "inboxer", Tenant: "T1", Accounts: []string{"U1"},
@@ -195,5 +196,33 @@ func TestTheInboxTellsWhichChatFailed(t *testing.T) {
 	cancel()
 	if view, err := w.svc.Inbox(gone, inboxer, "U1", app.InboxQuery{}); !errors.Is(err, context.Canceled) || len(view.Chats) != 0 {
 		t.Errorf("a cancelled call: %+v %v", view, err)
+	}
+}
+
+// unreadable panics on the history of one chat.
+type unreadable struct {
+	*fake.Engine
+	chat string
+}
+
+func (u unreadable) ChatHistory(ctx context.Context, a engine.Account, chat string, q engine.HistoryQuery) ([]engine.ChatMessage, error) {
+	if chat == u.chat {
+		panic("odd message")
+	}
+	return u.Engine.ChatHistory(ctx, a, chat, q)
+}
+
+func TestAPanicOnOneChatOfTheInboxIsThatChatsError(t *testing.T) {
+	w := sendWorld(t)
+	w.svc.Chats = unreadable{w.eng, "user:501"}
+	g := app.Grant{Name: "x", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats, app.ScopeRead}, ReadChats: []string{"*"}}
+	view, err := w.svc.Inbox(ctx, g, "U1", app.InboxQuery{Muted: true})
+	if err != nil || len(view.Chats) < 2 {
+		t.Fatalf("inbox: %+v %v", view, err)
+	}
+	for _, ch := range view.Chats {
+		if want := map[bool]string{true: "internal"}[ch.ID == "user:501"]; ch.Error != want {
+			t.Errorf("%s: error %q, want %q", ch.ID, ch.Error, want)
+		}
 	}
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/configfile"
 	"github.com/i-Naji/gramux/internal/diag"
+	"github.com/i-Naji/gramux/internal/pdftext"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 	"github.com/i-Naji/gramux/internal/version"
 )
@@ -183,6 +184,7 @@ type cli struct {
 }
 
 func main() {
+	pdftext.Hook() // the child that reads a PDF goes no further
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	c := &cli{

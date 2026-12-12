@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,6 +33,8 @@ type Client struct {
 	// is never sent to Telegram.
 	Sources  map[string]string
 	PageSize int
+	// Log receives panics; nil means the default log.
+	Log *slog.Logger
 	// Light makes the account run functions and nothing else: see light.go.
 	Light    bool
 	recentMu sync.RWMutex

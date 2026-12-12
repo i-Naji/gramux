@@ -2,7 +2,9 @@ package gotd
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -26,8 +28,9 @@ type Limits struct {
 	// longer wait is returned at once. A research job then goes back to
 	// its queue, which holds no worker.
 	Budget time.Duration
-	// ServerRetries is how often a request is asked again after a failure
-	// on Telegram's side, with 1, 2, 4 seconds between.
+	// ServerRetries is how often a request that may be carried out twice is
+	// asked again after a failure on Telegram's side, with 1, 2, 4 seconds
+	// between. Any other request goes once: see repeatable.
 	ServerRetries int
 	// Breaker flood waits of one method within BreakerWindow stop the
 	// method for Suspend.
@@ -72,8 +75,9 @@ func sleep(ctx context.Context, d time.Duration) error {
 // the guard (answers at once what Telegram would refuse: a method in a
 // flood wait or stopped by the breaker, a send after PEER_FLOOD; spaces
 // calls by class), contrib's flood-wait waiter (waits out waits within the
-// call's budget, retries reads after a server error), and contrib's rate
-// limit (10 a second, bursts of 5).
+// call's budget, asks again after a server error), settle (keeps from the
+// waiter the server errors of what must not be asked again), and contrib's
+// rate limit (10 a second, bursts of 5).
 type Calls struct {
 	waiter *floodwait.Waiter
 	rate   *ratelimit.RateLimiter
@@ -126,7 +130,7 @@ func (c *Calls) OnAuthLost(f func(error)) {
 
 // middlewares are the guard's, in order.
 func (c *Calls) middlewares() []telegram.Middleware {
-	mws := []telegram.Middleware{telegram.MiddlewareFunc(c.guard), c.waiter}
+	mws := []telegram.Middleware{telegram.MiddlewareFunc(c.guard), c.waiter, telegram.MiddlewareFunc(settle)}
 	if c.rate != nil {
 		mws = append(mws, telegram.MiddlewareFunc(c.pace))
 	}
@@ -137,6 +141,110 @@ func (c *Calls) middlewares() []telegram.Middleware {
 // of them: Telegram limits their bytes, not their number.
 var parts = map[uint32]bool{
 	tg.UploadGetFileRequestTypeID: true, tg.UploadSaveFilePartRequestTypeID: true, tg.UploadSaveBigFilePartRequestTypeID: true,
+}
+
+// reads are the requests that change nothing, so asking again after a server
+// error is safe. A method is added here by name: one that is missing goes
+// once, which costs a retry, while a write let in by mistake is done twice.
+//
+// Left out are the two that ask again by themselves (upload.getFile and
+// messages.getDialogs, see NewCalls), those that ask a bot something
+// (messages.getBotCallbackAnswer, messages.getInlineBotResults), and
+// messages.transcribeAudio, which uses up the account's free trials.
+var reads = map[uint32]bool{
+	tg.AccountGetAuthorizationsRequestTypeID:           true,
+	tg.AccountGetPrivacyRequestTypeID:                  true,
+	tg.ChannelsExportMessageLinkRequestTypeID:          true,
+	tg.ChannelsGetAdminLogRequestTypeID:                true,
+	tg.ChannelsGetChannelsRequestTypeID:                true,
+	tg.ChannelsGetFullChannelRequestTypeID:             true,
+	tg.ChannelsGetMessagesRequestTypeID:                true,
+	tg.ChannelsGetParticipantsRequestTypeID:            true,
+	tg.ChannelsSearchPostsRequestTypeID:                true,
+	tg.ContactsGetBlockedRequestTypeID:                 true,
+	tg.ContactsGetContactsRequestTypeID:                true,
+	tg.ContactsResolveUsernameRequestTypeID:            true,
+	tg.ContactsSearchRequestTypeID:                     true,
+	tg.MessagesCheckChatInviteRequestTypeID:            true,
+	tg.MessagesGetAllDraftsRequestTypeID:               true,
+	tg.MessagesGetAllStickersRequestTypeID:             true,
+	tg.MessagesGetChatInviteImportersRequestTypeID:     true,
+	tg.MessagesGetCommonChatsRequestTypeID:             true,
+	tg.MessagesGetDialogFiltersRequestTypeID:           true,
+	tg.MessagesGetExportedChatInvitesRequestTypeID:     true,
+	tg.MessagesGetForumTopicsRequestTypeID:             true,
+	tg.MessagesGetFullChatRequestTypeID:                true,
+	tg.MessagesGetHistoryRequestTypeID:                 true,
+	tg.MessagesGetMessageReactionsListRequestTypeID:    true,
+	tg.MessagesGetMessageReadParticipantsRequestTypeID: true,
+	tg.MessagesGetMessagesRequestTypeID:                true,
+	tg.MessagesGetOutboxReadDateRequestTypeID:          true,
+	tg.MessagesGetPeerDialogsRequestTypeID:             true,
+	tg.MessagesGetPollVotesRequestTypeID:               true,
+	tg.MessagesGetRepliesRequestTypeID:                 true,
+	tg.MessagesGetSavedDialogsRequestTypeID:            true,
+	tg.MessagesGetSavedHistoryRequestTypeID:            true,
+	tg.MessagesGetScheduledHistoryRequestTypeID:        true,
+	tg.MessagesGetStickerSetRequestTypeID:              true,
+	tg.MessagesGetUnreadMentionsRequestTypeID:          true,
+	tg.MessagesGetUnreadReactionsRequestTypeID:         true,
+	tg.MessagesGetWebPagePreviewRequestTypeID:          true,
+	tg.MessagesSearchGlobalRequestTypeID:               true,
+	tg.MessagesSearchRequestTypeID:                     true,
+	tg.MessagesTranslateTextRequestTypeID:              true,
+	tg.PaymentsGetSavedStarGiftsRequestTypeID:          true,
+	tg.PaymentsGetStarsStatusRequestTypeID:             true,
+	tg.PhotosGetUserPhotosRequestTypeID:                true,
+	tg.PremiumGetBoostsStatusRequestTypeID:             true,
+	tg.StoriesGetPeerStoriesRequestTypeID:              true,
+	tg.UpdatesGetChannelDifferenceRequestTypeID:        true,
+	tg.UpdatesGetDifferenceRequestTypeID:               true,
+	tg.UpdatesGetStateRequestTypeID:                    true,
+	tg.UsersGetFullUserRequestTypeID:                   true,
+	tg.UsersGetUsersRequestTypeID:                      true,
+}
+
+// repeatable reports whether a request may be asked again when a server
+// error left open whether it was carried out: a read, a part of a file (the
+// same part under the same file id takes its own place), or a request under
+// a random id, which Telegram does not carry out twice.
+func repeatable(input bin.Encoder) bool {
+	id := typeIDOf(input)
+	return reads[id] || parts[id] || underRandomID(input)
+}
+
+// underRandomID reports whether everything a request sends has a random id.
+func underRandomID(input bin.Encoder) bool {
+	var ids []int64
+	switch v := input.(type) {
+	case *tg.MessagesSendMultiMediaRequest:
+		for _, m := range v.MultiMedia {
+			ids = append(ids, m.RandomID)
+		}
+	case interface{ GetRandomID() int64 }:
+		ids = []int64{v.GetRandomID()}
+	case interface{ GetRandomID() []int64 }:
+		ids = v.GetRandomID()
+	}
+	return len(ids) > 0 && !slices.Contains(ids, 0)
+}
+
+// unsettled is a server error to a request that must not be asked again. It
+// has no Unwrap: the waiter is not to see what it holds, and guard takes it
+// out again.
+type unsettled struct{ err error }
+
+func (u *unsettled) Error() string { return u.err.Error() }
+
+// settle keeps the waiter from asking again for what is not repeatable.
+func settle(next tg.Invoker) telegram.InvokeFunc {
+	return func(ctx context.Context, input bin.Encoder, output bin.Decoder) error {
+		err := next.Invoke(ctx, input, output)
+		if rpc, ok := tgerr.As(err); ok && rpc.Code >= 500 && !repeatable(input) {
+			return &unsettled{err}
+		}
+		return err
+	}
 }
 
 // pace holds every call but a file's parts to the account's rate.
@@ -268,6 +376,9 @@ func (c *Calls) guard(next tg.Invoker) telegram.InvokeFunc {
 			policy = floodwait.Policy{NoRetry: true}
 		}
 		err := next.Invoke(floodwait.WithPolicy(ctx, policy), input, output)
+		if open := (*unsettled)(nil); errors.As(err, &open) {
+			err = open.err
+		}
 		c.after(class, err)
 		if _, fromTelegram := tgerr.As(err); err != nil && !fromTelegram {
 			// A call cut off because another learned the session ended

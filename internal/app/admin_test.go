@@ -2,6 +2,8 @@ package app_test
 
 import (
 	"errors"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/i-Naji/gramux/internal/app"
@@ -100,5 +102,39 @@ func TestExtrasAreCheckedAndCounted(t *testing.T) {
 	}
 	if res, err := w.svc.Admin(ctx, admin, "U1", engine.AdminOp{Op: "privacy_set", Key: "last_seen", Disallow: []string{"user:501"}}); err != nil || w.eng.LastAdmin.Disallow[0] != "user:501" {
 		t.Errorf("privacy: %+v %v", res, err)
+	}
+}
+
+// Only looking at stories and sending a sticker make sense in a chat with
+// one person; every other operation of a chat is a group's.
+func TestAGroupOperationOnAPersonIsRejected(t *testing.T) {
+	w := sendWorld(t)
+	rejected := 0
+	for _, name := range app.ChatAdminOpsForTest() {
+		op := engine.AdminOp{Op: name, Chat: "user:501", User: "user:502", Title: "x", TopicID: 5, Set: "Animals", Link: "https://t.me/+x"}
+		_, err := w.svc.Admin(ctx, admin, "U1", op)
+		if slices.Contains([]string{"stories", "sticker_send"}, name) {
+			if err != nil {
+				t.Errorf("%s in a chat with a person: %v", name, err)
+			}
+			continue
+		}
+		if app.Code(err) != "rejected" || w.eng.Calls["admin:"+name] != 0 {
+			t.Errorf("%s on a person: %v, %d calls", name, err, w.eng.Calls["admin:"+name])
+		}
+		rejected++
+	}
+	if rejected < 18 {
+		t.Errorf("only %d operations were tried", rejected)
+	}
+	// Nobody is asked to approve what cannot be done.
+	w2, f, _ := approvalWorld(t)
+	g := admin
+	g.Approve = []string{"admin"}
+	if _, err := w2.svc.Admin(ctx, g, "U1", engine.AdminOp{Op: "ban", Chat: "user:501", User: "user:502"}); app.Code(err) != "rejected" {
+		t.Errorf("a ban that waits for approval: %v", err)
+	}
+	if n, text := f.sent(); n != 0 {
+		t.Errorf("a card was sent: %s", strings.TrimSpace(text))
 	}
 }

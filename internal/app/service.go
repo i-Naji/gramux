@@ -42,6 +42,8 @@ type Service struct {
 	// bytes when that is set.
 	FilesDir string
 	MaxFile  int64
+	// ReadPDFs lets callers see the text of PDFs.
+	ReadPDFs bool
 	// Research joins channels on request. It is nil when joining is left to
 	// jobs alone.
 	Research engine.Research

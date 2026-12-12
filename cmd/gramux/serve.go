@@ -37,6 +37,7 @@ import (
 	"github.com/i-Naji/gramux/internal/mirror"
 	"github.com/i-Naji/gramux/internal/oauth"
 	"github.com/i-Naji/gramux/internal/outbox"
+	"github.com/i-Naji/gramux/internal/recovery"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 	httpapi "github.com/i-Naji/gramux/internal/transport/admin"
 	mcpapi "github.com/i-Naji/gramux/internal/transport/mcp"
@@ -154,7 +155,7 @@ func build(cfg *config.Config, getenv func(string) string, log *slog.Logger) (*i
 	svc := &app.Service{
 		Jobs: store, Accounts: cfg.Accounts(), Limits: limits, Now: time.Now,
 		Wake: inst.runner.Wake, Login: login, Research: eng, Chats: chat,
-		FilesDir: cfg.FilesDir(), MaxFile: cfg.MaxFile(),
+		FilesDir: cfg.FilesDir(), MaxFile: cfg.MaxFile(), ReadPDFs: cfg.ReadPDFs(),
 		Actions: actions.NewStoreWithRetention(db, time.Now, time.Duration(cfg.ActionDays)*24*time.Hour), Log: log,
 		Audit: audit.New(db, time.Now, time.Duration(cfg.AuditDays)*24*time.Hour),
 	}
@@ -268,7 +269,10 @@ func (i *instance) work(ctx context.Context) {
 				case <-ctx.Done():
 					return
 				case <-time.After(10 * time.Second):
-					i.svc.SweepApprovals(ctx)
+					_ = recovery.Do(i.log, "approval sweep", func() error {
+						i.svc.SweepApprovals(ctx)
+						return nil
+					})
 				}
 			}
 		}()
@@ -292,8 +296,9 @@ func (i *instance) work(ctx context.Context) {
 		go func() {
 			defer wg.Done()
 			for ctx.Err() == nil {
-				// Run returns early only when the store fails.
-				if err := i.runner.Run(ctx); err != nil {
+				// Run returns early only when the store fails or on a panic
+				// outside a step.
+				if err := recovery.Do(i.log, "job worker", func() error { return i.runner.Run(ctx) }); err != nil {
 					i.log.Error("worker stopped; restarting", "err", err)
 				}
 				select {
@@ -307,7 +312,8 @@ func (i *instance) work(ctx context.Context) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := i.live.Run(ctx, i.accounts); err != nil && ctx.Err() == nil {
+			err := recovery.Do(i.log, "account connections", func() error { return i.live.Run(ctx, i.accounts) })
+			if err != nil && ctx.Err() == nil {
 				i.log.Error("account connections stopped", "err", err)
 			}
 		}()

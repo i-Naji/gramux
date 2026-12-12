@@ -77,16 +77,13 @@ func (s *Service) ChatSend(ctx context.Context, g Grant, account, chat string, i
 		}
 		o.SendAs = in.SendAs
 	}
-	preview := strings.Join(func() []string {
+	preview := messageFacts(in.SendAs, in.Buttons) + strings.Join(func() []string {
 		var out []string
 		for _, p := range parts {
 			out = append(out, p.Text)
 		}
 		return out
 	}(), "\n\n")
-	if len(in.Buttons) > 0 {
-		preview += "\n[with buttons]"
-	}
 	if parked, err := s.park(ctx, c.g, c.a, "send", chat, in, preview); err != nil || parked != nil {
 		if parked != nil {
 			res = ActionResult{State: PendingApproval, Chat: chat, ApprovalID: parked.ID, Expires: parked.Expires}
@@ -99,15 +96,19 @@ func (s *Service) ChatSend(ctx context.Context, g Grant, account, chat string, i
 		SendAt  time.Time            `json:",omitzero"`
 		Buttons [][]engine.OutButton `json:",omitempty"`
 		Format  string               `json:",omitempty"`
-	}{in.Text, in.ReplyTo, in.SendAt, in.Buttons, in.Format}
+		SendAs  string               `json:",omitempty"`
+	}{in.Text, in.ReplyTo, in.SendAt, in.Buttons, in.Format, in.SendAs}
 	return s.journaled(ctx, g, c.a, "message", chat, in.IdempotencyKey, request, func(id int64) (ActionResult, error) {
 		// The parts go out one after another under identifiers derived from
 		// the journal's, so a retry finds the parts already sent.
 		var ids []int
 		for i, part := range parts {
-			po := engine.SendOptions{At: o.At, Entities: part.Entities}
-			if i == 0 {
-				po.ReplyTo = o.ReplyTo
+			// What was checked holds for every part; the first answers the
+			// message replied to, and the last carries the buttons.
+			po := o
+			po.Entities = part.Entities
+			if i > 0 {
+				po.ReplyTo = 0
 			}
 			if i == len(parts)-1 {
 				po.Buttons = in.Buttons
@@ -123,6 +124,19 @@ func (s *Service) ChatSend(ctx context.Context, g Grant, account, chat string, i
 		}
 		return ActionResult{MessageID: first(ids), MessageIDs: partsSent(ids, len(parts)), ScheduledFor: in.SendAt}, nil
 	})
+}
+
+// messageFacts says, a line each, what the owner has to know of a message
+// besides its text. They go before the text: a long one is cut off.
+func messageFacts(sendAs string, buttons [][]engine.OutButton) string {
+	facts := ""
+	if sendAs != "" {
+		facts += "[as " + sendAs + "]\n"
+	}
+	if len(buttons) > 0 {
+		facts += "[with buttons]\n"
+	}
+	return facts
 }
 
 // maxParts is how many messages one long text may become.

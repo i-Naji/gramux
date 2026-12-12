@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/i-Naji/gramux/internal/actions"
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/engine/fake"
 )
 
 var sender = app.Grant{Name: "sender", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeSend}, SendTo: []string{"user:502"}}
@@ -120,5 +122,74 @@ func TestASendWithNoAnswerAtAllIsUncertainUntilItsKeyIsUsedAgain(t *testing.T) {
 	again, err := w.svc.ChatSend(ctx, sender, "U1", "user:502", in)
 	if err != nil || again.State != app.ActionDone || w.eng.SentTo("user:502") != 1 {
 		t.Errorf("the same key again: %+v %v, %d copies", again, err, w.eng.SentTo("user:502"))
+	}
+}
+
+// recorded notes the options of every message it sends.
+type recorded struct {
+	*fake.Engine
+	options []engine.SendOptions
+}
+
+func (r *recorded) SendTo(ctx context.Context, a engine.Account, chat string, id int64, text string, o engine.SendOptions) (int, error) {
+	r.options = append(r.options, o)
+	return r.Engine.SendTo(ctx, a, chat, id, text, o)
+}
+
+func TestEveryPartOfAMessageGoesOutAsTheChannelAskedFor(t *testing.T) {
+	w := sendWorld(t)
+	r := &recorded{Engine: w.eng}
+	w.svc.Chats = r
+	due := w.clk.Now().Add(time.Hour)
+	in := app.ChatSendRequest{Text: strings.Repeat("a long text. ", 500), SendAs: "channel:9", ReplyTo: 4, SendAt: due, IdempotencyKey: "k"}
+	if _, err := w.svc.ChatSend(ctx, sender, "U1", "user:502", in); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.options) != 2 {
+		t.Fatalf("sent in %d parts, want 2", len(r.options))
+	}
+	for i, o := range r.options {
+		if o.SendAs != "channel:9" || !o.At.Equal(due) {
+			t.Errorf("part %d went out with %+v", i+1, o)
+		}
+	}
+	if r.options[0].ReplyTo != 4 || r.options[1].ReplyTo != 0 {
+		t.Errorf("the parts answer %d and %d, want only the first to answer 4", r.options[0].ReplyTo, r.options[1].ReplyTo)
+	}
+	// The same key with another sender is another request.
+	in.SendAs = ""
+	if _, err := w.svc.ChatSend(ctx, sender, "U1", "user:502", in); app.Code(err) != "key_reused" {
+		t.Errorf("the key of a send as a channel, used for one as the person: %v", err)
+	}
+}
+
+// The card and a client's own question cut a long text, and what else the
+// owner has to know stands before it.
+func TestWhatGoesWithAMessageIsAskedAboutBeforeItsText(t *testing.T) {
+	long := strings.Repeat("a long text. ", 100)
+	w, f, g := approvalWorld(t)
+	w.svc.ApprovalsByClient = true
+	res, err := w.svc.ChatSend(ctx, g, "U1", "user:502", app.ChatSendRequest{Text: long, SendAs: "channel:9", IdempotencyKey: "k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, card := f.sent(); !strings.Contains(card, "[as channel:9]\n"+long[:500]) {
+		t.Errorf("the card: %q", card)
+	}
+	if asked, err := w.svc.ApprovalPrompt(ctx, g, res.ApprovalID); err != nil || !strings.Contains(asked, "[as channel:9]\n"+long[:500]) {
+		t.Errorf("the client asks: %q %v", asked, err)
+	}
+
+	w, f, g = approvalWorld(t)
+	w.svc.ApprovalsByClient, w.svc.Bots = true, map[engine.Account]bool{{Tenant: "T1", User: "U1"}: true}
+	res, err = w.svc.ChatSend(ctx, g, "U1", "user:502", app.ChatSendRequest{Text: long, IdempotencyKey: "k", Buttons: [][]engine.OutButton{{{Text: "Go", Data: "go"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, card := f.sent(); !strings.Contains(card, "[with buttons]\n"+long[:500]) {
+		t.Errorf("the card: %q", card)
+	}
+	if asked, err := w.svc.ApprovalPrompt(ctx, g, res.ApprovalID); err != nil || !strings.Contains(asked, "[with buttons]\n"+long[:500]) {
+		t.Errorf("the client asks: %q %v", asked, err)
 	}
 }

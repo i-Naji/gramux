@@ -15,6 +15,7 @@ import (
 
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/pdftext"
 	"github.com/i-Naji/gramux/internal/version"
 )
 
@@ -277,20 +278,24 @@ func server(svc *app.Service, g app.Grant, choice string) *toolbox {
 		})
 	}
 	if g.Can(app.ScopeFiles) && note[viewArgs](s, "view") {
+		what := "a text file"
+		if svc.ReadPDFs {
+			what += " or PDF"
+		}
 		mcp.AddTool(s.Server, &mcp.Tool{
 			Name:        "view",
 			Title:       "Look at a message's file",
-			Description: "Shows a message's image (up to 1 MB), or the text of a text file or PDF (up to 512 KB), saving it like download.",
+			Description: "Shows a message's image (up to 1 MB), or the text of " + what + " (up to 512 KB), saving it like download.",
 			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: yes()},
 		}, func(ctx context.Context, _ *mcp.CallToolRequest, in viewArgs) (*mcp.CallToolResult, any, error) {
-			saved, err := svc.ViewFile(ctx, g, in.Account, in.Chat, in.MessageID, maxViewPDF)
+			saved, err := svc.ViewFile(ctx, g, in.Account, in.Chat, in.MessageID, pdftext.MaxInput)
 			if app.Code(err) == "file_too_large" {
 				return failed(fmt.Errorf("%w: view shows files up to 20 MB; use download for larger ones", err))
 			}
 			if err != nil {
 				return failed(err)
 			}
-			return view(saved)
+			return view(ctx, saved, svc.ReadPDFs)
 		})
 	}
 	if g.Can(app.ScopeJoin) {
@@ -414,6 +419,7 @@ func New(svc *app.Service) http.Handler {
 				}
 				s.AddReceivingMiddleware(brief(g, s.inputs))
 				s.AddReceivingMiddleware(aliases(svc, g))
+				s.AddReceivingMiddleware(contained(svc)) // last, so around all of them
 				return s.Server
 			})
 		}

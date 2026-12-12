@@ -11,7 +11,13 @@ import (
 
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/pdftext"
 )
+
+func TestMain(m *testing.M) {
+	pdftext.Hook()
+	os.Exit(m.Run())
+}
 
 func saved(t *testing.T, name, mime string, data []byte) app.SavedFile {
 	t.Helper()
@@ -23,23 +29,23 @@ func saved(t *testing.T, name, mime string, data []byte) app.SavedFile {
 }
 
 func TestViewShowsImagesAndText(t *testing.T) {
-	res, _, _ := view(saved(t, "a.png", "image/png", []byte("\\x89PNG fake")))
+	res, _, _ := view(t.Context(), saved(t, "a.png", "image/png", []byte("\\x89PNG fake")), true)
 	if len(res.Content) != 2 || res.Content[1].(*mcp.ImageContent).MIMEType != "image/png" {
 		t.Errorf("an image: %+v", res.Content)
 	}
-	res, _, _ = view(saved(t, "notes.md", "application/octet-stream", []byte("# Plan\\nship it")))
+	res, _, _ = view(t.Context(), saved(t, "notes.md", "application/octet-stream", []byte("# Plan\\nship it")), true)
 	if len(res.Content) != 2 || !strings.Contains(res.Content[1].(*mcp.TextContent).Text, "ship it") {
 		t.Errorf("a text file: %+v", res.Content)
 	}
-	res, _, _ = view(saved(t, "deck.pdf", "application/pdf", tinyPDF("Hello Gramux")))
+	res, _, _ = view(t.Context(), saved(t, "deck.pdf", "application/pdf", tinyPDF("Hello Gramux")), true)
 	if len(res.Content) != 2 || !strings.Contains(res.Content[1].(*mcp.TextContent).Text, "Hello Gramux") {
 		t.Errorf("a PDF: %+v", res.Content)
 	}
-	res, _, _ = view(saved(t, "broken.pdf", "application/pdf", []byte("%PDF-1.4 not really")))
+	res, _, _ = view(t.Context(), saved(t, "broken.pdf", "application/pdf", []byte("%PDF-1.4 not really")), true)
 	if len(res.Content) != 1 || !strings.Contains(res.Content[0].(*mcp.TextContent).Text, "could not be read") {
 		t.Errorf("a broken PDF: %+v", res.Content)
 	}
-	res, _, _ = view(saved(t, "bin.txt", "text/plain", []byte{0xff, 0xfe, 0x00}))
+	res, _, _ = view(t.Context(), saved(t, "bin.txt", "text/plain", []byte{0xff, 0xfe, 0x00}), true)
 	if len(res.Content) != 1 || !strings.Contains(res.Content[0].(*mcp.TextContent).Text, "not UTF-8") {
 		t.Errorf("not text: %+v", res.Content)
 	}
@@ -69,4 +75,13 @@ func tinyPDF(text string) []byte {
 	}
 	fmt.Fprintf(&b, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(objects)+1, xref)
 	return []byte(b.String())
+}
+
+func TestAPDFIsOnlySavedWhenItsTextIsNotWanted(t *testing.T) {
+	file := saved(t, "deck.pdf", "application/pdf", tinyPDF("Hello Gramux"))
+	res, _, _ := view(t.Context(), file, false)
+	got := res.Content[0].(*mcp.TextContent).Text
+	if res.IsError || len(res.Content) != 1 || !strings.Contains(got, file.Path) || !strings.Contains(got, "is off here (pdf_text") {
+		t.Errorf("view: %+v", got)
+	}
 }

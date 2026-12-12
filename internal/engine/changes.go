@@ -172,16 +172,22 @@ func (l *ChangeLog) page(cursor string, keep func(string) bool, limit int) (Chan
 	return out, nil
 }
 
+// look is page under the lock, with the channel that closes at the next
+// change. The lock is given back also when keep panics.
+func (l *ChangeLog) look(cursor string, keep func(string) bool, limit int) (ChangePage, <-chan struct{}, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	page, err := l.page(cursor, keep, limit)
+	return page, l.wake, err
+}
+
 // Wait returns the changes after cursor as soon as there is one the chats
 // keep accepts, or none when wait has passed.
 func (l *ChangeLog) Wait(ctx context.Context, cursor string, keep func(string) bool, wait time.Duration, limit int) (ChangePage, error) {
 	end := time.NewTimer(wait)
 	defer end.Stop()
 	for {
-		l.mu.Lock()
-		page, err := l.page(cursor, keep, limit)
-		wake := l.wake
-		l.mu.Unlock()
+		page, wake, err := l.look(cursor, keep, limit)
 		if err != nil || len(page.Changes) > 0 || page.Reset != "" || cursor == "" {
 			return page, err
 		}

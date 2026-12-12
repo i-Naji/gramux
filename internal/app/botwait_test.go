@@ -514,3 +514,33 @@ func TestAPressGoesOnWhenTelegramAnswers(t *testing.T) {
 		}
 	})
 }
+
+// A panic while Telegram has the press leaves open whether it was made. The
+// waiting call is told so, at once, and the press is not made again.
+func TestAPressThatPanicsIsAnUnknownOutcome(t *testing.T) {
+	w, _ := botWorld(t)
+	log := logged(w)
+	first, err := w.svc.BotSend(ctx, talker, "U1", shop, app.BotSend{Start: true, IdempotencyKey: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	quiet := newSilent(t, w.eng)
+	quiet.outcome = func(engine.CallbackAnswer) (engine.CallbackAnswer, error) { panic("private words") }
+	quiet.giveUp()
+	w.svc.Chats = quiet
+	m, b := find(t, first.Messages, "Help")
+	in := app.BotPress{MessageID: m.ID, Row: b.Row, Column: b.Column, Expect: "Help", IdempotencyKey: "p"}
+	within(t, 5*time.Second, func() {
+		res, err := w.svc.BotPress(ctx, talker, "U1", shop, in)
+		if err != nil || res.State != app.ActionUncertain {
+			t.Errorf("press: %+v %v", res, err)
+		}
+		// newSilent would close its channel twice if it were pressed again.
+		if res, err = w.svc.BotPress(ctx, talker, "U1", shop, in); err != nil || res.State != app.ActionUncertain {
+			t.Errorf("the same key again: %+v %v", res, err)
+		}
+	})
+	if !strings.Contains(log.String(), "private words") || !strings.Contains(log.String(), "botwait_test.go") {
+		t.Errorf("the log has no panic with its stack:\n%s", log.String())
+	}
+}

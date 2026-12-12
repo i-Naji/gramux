@@ -21,6 +21,7 @@ import (
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/gotd/state"
 	"github.com/i-Naji/gramux/internal/mirror"
+	"github.com/i-Naji/gramux/internal/recovery"
 	"github.com/i-Naji/gramux/internal/usage"
 )
 
@@ -134,7 +135,7 @@ func (l *Live) account(a engine.Account, create bool) *liveAccount {
 // was scanned; afterwards it feeds the update loop.
 func (l *Live) Updates(a engine.Account) telegram.UpdateHandler {
 	s := l.account(a, true)
-	return telegram.UpdateHandlerFunc(func(ctx context.Context, u tg.UpdatesClass) error {
+	return contained(l.log(), telegram.UpdateHandlerFunc(func(ctx context.Context, u tg.UpdatesClass) error {
 		if hasLoginToken(u) {
 			select {
 			case s.scanned <- struct{}{}:
@@ -151,6 +152,14 @@ func (l *Live) Updates(a engine.Account) telegram.UpdateHandler {
 			return nil
 		}
 		return loop.Handle(ctx, u)
+	}))
+}
+
+// contained turns a panic in an update handler, which gotd calls on its own
+// goroutines, into the handler's error.
+func contained(log *slog.Logger, next telegram.UpdateHandler) telegram.UpdateHandler {
+	return telegram.UpdateHandlerFunc(func(ctx context.Context, u tg.UpdatesClass) error {
+		return recovery.Do(log, "update", func() error { return next.Handle(ctx, u) })
 	})
 }
 
@@ -175,11 +184,25 @@ func hasLoginToken(u tg.UpdatesClass) bool {
 // Serve runs the account on one connection until the connection or ctx
 // ends. It waits for the owner to sign in if needed, then starts the update
 // loop and makes the account available to the engine. On return the account
-// is unavailable again.
+// is unavailable again. gotd calls it on a goroutine of its own, so a panic
+// is caught here and ends the connection as an error does.
 func (l *Live) Serve(ctx context.Context, a engine.Account, c Conn) error {
+	serve := l.serveUser
 	if l.isBot(a) {
-		return l.serveBot(ctx, a, c)
+		serve = l.serveBot
 	}
+	err := recovery.Do(l.log(), "connection of "+a.String(), func() error { return serve(ctx, a, c) })
+	if errors.Is(err, recovery.ErrPanic) {
+		l.Engine.Remove(a)
+		s := l.account(a, true)
+		s.mu.Lock()
+		s.updates, s.bot = nil, nil
+		s.mu.Unlock()
+	}
+	return err
+}
+
+func (l *Live) serveUser(ctx context.Context, a engine.Account, c Conn) error {
 	s := l.account(a, true)
 	st, err := c.Status(ctx)
 	if err != nil {
@@ -248,7 +271,7 @@ func (l *Live) Serve(ctx context.Context, a engine.Account, c Conn) error {
 	})
 	defer calls.Start(ctx)()
 	api := tg.NewClient(calls.Wrap(c.API().Invoker()))
-	client := &Client{Account: a, UserID: user.ID, API: api, Store: l.Store, PageSize: size, Chats: l.Chats, Light: light}
+	client := &Client{Account: a, UserID: user.ID, API: api, Store: l.Store, PageSize: size, Chats: l.Chats, Light: light, Log: l.log()}
 	if !light {
 		client.Changes = l.Engine.ChangeLog(a)
 	}
@@ -484,10 +507,17 @@ func (l *Live) Keep(ctx context.Context, a engine.Account, dial func(ctx context
 			if !l.Light[a] {
 				l.Engine.Usage.Use(ctx, a)
 			}
-			go l.watchIdle(conn, a, func() { close(idled); cancel() })
+			go func() {
+				if recovery.Do(l.log(), "idle watch", func() error {
+					l.watchIdle(conn, a, func() { close(idled); cancel() })
+					return nil
+				}) != nil {
+					cancel() // nothing else would end the connection: make it again
+				}
+			}()
 		}
 		began := time.Now()
-		err := dial(conn)
+		err := recovery.Do(l.log(), "connection of "+a.String(), func() error { return dial(conn) })
 		cancel()
 		if ctx.Err() != nil {
 			return

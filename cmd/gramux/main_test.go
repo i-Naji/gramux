@@ -5,15 +5,18 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"testing"
 
 	"github.com/i-Naji/gramux/internal/config"
+	"github.com/i-Naji/gramux/internal/jobs"
 )
 
 func TestTheDemoShowsACompleteAPartialAndAFailedDelivery(t *testing.T) {
@@ -203,5 +206,18 @@ func TestQuickstartFromFreshConfig(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `"name":"read"`) || !strings.Contains(out.String(), `"messages":[`) {
 		t.Fatal(out.String())
+	}
+}
+
+// A worker that panics outside a job's step is started again after a pause,
+// and the rest of the service goes on.
+func TestAPanicInTheWorkerDoesNotEndTheService(t *testing.T) {
+	var log bytes.Buffer
+	i := &instance{log: slog.New(slog.NewTextHandler(&log, nil)), runner: &jobs.Runner{}} // no store: claiming a job panics
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	i.work(ctx)
+	if n := strings.Count(log.String(), "msg=panic"); n != 1 {
+		t.Errorf("%d panics in the log, want one and then a pause:\n%s", n, log.String())
 	}
 }

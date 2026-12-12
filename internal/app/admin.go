@@ -18,9 +18,10 @@ const ScopeAdmin = "admin"
 
 // adminOp says what an admin operation touches.
 type adminOp struct {
-	chat  bool // acts on Chat, which must be on the send list
-	user  bool // names a person in User
-	write bool // changes something
+	chat   bool // acts on Chat, which must be on the send list
+	person bool // Chat may be a chat with one person; otherwise it is a group or channel
+	user   bool // names a person in User
+	write  bool // changes something
 }
 
 var adminOps = map[string]adminOp{
@@ -30,7 +31,7 @@ var adminOps = map[string]adminOp{
 	"group_create": {write: true}, "profile_set": {write: true}, "sessions": {}, "session_end": {write: true},
 	"privacy": {}, "privacy_set": {write: true},
 	"stickers": {}, "stars": {}, "gifts": {}, "story_post": {write: true},
-	"stories": {chat: true}, "boosts": {chat: true}, "sticker_send": {chat: true, write: true},
+	"stories": {chat: true, person: true}, "boosts": {chat: true}, "sticker_send": {chat: true, person: true, write: true},
 	"edit": {chat: true, write: true}, "members": {chat: true}, "invite_create": {chat: true, write: true},
 	"invites": {chat: true}, "invite_revoke": {chat: true, write: true}, "join_requests": {chat: true},
 	"join_approve": {chat: true, user: true, write: true}, "join_decline": {chat: true, user: true, write: true},
@@ -123,6 +124,8 @@ func (s *Service) Admin(ctx context.Context, g Grant, account string, op engine.
 func checkAdmin(g Grant, op engine.AdminOp, info adminOp) error {
 	isPerson := func(id string) bool { return strings.HasPrefix(id, "user:") && chatID.MatchString(id) }
 	switch {
+	case info.chat && !info.person && isPerson(op.Chat):
+		return fmt.Errorf("%w: %s works in groups and channels, not in a chat with a person", engine.ErrRejected, op.Op)
 	case info.user && !isPerson(op.User):
 		return bad("user", "is a person, such as user:123")
 	case op.Op == "contact_add" && op.Phone == "" && !isPerson(op.User):

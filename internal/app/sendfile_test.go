@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"os"
@@ -10,6 +11,8 @@ import (
 
 	"github.com/i-Naji/gramux/internal/actions"
 	"github.com/i-Naji/gramux/internal/app"
+	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/engine/fake"
 )
 
 var filer = app.Grant{Name: "filer", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeSend, app.ScopeFiles, app.ScopeRead},
@@ -181,5 +184,21 @@ func TestAFileThatChangedIsNotSent(t *testing.T) {
 	}
 	if _, err := w.svc.ChatSendFile(ctx, filer, "U1", "user:502", app.FileSendRequest{Path: "notes.txt", IdempotencyKey: "n"}); app.Code(err) != "key_reused" {
 		t.Errorf("another text under the same key: %v", err)
+	}
+}
+
+// clumsy panics while it uploads.
+type clumsy struct{ *fake.Engine }
+
+func (clumsy) Upload(context.Context, engine.Account, string, engine.OutFile) (engine.Upload, error) {
+	panic("odd file")
+}
+
+func TestAnUploadThatPanicsSendsNothing(t *testing.T) {
+	w := sendWorld(t)
+	w.svc.Chats = clumsy{w.eng}
+	_, err := w.svc.ChatSendFile(ctx, filer, "U1", "user:502", app.FileSendRequest{Data: "eA==", Name: "a.txt", IdempotencyKey: "r"})
+	if app.Code(err) != "not_sent" || w.eng.SentTo("user:502") != 0 {
+		t.Errorf("send: %v", err)
 	}
 }

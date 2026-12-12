@@ -20,6 +20,7 @@ import (
 
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/media"
+	"github.com/i-Naji/gramux/internal/recovery"
 )
 
 // Limits of a sent file.
@@ -262,8 +263,15 @@ func (s *Service) uploads(a engine.Account, chat string, files ...engine.OutFile
 		group, ctx := errgroup.WithContext(ctx)
 		group.SetLimit(uploadsAtOnce)
 		for i, f := range files {
-			group.Go(func() (err error) {
-				got[i], err = s.writer(a).Upload(ctx, a, chat, f)
+			group.Go(func() error {
+				err := recovery.Do(s.Log, "upload", func() (err error) {
+					got[i], err = s.writer(a).Upload(ctx, a, chat, f)
+					return err
+				})
+				if errors.Is(err, recovery.ErrPanic) {
+					// The message comes after its files.
+					err = fmt.Errorf("%w: %w", engine.ErrNotSent, err)
+				}
 				return err
 			})
 		}

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gotd/td/bin"
@@ -220,4 +221,112 @@ func TestFilePartsAreNotHeldToTheGeneralPace(t *testing.T) {
 	if took := time.Since(began); took < 900*time.Millisecond {
 		t.Errorf("three other calls at 2 a second took %s", took)
 	}
+}
+
+// A failure on Telegram's side does not say whether the request was carried
+// out. Only what may be carried out twice is asked again: reads, the parts
+// of a file, and sends that Telegram knows by their identifier.
+func TestOnlyWhatMayHappenTwiceIsAskedAgainAfterAServerError(t *testing.T) {
+	peer := &tg.InputPeerUser{UserID: 1}
+	for _, c := range []struct {
+		name string
+		call func(api *tg.Client) error
+		want int
+	}{
+		{"a history", func(api *tg.Client) error {
+			_, err := api.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{Peer: peer})
+			return err
+		}, 4},
+		{"missed updates", func(api *tg.Client) error {
+			_, err := api.UpdatesGetDifference(ctx, &tg.UpdatesGetDifferenceRequest{})
+			return err
+		}, 4},
+		{"a part of a file", func(api *tg.Client) error {
+			_, err := api.UploadSaveFilePart(ctx, &tg.UploadSaveFilePartRequest{FileID: 1})
+			return err
+		}, 4},
+		{"a part of a big file", func(api *tg.Client) error {
+			_, err := api.UploadSaveBigFilePart(ctx, &tg.UploadSaveBigFilePartRequest{FileID: 1})
+			return err
+		}, 4},
+		{"a message", func(api *tg.Client) error {
+			_, err := api.MessagesSendMessage(ctx, &tg.MessagesSendMessageRequest{Peer: peer, RandomID: 7})
+			return err
+		}, 4},
+		{"an album", func(api *tg.Client) error {
+			_, err := api.MessagesSendMultiMedia(ctx, &tg.MessagesSendMultiMediaRequest{Peer: peer, MultiMedia: []tg.InputSingleMedia{{Media: &tg.InputMediaEmpty{}, RandomID: 7}}})
+			return err
+		}, 4},
+		{"a new group", func(api *tg.Client) error {
+			_, err := api.MessagesCreateChat(ctx, &tg.MessagesCreateChatRequest{Title: "x"})
+			return err
+		}, 1},
+		{"a new channel", func(api *tg.Client) error {
+			_, err := api.ChannelsCreateChannel(ctx, &tg.ChannelsCreateChannelRequest{Title: "x"})
+			return err
+		}, 1},
+		{"a new invite link", func(api *tg.Client) error {
+			_, err := api.MessagesExportChatInvite(ctx, &tg.MessagesExportChatInviteRequest{Peer: peer})
+			return err
+		}, 1},
+		{"a new contact", func(api *tg.Client) error {
+			_, err := api.ContactsImportContacts(ctx, []tg.InputPhoneContact{{Phone: "1"}})
+			return err
+		}, 1},
+		{"a message without an identifier", func(api *tg.Client) error {
+			_, err := api.MessagesSendMessage(ctx, &tg.MessagesSendMessageRequest{Peer: peer})
+			return err
+		}, 1},
+		{"a press", func(api *tg.Client) error {
+			_, err := api.MessagesGetBotCallbackAnswer(ctx, &tg.MessagesGetBotCallbackAnswerRequest{Peer: peer})
+			return err
+		}, 1},
+	} {
+		for _, kind := range []string{"INTERNAL", "WORKER_BUSY_TOO_LONG_RETRY"} {
+			t.Run(c.name+" "+kind, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					if kind != "INTERNAL" && c.want > 1 {
+						return // how often a busy server is asked again is the waiter's matter
+					}
+					asked := 0
+					calls := gotd.NewCalls(gotd.DefaultLimits())
+					stop := calls.Start(t.Context())
+					err := c.call(tg.NewClient(calls.Wrap(telegram.InvokeFunc(func(context.Context, bin.Encoder, bin.Decoder) error {
+						asked++
+						return tgerr.New(500, kind)
+					}))))
+					stop()
+					synctest.Wait()
+					if !tgerr.Is(err, kind) {
+						t.Errorf("the answer was lost: %v", err)
+					}
+					if asked != c.want {
+						t.Errorf("asked %d times, want %d", asked, c.want)
+					}
+				})
+			})
+		}
+	}
+}
+
+// What is not asked again after a server error still waits out a short
+// flood wait: Telegram did nothing with the request it refused.
+func TestACreationStillWaitsOutAFloodWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		asked := 0
+		calls := gotd.NewCalls(gotd.DefaultLimits())
+		stop := calls.Start(t.Context())
+		api := calls.Wrap(telegram.InvokeFunc(func(context.Context, bin.Encoder, bin.Decoder) error {
+			if asked++; asked == 1 {
+				return tgerr.New(420, "FLOOD_WAIT_2")
+			}
+			return nil
+		}))
+		err := api.Invoke(ctx, &tg.MessagesCreateChatRequest{Title: "x"}, nil)
+		stop()
+		synctest.Wait()
+		if err != nil || asked != 2 {
+			t.Errorf("asked %d times: %v", asked, err)
+		}
+	})
 }

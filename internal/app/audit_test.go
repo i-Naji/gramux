@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -8,6 +9,9 @@ import (
 
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/audit"
+	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/engine/fake"
+	"github.com/i-Naji/gramux/internal/jobs"
 )
 
 func auditWorld(t *testing.T) *world {
@@ -95,5 +99,42 @@ func TestOldEntriesArePruned(t *testing.T) {
 	}
 	if !strings.HasPrefix(list[0].Action, "chat") {
 		t.Errorf("kept: %+v", list[0])
+	}
+}
+
+// failing panics on a send and on a press.
+type failing struct{ *fake.Engine }
+
+func (failing) SendTo(context.Context, engine.Account, string, int64, string, engine.SendOptions) (int, error) {
+	panic("odd chat")
+}
+
+func TestAWriteThatPanicsIsNotOnRecordAsDone(t *testing.T) {
+	w := auditWorld(t)
+	log := logged(w)
+	w.svc.Chats = failing{w.eng}
+	survive := func(f func()) {
+		defer func() {
+			if recover() == nil {
+				t.Error("nothing panicked")
+			}
+		}()
+		f()
+	}
+	survive(func() {
+		_, _ = w.svc.ChatSend(ctx, sender, "U1", "user:502", app.ChatSendRequest{Text: "x", IdempotencyKey: "k"})
+	})
+	own, err := w.svc.AuditOwn(ctx, sender, app.AuditQuery{})
+	if err != nil || len(own.Entries) != 1 || own.Entries[0].Outcome != "internal" {
+		t.Errorf("the audit has %+v %v", own.Entries, err)
+	}
+	if !strings.Contains(log.String(), "outcome=internal") {
+		t.Errorf("the log:\n%s", log.String())
+	}
+	// Research has audit lines of its own.
+	w.svc.Jobs = &jobs.Store{} // no database: creating a job panics
+	survive(func() { _, _, _ = w.svc.Start(ctx, owner, w.base()) })
+	if own, err = w.svc.AuditOwn(ctx, owner, app.AuditQuery{}); err != nil || len(own.Entries) != 1 || own.Entries[0].Outcome != "internal" {
+		t.Errorf("the audit of a research start has %+v %v", own.Entries, err)
 	}
 }

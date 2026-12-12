@@ -374,6 +374,9 @@ func (e *Engine) groupCreate(ctx context.Context, c *Client, op engine.AdminOp) 
 }
 
 func (e *Engine) chatAdmin(ctx context.Context, c *Client, in tg.InputPeerClass, op engine.AdminOp) (engine.AdminResult, error) {
+	if _, person := in.(*tg.InputPeerUser); person && op.Op != "stories" && op.Op != "sticker_send" {
+		return engine.AdminResult{}, fmt.Errorf("%w: %s works in groups and channels, not in a chat with a person", engine.ErrRejected, op.Op)
+	}
 	channel, isChannel := channelOf(in)
 	needChannel := func() error {
 		if !isChannel {
@@ -514,7 +517,10 @@ func (e *Engine) chatAdmin(ctx context.Context, c *Client, in tg.InputPeerClass,
 			if op.Op == "unban" {
 				return engine.AdminResult{}, fmt.Errorf("%w: a basic group has no ban list", engine.ErrRejected)
 			}
-			ch := in.(*tg.InputPeerChat)
+			ch, isGroup := in.(*tg.InputPeerChat)
+			if !isGroup {
+				return engine.AdminResult{}, fmt.Errorf("%w: %s works in groups and channels", engine.ErrRejected, op.Op)
+			}
 			_, err = c.API.MessagesDeleteChatUser(ctx, &tg.MessagesDeleteChatUserRequest{ChatID: ch.ChatID, UserID: u})
 			return done("removed", err)
 		}
@@ -638,7 +644,7 @@ func (e *Engine) chatAdmin(ctx context.Context, c *Client, in tg.InputPeerClass,
 		req := &tg.MessagesCreateForumTopicRequest{Peer: in, Title: op.Title, RandomID: randomID()}
 		res, err := c.API.MessagesCreateForumTopic(ctx, req)
 		if err != nil {
-			return done("", err)
+			return engine.AdminResult{}, sendErr(err)
 		}
 		out := engine.AdminResult{Done: "created", Chat: op.Chat}
 		if u, ok := res.(*tg.Updates); ok {

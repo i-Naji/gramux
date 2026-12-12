@@ -14,6 +14,7 @@ import (
 	"github.com/i-Naji/gramux/internal/chats"
 	"github.com/i-Naji/gramux/internal/engine/gotd/state"
 	"github.com/i-Naji/gramux/internal/mirror"
+	"github.com/i-Naji/gramux/internal/recovery"
 )
 
 // RunOptions holds fault-injection points for the update loop. Production
@@ -86,6 +87,7 @@ func (c *Client) StartUpdates(ctx context.Context, m *mirror.Mirror, opt RunOpti
 	if opt.WrapHandler != nil {
 		handler = opt.WrapHandler(handler)
 	}
+	handler = contained(c.Log, handler)
 	var storage updates.StateStorage = c.Store
 	if opt.WrapStorage != nil {
 		storage = opt.WrapStorage(storage)
@@ -97,20 +99,23 @@ func (c *Client) StartUpdates(ctx context.Context, m *mirror.Mirror, opt RunOpti
 		UserAccessHasher: c.Store,
 		StopOnApplyError: true,
 		OnTooLong: func() {
-			c.lost("", "too_long")
-			// What happened in between is not replayed. The chat list is
-			// read again on its next use.
-			if c.Chats != nil {
-				if err := c.Chats.MarkStale(runCtx, c.UserID); err != nil {
-					u.fail(fmt.Errorf("mark the chat list for reloading: %w", err))
+			if err := recovery.Do(c.Log, "update gap", func() error {
+				c.lost("", "too_long")
+				if c.Chats == nil {
+					return nil
 				}
+				// What happened in between is not replayed. The chat list is
+				// read again on its next use.
+				return c.Chats.MarkStale(runCtx, c.UserID)
+			}); err != nil {
+				u.fail(fmt.Errorf("mark the chat list for reloading: %w", err))
 			}
 		},
 		OnChannelGap: func(g updates.ChannelGap) {
 			// The callback cannot return an error. If the mark cannot be
 			// stored, stop without a clean end so the next start marks
 			// everything.
-			if err := u.gap(runCtx, ingest, m, g); err != nil {
+			if err := recovery.Do(c.Log, "update gap", func() error { return u.gap(runCtx, ingest, m, g) }); err != nil {
 				u.fail(fmt.Errorf("record update gap of channel %d: %w", g.ChannelID, err))
 			}
 		},
@@ -138,9 +143,11 @@ func (c *Client) StartUpdates(ctx context.Context, m *mirror.Mirror, opt RunOpti
 	started := make(chan struct{})
 	go func() {
 		defer close(u.done)
-		err := u.mgr.Run(runCtx, c.API, c.UserID, updates.AuthOptions{
-			IsBot:   opt.IsBot,
-			OnStart: func(context.Context) { close(started) },
+		err := recovery.Do(c.Log, "update loop", func() error {
+			return u.mgr.Run(runCtx, c.API, c.UserID, updates.AuthOptions{
+				IsBot:   opt.IsBot,
+				OnStart: func(context.Context) { close(started) },
+			})
 		})
 		u.mu.Lock()
 		defer u.mu.Unlock()

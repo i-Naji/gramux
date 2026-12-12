@@ -6,12 +6,14 @@ import (
 	"github.com/i-Naji/gramux/internal/testkit"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/botstore"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/engine/fake"
 )
 
 var ownerBot = engine.Account{Tenant: "T1", User: "mybot"}
@@ -171,4 +173,39 @@ func TestAnAlertReachesTheOwner(t *testing.T) {
 	if !strings.Contains(text, "money") || !strings.Contains(text, "Your invoice") || !strings.Contains(text, "https://t.me/c/7/9") || strings.Contains(text, "lunch") {
 		t.Errorf("alert: %q", text)
 	}
+}
+
+// stumbling panics on the first look at its change feed.
+type stumbling struct {
+	*fake.Engine
+	looks atomic.Int32
+}
+
+func (s *stumbling) Changes(ctx context.Context, a engine.Account, cursor string, keep func(string) bool, wait time.Duration, limit int) (engine.ChangePage, error) {
+	if s.looks.Add(1) == 1 {
+		panic("odd change")
+	}
+	return s.Engine.Changes(ctx, a, cursor, keep, wait, limit)
+}
+
+func TestAlertsGoOnAfterAPanic(t *testing.T) {
+	w, f := ownerWorld(t)
+	e := &stumbling{Engine: w.eng}
+	w.svc.Chats = e
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan struct{})
+	began := time.Now()
+	go func() {
+		w.svc.RunAlerts(ctx, []app.AlertRule{{Name: "all", Account: engine.Account{Tenant: "T1", User: "U1"}, Chats: []string{"*"}}}, slog.New(slog.DiscardHandler))
+		close(done)
+	}()
+	testkit.Eventually(t, "the feed was read again", func() bool { return e.looks.Load() >= 3 })
+	if took := time.Since(began); took < time.Second {
+		t.Errorf("read again after %s, without a pause", took)
+	}
+	w.eng.Log.Add(engine.Change{Kind: engine.ChangeNew, Chat: "chat:601", Message: &engine.ChatMessage{ID: 3, Text: "lunch?"}})
+	testkit.Eventually(t, "the alert was sent", func() bool { n, _ := f.sent(); return n == 1 })
+	cancel()
+	<-done
 }

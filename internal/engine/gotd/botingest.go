@@ -13,6 +13,7 @@ import (
 	"github.com/i-Naji/gramux/internal/botstore"
 	"github.com/i-Naji/gramux/internal/chats"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/recovery"
 )
 
 // botIngest keeps what a bot receives, in the order the update loop applies
@@ -30,7 +31,7 @@ func (b botIngest) Handle(ctx context.Context, u tg.UpdatesClass) error {
 		st.last.Store(time.Now().Unix())
 	}
 	if b.l.BotStore != nil {
-		if err := b.keep(ctx, u); err != nil {
+		if err := recovery.Do(b.l.log(), "bot update", func() error { return b.keep(ctx, u) }); err != nil {
 			b.l.log().Error("bot message not kept", "account", b.a.String(), "err", err)
 		}
 	}
@@ -156,7 +157,12 @@ func (b botIngest) press(ctx context.Context, bot *botState, ents entities, q *t
 		case strings.HasPrefix(p.Data, "apv:"):
 			// An approval card: decided by the service, never shown to agents.
 			if hook := b.l.OnApprovalPress; hook != nil {
-				go hook(context.WithoutCancel(ctx), b.a, p)
+				go func() {
+					_ = recovery.Do(b.l.log(), "approval press", func() error {
+						hook(context.WithoutCancel(ctx), b.a, p)
+						return nil
+					})
+				}()
 			}
 		default:
 			if err := b.l.BotStore.KeepPress(ctx, b.a, p); err != nil {
@@ -174,7 +180,10 @@ func (b botIngest) press(ctx context.Context, bot *botState, ents entities, q *t
 	go func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		if _, err := bot.api.MessagesSetBotCallbackAnswer(ctx, answer); err != nil {
+		if err := recovery.Do(b.l.log(), "press answer", func() error {
+			_, err := bot.api.MessagesSetBotCallbackAnswer(ctx, answer)
+			return err
+		}); err != nil {
 			b.l.log().Warn("button press not answered", "account", b.a.String(), "err", err)
 		}
 	}()

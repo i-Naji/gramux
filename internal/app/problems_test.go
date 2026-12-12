@@ -25,7 +25,7 @@ func TestAProblemSaysWhatToDoNext(t *testing.T) {
 		{fmt.Errorf("x: %w", engine.FloodWait{Wait: 1500 * time.Millisecond, Reason: "SLOWMODE_WAIT"}), "flood_wait", "SLOWMODE_WAIT", "wait 2 s", 2, ""},
 		{fmt.Errorf("x: %w", &engine.Refusal{Kind: engine.ErrDenied, Reason: "CHAT_WRITE_FORBIDDEN"}), "denied", "CHAT_WRITE_FORBIDDEN", "do not retry", 0, ""},
 		{&engine.Refusal{Kind: engine.ErrLimited, Reason: "PEER_FLOOD"}, "limited", "PEER_FLOOD", "do not retry", 0, ""},
-		{&engine.Refusal{Kind: engine.ErrUnavailable, Reason: "INTERNAL"}, "unavailable", "INTERNAL", "try again", 0, ""},
+		{&engine.Refusal{Kind: engine.ErrUnavailable, Reason: "INTERNAL"}, "unavailable", "INTERNAL", "may have been made: look before asking again", 0, ""},
 		{&engine.Refusal{Kind: engine.ErrRejected, Reason: "MESSAGE_AUTHOR_REQUIRED"}, "rejected", "MESSAGE_AUTHOR_REQUIRED", "do not repeat", 0, ""},
 		{&app.InputError{Field: "q", Problem: "is required"}, "invalid_request", "", "correct", 0, "q"},
 		{fmt.Errorf("x: %w", engine.ErrUnknownCursor), "invalid_request", "", "correct", 0, "cursor"},
@@ -43,7 +43,7 @@ func TestAProblemSaysWhatToDoNext(t *testing.T) {
 	}
 	// Internals are not shown.
 	p := app.Explain(errors.New("dial tcp 10.0.0.7:443: connection refused"))
-	if p.Code != "internal" || strings.Contains(p.Text(), "10.0.0.7") {
+	if p.Code != "internal" || !strings.Contains(p.Action, "may have been made: look before asking again") || strings.Contains(p.Text(), "10.0.0.7") {
 		t.Errorf("an internal failure: %+v", p)
 	}
 	text := app.Explain(engine.FloodWait{Wait: 42 * time.Second, Reason: "FLOOD_WAIT"}).Text()

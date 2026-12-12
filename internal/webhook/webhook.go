@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/recovery"
 )
 
 // Hook is one webhook.
@@ -111,13 +112,12 @@ func (r *Runner) run(ctx context.Context, h Hook) {
 		pause = min(2*pause, time.Minute)
 	}
 	cursor := ""
-	for ctx.Err() == nil {
+	// The cursor moves on only once its changes are delivered, so a round
+	// that fails, or panics, is made again.
+	round := func() error {
 		page, err := r.Feed.Changes(ctx, h.Account, cursor, h.keeps, wait, 100)
 		if err != nil {
-			if ctx.Err() == nil {
-				failed("cannot read changes", err)
-			}
-			continue
+			return err
 		}
 		id := h.Name + "/" + cursor
 		if cursor == "" {
@@ -137,11 +137,17 @@ func (r *Runner) run(ctx context.Context, h Hook) {
 				break
 			}
 			if ctx.Err() != nil {
-				return
+				return err
 			}
 			failed("delivery failed", err)
 		}
 		cursor, pause = page.Cursor, first
+		return nil
+	}
+	for ctx.Err() == nil {
+		if err := recovery.Do(r.Log, "webhook "+h.Name, round); err != nil && ctx.Err() == nil {
+			failed("cannot read changes", err)
+		}
 	}
 }
 

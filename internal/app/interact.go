@@ -15,6 +15,7 @@ import (
 
 	"github.com/i-Naji/gramux/internal/actions"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/recovery"
 )
 
 // ScopeInteract allows an account to talk to the bots on the grant's list:
@@ -278,9 +279,20 @@ func (w *watch) poll(ctx context.Context, left time.Duration, read func() ([]eng
 	}
 }
 
+// orPanic is err, or recovery.ErrPanic when a call ends without an error
+// because it panicked. Calls are recorded by deferred functions, which run
+// then too, and a call that broke off is not on record as done.
+func orPanic(err error) error {
+	if err == nil && recovery.UnderWay() {
+		return recovery.ErrPanic
+	}
+	return err
+}
+
 // record writes the log line of one call: who, on which account, what, and
 // how it ended. It carries no text of any message.
 func (s *Service) record(what string, g Grant, a engine.Account, began time.Time, err error, attrs ...any) {
+	err = orPanic(err)
 	s.audit(what, g, a, err, attrs...)
 	if s.Log == nil {
 		return
@@ -665,7 +677,12 @@ func (s *Service) BotPress(ctx context.Context, g Grant, account, bot string, in
 	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pressLimit)
 	go func() {
 		defer cancel()
-		ans, err := s.Chats.PressButton(pctx, a, name, in.MessageID, in.Row, in.Column, in.Expect)
+		var ans engine.CallbackAnswer
+		// A panic counts as an unknown outcome, like a lost answer.
+		err := recovery.Do(s.Log, "bot press", func() (err error) {
+			ans, err = s.Chats.PressButton(pctx, a, name, in.MessageID, in.Row, in.Column, in.Expect)
+			return err
+		})
 		mu.Lock()
 		if left != "" && err != nil {
 			late(left, err)

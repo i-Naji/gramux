@@ -590,9 +590,13 @@ func (s *Service) ApprovalPrompt(ctx context.Context, g Grant, id string) (strin
 		return "", err
 	}
 	what := r.Payload
-	var p struct{ Text, Caption string }
+	var p struct {
+		Text, Caption string
+		SendAs        string `json:"send_as"`
+		Buttons       [][]engine.OutButton
+	}
 	if json.Unmarshal([]byte(r.Payload), &p) == nil && (p.Text != "" || p.Caption != "") {
-		what = p.Text + p.Caption
+		what = messageFacts(p.SendAs, p.Buttons) + p.Text + p.Caption
 	}
 	if rs := []rune(what); len(rs) > 600 {
 		what = string(rs[:600]) + "…"
