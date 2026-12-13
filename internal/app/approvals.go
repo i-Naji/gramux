@@ -93,18 +93,18 @@ func cardRandomID(id string) int64 {
 // HandlePress takes a press of a button on one of the service's own cards: an
 // approval card, which the approval bot shows, or a consent card, which the
 // owner bot shows. Only a press by the person paired with the bot that shows it
-// counts. A wrong nonce, or a request that is decided already, changes nothing.
-func (s *Service) HandlePress(ctx context.Context, bot engine.Account, p botstore.Press) {
+// counts. A wrong nonce, or a request that is decided already, changes nothing. An
+// error means that the press was not taken, because the service stops.
+func (s *Service) HandlePress(ctx context.Context, bot engine.Account, p botstore.Press) error {
 	// The owner's decision and what it starts are one write.
 	ctx, end, err := s.Work.Write(ctx)
 	if err != nil {
-		s.logWarn("press on a card not taken: the service is stopping", "bot", bot.String())
-		return
+		return err
 	}
 	defer end()
 	data, ok := strings.CutPrefix(p.Data, engine.ApprovalPrefix)
 	if !ok || s.BotStore == nil || s.BotWriter == nil {
-		return
+		return nil
 	}
 	parts := strings.Split(data, ":")
 	approves := len(parts) == 3 && (parts[0] == "y" || parts[0] == "n")
@@ -112,25 +112,28 @@ func (s *Service) HandlePress(ctx context.Context, bot engine.Account, p botstor
 	case approves && s.Approvals != nil && bot == s.ApprovalBots[bot.Tenant]:
 	case !approves && bot == s.OwnerBots[bot.Tenant]:
 	default:
-		return
+		return nil
 	}
 	owner, paired, err := s.BotStore.Owner(ctx, bot)
-	if err != nil || !paired || p.FromID != owner {
-		s.logWarn("press on a card ignored: not the owner", "from", p.FromID, "err", err)
-		return
+	if err != nil {
+		return err
+	}
+	if !paired || p.FromID != owner {
+		s.logWarn("press on a card ignored: not the owner", "from", p.FromID)
+		return nil
 	}
 	if !approves {
 		s.consentPress(ctx, bot, owner, p, parts)
-		return
+		return nil
 	}
 	r, err := s.Approvals.Get(ctx, parts[1])
 	if err != nil && !errors.Is(err, approval.ErrNotFound) {
 		s.answerLost(ctx, bot, owner, err)
-		return
+		return nil
 	}
 	if err != nil || r.Tenant != bot.Tenant || subtle.ConstantTimeCompare([]byte(r.Nonce), []byte(parts[2])) != 1 {
 		s.logWarn("approval press ignored: unknown request or nonce", "approval", parts[1])
-		return
+		return nil
 	}
 	noCard := r.CardMessage == 0
 	if noCard {
@@ -141,14 +144,15 @@ func (s *Service) HandlePress(ctx context.Context, bot engine.Account, p botstor
 		if r.Reason == approval.AskedAgain || noCard && r.State == approval.Failed {
 			s.editCard(ctx, r, cardOf(r)) // nobody told the owner yet
 		}
-		return
+		return nil
 	}
 	carry, err := s.decide(ctx, r, parts[0] == "y", time.Time{})
 	if err != nil {
 		s.answerLost(ctx, bot, owner, err)
-		return
+		return nil
 	}
 	carry(ctx)
+	return nil
 }
 
 // answerLost tells the owner that a press had no effect because of a fault. The

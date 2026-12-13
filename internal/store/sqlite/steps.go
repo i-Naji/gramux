@@ -452,6 +452,47 @@ ALTER TABLE chat_load_state ADD COLUMN stale_gen INTEGER NOT NULL DEFAULT 0;
 	return err
 }
 
+// botUpdatesOnce lets what a bot receives come again without being stored twice,
+// keeps what was deleted, and the presses on approval cards until they are
+// taken. Cursors into the two tables that are made anew never go back.
+func botUpdatesOnce(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+CREATE TABLE bot_press_new (
+	id INTEGER PRIMARY KEY AUTOINCREMENT, tenant TEXT NOT NULL, account TEXT NOT NULL, chat TEXT NOT NULL, msg_id INTEGER NOT NULL,
+	from_id TEXT NOT NULL, from_name TEXT NOT NULL DEFAULT '', data TEXT NOT NULL, at INTEGER NOT NULL,
+	once TEXT NOT NULL DEFAULT ''
+);
+INSERT INTO bot_press_new (id, tenant, account, chat, msg_id, from_id, from_name, data, at)
+	SELECT id, tenant, account, chat, msg_id, from_id, from_name, data, at FROM bot_press ORDER BY id;
+DROP TABLE bot_press;
+ALTER TABLE bot_press_new RENAME TO bot_press;
+CREATE INDEX bot_press_chat ON bot_press (tenant, account, chat, id);
+CREATE UNIQUE INDEX bot_press_once ON bot_press (tenant, account, once) WHERE once <> '';
+CREATE TABLE bot_event_new (
+	id INTEGER PRIMARY KEY AUTOINCREMENT, tenant TEXT NOT NULL, account TEXT NOT NULL, kind TEXT NOT NULL, chat TEXT NOT NULL DEFAULT '',
+	from_id TEXT NOT NULL DEFAULT '', from_name TEXT NOT NULL DEFAULT '', data TEXT NOT NULL DEFAULT '',
+	query_id TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL, once TEXT NOT NULL DEFAULT ''
+);
+INSERT INTO bot_event_new (id, tenant, account, kind, chat, from_id, from_name, data, query_id, at)
+	SELECT id, tenant, account, kind, chat, from_id, from_name, data, query_id, at FROM bot_event ORDER BY id;
+DROP TABLE bot_event;
+ALTER TABLE bot_event_new RENAME TO bot_event;
+CREATE INDEX bot_event_account ON bot_event (tenant, account, id);
+CREATE UNIQUE INDEX bot_event_once ON bot_event (tenant, account, kind, chat, from_id, once) WHERE once <> '';
+CREATE INDEX bot_event_query ON bot_event (tenant, account, query_id) WHERE query_id <> '';
+CREATE TABLE bot_approval_press (
+	id INTEGER PRIMARY KEY AUTOINCREMENT, tenant TEXT NOT NULL, account TEXT NOT NULL, chat TEXT NOT NULL, msg_id INTEGER NOT NULL,
+	from_id TEXT NOT NULL, from_name TEXT NOT NULL DEFAULT '', data TEXT NOT NULL, at INTEGER NOT NULL, once TEXT NOT NULL,
+	UNIQUE (tenant, account, once)
+);
+CREATE TABLE bot_deleted (
+	tenant TEXT NOT NULL, account TEXT NOT NULL, chat TEXT NOT NULL, msg_id INTEGER NOT NULL, at INTEGER NOT NULL,
+	PRIMARY KEY (tenant, account, chat, msg_id)
+) WITHOUT ROWID;
+`)
+	return err
+}
+
 func hasTable(tx *sql.Tx, table string) (has bool, err error) {
 	err = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)`, table).Scan(&has)
 	return has, err

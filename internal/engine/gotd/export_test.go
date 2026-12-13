@@ -3,6 +3,7 @@ package gotd
 import (
 	"context"
 
+	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
 
 	"github.com/i-Naji/gramux/internal/engine"
@@ -27,3 +28,9 @@ func RecordForTest(c *Client, u *tg.Updates) {
 
 // KeepLoopForTest makes the client take a loop for the running one.
 func KeepLoopForTest(c *Client, u *Updates) { c.loop.Store(u) }
+
+// HandleBotUpdateForTest is the whole step of the update loop: an error keeps
+// the checkpoint where it is.
+func HandleBotUpdateForTest(ctx context.Context, l *Live, a engine.Account, u tg.UpdatesClass) error {
+	return botIngest{l: l, a: a, next: telegram.UpdateHandlerFunc(func(context.Context, tg.UpdatesClass) error { return nil })}.Handle(ctx, u)
+}

@@ -122,3 +122,26 @@ func TestOwnerAndRetention(t *testing.T) {
 		t.Errorf("after the retention: %+v", ms)
 	}
 }
+
+// A bot's own write is put on record after Telegram has answered. Its deletion
+// or a later edit can be on record before.
+func TestALateWriteUndoesNothing(t *testing.T) {
+	s, _, now := open(t)
+	keep := func(id int, text string, edited time.Time) {
+		m := msg(id, *now, text)
+		m.Edited = edited
+		if err := s.Keep(ctx, bot, []botstore.Incoming{{Chat: "user:42", Msg: m}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Delete(ctx, bot, "", []int{1}); err != nil {
+		t.Fatal(err)
+	}
+	keep(1, "gone already", time.Time{})
+	keep(2, "second edit", now.Add(2*time.Minute))
+	keep(2, "first edit", now.Add(time.Minute))
+	ms, err := s.ChatHistory(ctx, bot, "user:42", engine.HistoryQuery{})
+	if err != nil || len(ms) != 1 || ms[0].Text != "second edit" {
+		t.Errorf("%+v %v", ms, err)
+	}
+}

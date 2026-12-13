@@ -63,7 +63,7 @@ func TestAPanicOnAnApprovalPressLeavesTheBotRunning(t *testing.T) {
 	r := serveBot(t, &botConn{})
 	r.live.BotStore = botstore.New(r.lane.DB, r.at, 0)
 	var presses atomic.Int32
-	r.live.OnApprovalPress = func(context.Context, engine.Account, botstore.Press) {
+	r.live.OnApprovalPress = func(context.Context, engine.Account, botstore.Press) error {
 		presses.Add(1)
 		panic("odd press")
 	}

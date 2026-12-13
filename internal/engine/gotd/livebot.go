@@ -186,6 +186,7 @@ func (l *Live) serveBot(ctx context.Context, a engine.Account, c Conn) error {
 	s.mu.Lock()
 	s.updates, s.bot = loop, &botState{me: me, api: client.API, client: client, since: time.Now()}
 	s.mu.Unlock()
+	l.takeApprovals(a) // that came before the last stop
 	l.log().Info("bot connected", "account", a.String(), "bot", "@"+me.Username)
 
 	ended := make(chan error, 1)

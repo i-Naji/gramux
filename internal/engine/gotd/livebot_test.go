@@ -361,7 +361,7 @@ func TestApprovalPressesGoToTheServiceAndAreNotKept(t *testing.T) {
 	r := serveBot(t, &botConn{})
 	r.live.BotStore = botstore.New(r.lane.DB, r.at, 0)
 	got := make(chan botstore.Press, 1)
-	r.live.OnApprovalPress = func(_ context.Context, _ engine.Account, p botstore.Press) { got <- p }
+	r.live.OnApprovalPress = func(_ context.Context, _ engine.Account, p botstore.Press) error { got <- p; return nil }
 	testkit.Eventually(t, "the bot connected", func() bool {
 		st, err := r.live.LoginStatus(ctx, t1)
 		return err == nil && st.Reason == "not_paired"
@@ -619,5 +619,85 @@ func TestABotChangesAMessageOnlyInItsChat(t *testing.T) {
 	// it, so it is the edit itself that fails.
 	if err := r.live.BotEdit(ctx, t1, "user:501", 88, "changed", nil, nil); err == nil || !strings.Contains(err.Error(), "MESSAGE_ID_INVALID") || asked != 3 {
 		t.Errorf("an old one: %v, asked %d times", err, asked)
+	}
+}
+
+// botBatch is a message and a press of everyone kind in a group of the bot's.
+func botBatch(at time.Time) *tg.Updates {
+	alice := &tg.User{ID: 501, FirstName: "Alice"}
+	group := &tg.Channel{ID: 701, Title: "G", Megagroup: true}
+	in := func(id int, text string) *tg.UpdateNewChannelMessage {
+		return &tg.UpdateNewChannelMessage{Message: &tg.Message{ID: id, PeerID: &tg.PeerChannel{ChannelID: 701}, Message: text, Date: int(at.Unix())}}
+	}
+	return &tg.Updates{Users: []tg.UserClass{alice}, Chats: []tg.ChatClass{group}, Updates: []tg.UpdateClass{
+		in(5, "secret"), &tg.UpdateDeleteChannelMessages{ChannelID: 701, Messages: []int{5}}, in(6, "hello"),
+		&tg.UpdateBotCallbackQuery{QueryID: 9, UserID: 501, Peer: &tg.PeerUser{UserID: 501}, MsgID: 30, Data: []byte("pick:a")},
+		&tg.UpdateBotInlineQuery{QueryID: 77, UserID: 501, Query: "we"}, &tg.UpdateBotInlineQuery{QueryID: 78, UserID: 501, Query: "weather"},
+		&tg.UpdateChannelParticipant{ChannelID: 701, UserID: 501, Date: 5, Qts: 3, NewParticipant: &tg.ChannelParticipant{UserID: 501}},
+	}}
+}
+
+func TestABatchIsStoredOnceAndInItsOrder(t *testing.T) {
+	r := serveBot(t, &botConn{})
+	store := botstore.New(r.lane.DB, r.at, 0)
+	r.live.BotStore = store
+	if err := r.lane.Store.SetBotOwner(ctx, t1, state.Owner{ID: 501, PairedAt: r.at()}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := gotd.KeepBotUpdateForTest(ctx, r.live, t1, botBatch(r.at())); err != nil {
+			t.Fatal(err)
+		}
+		ms, err := store.ChatHistory(ctx, t1, "channel:701", engine.HistoryQuery{})
+		if err != nil || len(ms) != 1 || ms[0].Text != "hello" {
+			t.Errorf("messages: %+v %v", ms, err)
+		}
+		presses, _ := store.Presses(ctx, t1, "user:501", 0, 0)
+		events, _ := store.Events(ctx, t1, 0, 0)
+		if len(presses) != 1 || len(events) != 3 {
+			t.Errorf("%d presses and %d events, want 1 and 3", len(presses), len(events))
+		}
+	}
+}
+
+// What cannot be stored, or not be judged, is brought again by Telegram: the
+// checkpoint stays before it.
+func TestABotsCheckpointDoesNotPassWhatWasNotStored(t *testing.T) {
+	for name, table := range map[string]string{"a storage error": "bot_message", "a failed look for the owner": "bot_owner"} {
+		r := serveBot(t, &botConn{})
+		r.live.BotStore = botstore.New(r.lane.DB, r.at, 0)
+		if _, err := r.lane.DB.ExecContext(ctx, "DROP TABLE "+table); err != nil {
+			t.Fatal(err)
+		}
+		u := &tg.Updates{Updates: []tg.UpdateClass{&tg.UpdateNewMessage{Message: &tg.Message{ID: 1, PeerID: &tg.PeerUser{UserID: 501}, Message: "hi"}}}}
+		if name == "a storage error" {
+			u = botBatch(r.at())
+		}
+		if err := gotd.HandleBotUpdateForTest(ctx, r.live, t1, u); err == nil {
+			t.Errorf("%s: the update passed", name)
+		}
+	}
+}
+
+// A press that the service does not take now is there at the next start.
+func TestAnApprovalPressWaitsUntilItIsTaken(t *testing.T) {
+	r := serveBot(t, &botConn{})
+	store := botstore.New(r.lane.DB, r.at, 0)
+	r.live.BotStore = store
+	asked := make(chan struct{}, 1)
+	r.live.OnApprovalPress = func(context.Context, engine.Account, botstore.Press) error {
+		asked <- struct{}{}
+		return engine.ErrStopping
+	}
+	if err := r.lane.Store.SetBotOwner(ctx, t1, state.Owner{ID: 501, PairedAt: r.at()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := gotd.KeepBotUpdateForTest(ctx, r.live, t1, &tg.Updates{Updates: []tg.UpdateClass{
+		&tg.UpdateBotCallbackQuery{QueryID: 9, UserID: 501, Peer: &tg.PeerUser{UserID: 501}, MsgID: 30, Data: []byte("apv:y:abc:nonce")}}}); err != nil {
+		t.Fatal(err)
+	}
+	<-asked
+	if left, err := store.Approvals(ctx, t1); err != nil || len(left) != 1 || left[0].Data != "apv:y:abc:nonce" {
+		t.Errorf("waiting: %+v %v", left, err)
 	}
 }

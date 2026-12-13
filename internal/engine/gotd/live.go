@@ -89,9 +89,10 @@ type Live struct {
 	// Bots are the bot accounts. A bot stays connected, whatever Idle
 	// says, and its owner pairs with it through StartLogin.
 	Bots map[engine.Account]BotAccount
-	// OnApprovalPress receives presses of approval cards: they are not
-	// kept, and the service decides them.
-	OnApprovalPress func(ctx context.Context, a engine.Account, p botstore.Press)
+	// OnApprovalPress receives presses of approval cards, which the service
+	// decides. With an error it did not take one: the next start brings it
+	// again.
+	OnApprovalPress func(ctx context.Context, a engine.Account, p botstore.Press) error
 	// Go starts work that goes on beside the connections: see Client.
 	Go Starter
 	// BotStore keeps what bot accounts receive. Nil keeps nothing.

@@ -97,7 +97,7 @@ func fill(t *testing.T, db *sqlite.DB, a engine.Account, user int) {
 
 func tables(t *testing.T, db *sqlite.DB) []string {
 	t.Helper()
-	rows, err := db.Query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name <> 'chat_counts' ORDER BY name`)
+	rows, err := db.Query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT IN ('chat_counts', 'sqlite_sequence') ORDER BY name`)
 	if err != nil {
 		t.Fatal(err)
 	}

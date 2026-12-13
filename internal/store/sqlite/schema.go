@@ -168,16 +168,29 @@ CREATE TABLE bot_chat (
 	PRIMARY KEY (tenant, account, chat)
 );
 CREATE TABLE bot_press (
-	id INTEGER PRIMARY KEY, tenant TEXT NOT NULL, account TEXT NOT NULL, chat TEXT NOT NULL, msg_id INTEGER NOT NULL,
-	from_id TEXT NOT NULL, from_name TEXT NOT NULL DEFAULT '', data TEXT NOT NULL, at INTEGER NOT NULL
+	id INTEGER PRIMARY KEY AUTOINCREMENT, tenant TEXT NOT NULL, account TEXT NOT NULL, chat TEXT NOT NULL, msg_id INTEGER NOT NULL,
+	from_id TEXT NOT NULL, from_name TEXT NOT NULL DEFAULT '', data TEXT NOT NULL, at INTEGER NOT NULL,
+	once TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX bot_press_chat ON bot_press (tenant, account, chat, id);
+CREATE UNIQUE INDEX bot_press_once ON bot_press (tenant, account, once) WHERE once <> '';
 CREATE TABLE bot_event (
-	id INTEGER PRIMARY KEY, tenant TEXT NOT NULL, account TEXT NOT NULL, kind TEXT NOT NULL, chat TEXT NOT NULL DEFAULT '',
+	id INTEGER PRIMARY KEY AUTOINCREMENT, tenant TEXT NOT NULL, account TEXT NOT NULL, kind TEXT NOT NULL, chat TEXT NOT NULL DEFAULT '',
 	from_id TEXT NOT NULL DEFAULT '', from_name TEXT NOT NULL DEFAULT '', data TEXT NOT NULL DEFAULT '',
-	query_id TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL
+	query_id TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL, once TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX bot_event_account ON bot_event (tenant, account, id);
+CREATE UNIQUE INDEX bot_event_once ON bot_event (tenant, account, kind, chat, from_id, once) WHERE once <> '';
+CREATE INDEX bot_event_query ON bot_event (tenant, account, query_id) WHERE query_id <> '';
+CREATE TABLE bot_approval_press (
+	id INTEGER PRIMARY KEY AUTOINCREMENT, tenant TEXT NOT NULL, account TEXT NOT NULL, chat TEXT NOT NULL, msg_id INTEGER NOT NULL,
+	from_id TEXT NOT NULL, from_name TEXT NOT NULL DEFAULT '', data TEXT NOT NULL, at INTEGER NOT NULL, once TEXT NOT NULL,
+	UNIQUE (tenant, account, once)
+);
+CREATE TABLE bot_deleted (
+	tenant TEXT NOT NULL, account TEXT NOT NULL, chat TEXT NOT NULL, msg_id INTEGER NOT NULL, at INTEGER NOT NULL,
+	PRIMARY KEY (tenant, account, chat, msg_id)
+) WITHOUT ROWID;
 CREATE TABLE bot_owner (
 	tenant TEXT NOT NULL, account TEXT NOT NULL, owner_id INTEGER NOT NULL, owner_name TEXT NOT NULL DEFAULT '',
 	paired_at INTEGER NOT NULL,

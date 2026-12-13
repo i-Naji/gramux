@@ -47,9 +47,28 @@ func New(db *sqlite.DB, now func() time.Time, retention time.Duration) *Store {
 	return &Store{db: db, now: now, retention: retention}
 }
 
-// Keep stores new and edited messages, and their chats.
-func (s *Store) Keep(ctx context.Context, a engine.Account, in []Incoming) error {
-	if len(in) == 0 {
+// Item is one thing that an update brought. One of its fields is set.
+type Item struct {
+	Message *Incoming // new or edited
+	Deleted *Deletion
+	Press   *Press
+	// Approval is a press on a card of the service's own. Agents do not see it:
+	// it waits for Approvals until it is taken.
+	Approval *Press
+	Event    *Event
+}
+
+// Deletion is messages that are gone. An empty Chat means any chat of the
+// account but channels, where Telegram numbers messages per account.
+type Deletion struct {
+	Chat string
+	IDs  []int
+}
+
+// Apply stores what one batch of updates brought, in its order, all or nothing.
+// A batch that comes again changes nothing.
+func (s *Store) Apply(ctx context.Context, a engine.Account, batch []Item) error {
+	if len(batch) == 0 {
 		return nil
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -57,30 +76,20 @@ func (s *Store) Keep(ctx context.Context, a engine.Account, in []Incoming) error
 		return err
 	}
 	defer tx.Rollback()
-	now := s.now().Unix()
-	for _, m := range in {
-		c := m.Msg
-		edited := int64(0)
-		if !c.Edited.IsZero() {
-			edited = c.Edited.Unix()
+	for _, x := range batch {
+		switch {
+		case x.Message != nil:
+			err = s.message(ctx, tx, a, *x.Message)
+		case x.Deleted != nil:
+			err = s.gone(ctx, tx, a, *x.Deleted)
+		case x.Press != nil:
+			err = s.press(ctx, tx, "bot_press", a, *x.Press)
+		case x.Approval != nil:
+			err = s.press(ctx, tx, "bot_approval_press", a, *x.Approval)
+		case x.Event != nil:
+			err = s.event(ctx, tx, a, *x.Event)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO bot_message
-			(tenant, account, chat, msg_id, date, edited, out, from_id, from_name, from_username, text, media, reply_to, mentions_me)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT (tenant, account, chat, msg_id) DO UPDATE SET edited = excluded.edited, text = excluded.text,
-				media = excluded.media, deleted = 0`,
-			a.Tenant, a.User, m.Chat, c.ID, c.Date.Unix(), edited, c.Out, c.FromID, c.From, c.FromUsername, c.Text, c.Media,
-			c.ReplyTo, c.MentionsMe); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO bot_chat (tenant, account, chat, kind, title, username, kept_since, last_id, last_date)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT (tenant, account, chat) DO UPDATE SET
-				kind = CASE WHEN excluded.kind <> '' THEN excluded.kind ELSE bot_chat.kind END,
-				title = CASE WHEN excluded.title <> '' THEN excluded.title ELSE bot_chat.title END,
-				username = CASE WHEN excluded.username <> '' THEN excluded.username ELSE bot_chat.username END,
-				last_id = MAX(bot_chat.last_id, excluded.last_id), last_date = MAX(bot_chat.last_date, excluded.last_date)`,
-			a.Tenant, a.User, m.Chat, m.Kind, m.Title, m.Username, now, c.ID, c.Date.Unix()); err != nil {
+		if err != nil {
 			return err
 		}
 	}
@@ -91,19 +100,59 @@ func (s *Store) Keep(ctx context.Context, a engine.Account, in []Incoming) error
 	return nil
 }
 
-// Delete marks messages deleted. An empty chat means every chat of the
-// account but channels, where Telegram numbers messages per account.
+// Keep stores new and edited messages, and their chats.
+func (s *Store) Keep(ctx context.Context, a engine.Account, in []Incoming) error {
+	batch := make([]Item, len(in))
+	for i := range in {
+		batch[i].Message = &in[i]
+	}
+	return s.Apply(ctx, a, batch)
+}
+
+// Delete marks messages deleted: see Deletion.
 func (s *Store) Delete(ctx context.Context, a engine.Account, chat string, ids []int) error {
-	for _, id := range ids {
-		var err error
-		if chat == "" {
-			_, err = s.db.ExecContext(ctx, `UPDATE bot_message SET deleted = 1 WHERE tenant = ? AND account = ? AND msg_id = ? AND chat NOT LIKE 'channel:%'`,
-				a.Tenant, a.User, id)
-		} else {
-			_, err = s.db.ExecContext(ctx, `UPDATE bot_message SET deleted = 1 WHERE tenant = ? AND account = ? AND chat = ? AND msg_id = ?`,
-				a.Tenant, a.User, chat, id)
+	return s.Apply(ctx, a, []Item{{Deleted: &Deletion{chat, ids}}})
+}
+
+// message stores a message and its chat. One that was deleted stays deleted, and
+// an older edit does not take the place of a newer one, whichever comes last.
+func (s *Store) message(ctx context.Context, tx *sql.Tx, a engine.Account, m Incoming) error {
+	c := m.Msg
+	edited := int64(0)
+	if !c.Edited.IsZero() {
+		edited = c.Edited.Unix()
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO bot_message
+		(tenant, account, chat, msg_id, date, edited, out, from_id, from_name, from_username, text, media, reply_to, mentions_me, deleted)
+		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+			EXISTS (SELECT 1 FROM bot_deleted WHERE tenant = ?1 AND account = ?2 AND msg_id = ?4 AND (chat = ?3 OR chat = '' AND ?3 NOT LIKE 'channel:%')))
+		ON CONFLICT (tenant, account, chat, msg_id) DO UPDATE SET edited = excluded.edited, text = excluded.text,
+			media = CASE WHEN excluded.media <> '' THEN excluded.media ELSE bot_message.media END
+		WHERE excluded.edited >= bot_message.edited`,
+		a.Tenant, a.User, m.Chat, c.ID, c.Date.Unix(), edited, c.Out, c.FromID, c.From, c.FromUsername, c.Text, c.Media,
+		c.ReplyTo, c.MentionsMe); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO bot_chat (tenant, account, chat, kind, title, username, kept_since, last_id, last_date)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (tenant, account, chat) DO UPDATE SET
+			kind = CASE WHEN excluded.kind <> '' THEN excluded.kind ELSE bot_chat.kind END,
+			title = CASE WHEN excluded.title <> '' THEN excluded.title ELSE bot_chat.title END,
+			username = CASE WHEN excluded.username <> '' THEN excluded.username ELSE bot_chat.username END,
+			last_id = MAX(bot_chat.last_id, excluded.last_id), last_date = MAX(bot_chat.last_date, excluded.last_date)`,
+		a.Tenant, a.User, m.Chat, m.Kind, m.Title, m.Username, s.now().Unix(), c.ID, c.Date.Unix())
+	return err
+}
+
+// gone marks messages deleted, and remembers it for one that comes later.
+func (s *Store) gone(ctx context.Context, tx *sql.Tx, a engine.Account, d Deletion) error {
+	for _, id := range d.IDs {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO bot_deleted (tenant, account, chat, msg_id, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+			a.Tenant, a.User, d.Chat, id, s.now().Unix()); err != nil {
+			return err
 		}
-		if err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE bot_message SET deleted = 1 WHERE tenant = ?1 AND account = ?2 AND msg_id = ?3
+			AND (chat = ?4 OR ?4 = '' AND chat NOT LIKE 'channel:%')`, a.Tenant, a.User, id, d.Chat); err != nil {
 			return err
 		}
 	}
@@ -144,6 +193,7 @@ func (s *Store) prune(ctx context.Context) {
 	}
 	s.pruned = now
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM bot_message WHERE date < ?`, now.Add(-s.retention).Unix())
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM bot_deleted WHERE at < ?`, now.Add(-s.retention).Unix())
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM bot_press WHERE at < ?`, now.Add(-s.retention).Unix())
 }
 
@@ -329,16 +379,54 @@ type Press struct {
 	From    string    `json:"from,omitempty"`
 	Data    string    `json:"data"`
 	At      time.Time `json:"at"`
+	// Once names it among the presses, so that it is stored once.
+	Once string `json:"-"`
 }
 
 // KeepPress stores a button press.
 func (s *Store) KeepPress(ctx context.Context, a engine.Account, p Press) error {
+	return s.Apply(ctx, a, []Item{{Press: &p}})
+}
+
+func (s *Store) press(ctx context.Context, tx *sql.Tx, table string, a engine.Account, p Press) error {
 	if p.At.IsZero() {
 		p.At = s.now()
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO bot_press (tenant, account, chat, msg_id, from_id, from_name, data, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		a.Tenant, a.User, p.Chat, p.Message, p.FromID, p.From, p.Data, p.At.Unix())
+	_, err := tx.ExecContext(ctx, `INSERT INTO `+table+` (tenant, account, chat, msg_id, from_id, from_name, data, at, once)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+		a.Tenant, a.User, p.Chat, p.Message, p.FromID, p.From, p.Data, p.At.Unix(), p.Once)
 	return err
+}
+
+// Approvals are the presses on the service's own cards that nobody has taken.
+func (s *Store) Approvals(ctx context.Context, a engine.Account) ([]Press, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, chat, msg_id, from_id, from_name, data, at FROM bot_approval_press
+		WHERE tenant = ? AND account = ? ORDER BY id`, a.Tenant, a.User)
+	if err != nil {
+		return nil, err
+	}
+	return scanPresses(rows)
+}
+
+// Took forgets a press on one of the service's own cards.
+func (s *Store) Took(ctx context.Context, id int) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM bot_approval_press WHERE id = ?`, id)
+	return err
+}
+
+func scanPresses(rows *sql.Rows) ([]Press, error) {
+	defer rows.Close()
+	out := []Press{}
+	for rows.Next() {
+		var p Press
+		var at int64
+		if err := rows.Scan(&p.ID, &p.Chat, &p.Message, &p.FromID, &p.From, &p.Data, &at); err != nil {
+			return nil, err
+		}
+		p.At = time.Unix(at, 0).UTC()
+		out = append(out, p)
+	}
+	return out, rows.Err()
 }
 
 // Presses returns presses in a chat after an id, oldest first, waiting up
@@ -351,18 +439,10 @@ func (s *Store) Presses(ctx context.Context, a engine.Account, chat string, afte
 		if err != nil {
 			return nil, err
 		}
-		out := []Press{}
-		for rows.Next() {
-			var p Press
-			var at int64
-			if err := rows.Scan(&p.ID, &p.Chat, &p.Message, &p.FromID, &p.From, &p.Data, &at); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			p.At = time.Unix(at, 0).UTC()
-			out = append(out, p)
+		out, err := scanPresses(rows)
+		if err != nil {
+			return nil, err
 		}
-		rows.Close()
 		if len(out) > 0 || !time.Now().Before(deadline) {
 			return out, nil
 		}
@@ -404,15 +484,23 @@ type Event struct {
 	Data    string    `json:"data,omitempty"` // the query, or what a requester wrote
 	QueryID string    `json:"query_id,omitempty"`
 	At      time.Time `json:"at"`
+	// Once tells two events of one kind, chat and person apart, so that each is
+	// stored once.
+	Once string `json:"-"`
 }
 
 // KeepEvent stores an event.
 func (s *Store) KeepEvent(ctx context.Context, a engine.Account, e Event) error {
+	return s.Apply(ctx, a, []Item{{Event: &e}})
+}
+
+func (s *Store) event(ctx context.Context, tx *sql.Tx, a engine.Account, e Event) error {
 	if e.At.IsZero() {
 		e.At = s.now()
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO bot_event (tenant, account, kind, chat, from_id, from_name, data, query_id, at) VALUES (?,?,?,?,?,?,?,?,?)`,
-		a.Tenant, a.User, e.Kind, e.Chat, e.FromID, e.From, e.Data, e.QueryID, e.At.Unix())
+	_, err := tx.ExecContext(ctx, `INSERT INTO bot_event (tenant, account, kind, chat, from_id, from_name, data, query_id, at, once)
+		VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
+		a.Tenant, a.User, e.Kind, e.Chat, e.FromID, e.From, e.Data, e.QueryID, e.At.Unix(), e.Once)
 	return err
 }
 
