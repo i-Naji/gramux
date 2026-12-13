@@ -61,7 +61,7 @@ func TestAPanicOnAnUpdateEndsTheLoopAsAnErrorDoes(t *testing.T) {
 
 func TestAPanicOnAnApprovalPressLeavesTheBotRunning(t *testing.T) {
 	r := serveBot(t, &botConn{})
-	r.live.BotStore = botstore.New(r.lane.DB, r.at, 0)
+	r.live.BotStore = botstore.New(r.lane.DB, r.at)
 	var presses atomic.Int32
 	r.live.OnApprovalPress = func(context.Context, engine.Account, botstore.Press) error {
 		presses.Add(1)

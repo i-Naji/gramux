@@ -33,6 +33,7 @@ var migrations = []Migration{
 	{10, "revisions of the chat list", chatRevisions},
 	{11, "each update of a bot once", botUpdatesOnce},
 	{12, "what a catch-up left out", catchUpLeft},
+	{13, "deletion by age", upkeep},
 }
 
 // version is the schema version of this build.

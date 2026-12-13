@@ -562,8 +562,11 @@ type Config struct {
 	AuditDays int `json:"audit_retention_days,omitempty"`
 	// BotDays is how long the messages bot accounts receive are kept: 0
 	// means 90 days.
-	BotDays int    `json:"bot_retention_days,omitempty"`
-	Listen  string `json:"listen"`
+	BotDays int `json:"bot_retention_days,omitempty"`
+	// Retention is how long everything else is kept, and these three where it
+	// names them.
+	Retention *Retention `json:"retention,omitempty"`
+	Listen    string     `json:"listen"`
 	// AllowRemote permits a listen address that is not loopback. The
 	// service has no TLS of its own: put it behind something that does.
 	AllowRemote bool        `json:"allow_remote,omitempty"`
@@ -820,6 +823,9 @@ func (c *Config) check() error {
 		if c.Approvals.Minutes < 0 || c.Approvals.Minutes > 1440 {
 			return fmt.Errorf("approvals.minutes must be 0 (default, 10) or 1..1440")
 		}
+	}
+	if err := c.checkRetention(); err != nil {
+		return err
 	}
 	if c.BotDays < 0 || c.BotDays > 3650 {
 		return fmt.Errorf("bot_retention_days must be 0 (default, 90 days) or 1..3650")

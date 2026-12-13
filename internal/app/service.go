@@ -131,7 +131,7 @@ type Service struct {
 	// Audit keeps writes and refusals. It may be nil.
 	Audit *audit.Store
 	// aliases holds the chats "me" and "@username" resolved to: see ResolveChat.
-	aliases sync.Map
+	aliases names
 	// folders holds what "folder:Title" on grants stood for: see
 	// ResolveFolders.
 	folders sync.Map

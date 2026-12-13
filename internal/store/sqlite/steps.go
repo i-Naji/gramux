@@ -507,6 +507,23 @@ ALTER TABLE owner_status ADD COLUMN owner TEXT NOT NULL DEFAULT '';
 	return err
 }
 
+// upkeep prepares the deletion of what is old, and notes when that began.
+func upkeep(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+CREATE TABLE upkeep (at INTEGER NOT NULL);
+INSERT INTO upkeep VALUES (unixepoch());
+DROP INDEX approval_state;
+CREATE INDEX approval_state ON approval (state, expires);
+CREATE INDEX cap_use_at ON cap_use (at);
+CREATE INDEX bot_message_id ON bot_message (tenant, account, msg_id);
+CREATE INDEX chat_top ON chat (user_id, top_id) WHERE ns <> 'channel';
+CREATE TRIGGER job_ended AFTER UPDATE OF state ON job WHEN NEW.state IN ('done', 'cancelled', 'failed') BEGIN
+ DELETE FROM job_record WHERE job_id = NEW.id;
+END;
+`)
+	return err
+}
+
 func hasTable(tx *sql.Tx, table string) (has bool, err error) {
 	err = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)`, table).Scan(&has)
 	return has, err

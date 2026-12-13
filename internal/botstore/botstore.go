@@ -10,15 +10,11 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
-	"sync"
 	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 )
-
-// DefaultRetention is how long messages are kept unless configured.
-const DefaultRetention = 90 * 24 * time.Hour
 
 // Incoming is a message the bot received or sent, with the chat it is in.
 type Incoming struct {
@@ -31,21 +27,12 @@ type Incoming struct {
 
 // Store keeps bot messages in the service database.
 type Store struct {
-	db        *sqlite.DB
-	now       func() time.Time
-	retention time.Duration
-
-	pruneMu sync.Mutex
-	pruned  time.Time
+	db  *sqlite.DB
+	now func() time.Time
 }
 
-// New returns a store that keeps messages for retention, or the default.
-func New(db *sqlite.DB, now func() time.Time, retention time.Duration) *Store {
-	if retention <= 0 {
-		retention = DefaultRetention
-	}
-	return &Store{db: db, now: now, retention: retention}
-}
+// New returns a store.
+func New(db *sqlite.DB, now func() time.Time) *Store { return &Store{db: db, now: now} }
 
 // Item is one thing that an update brought. One of its fields is set.
 type Item struct {
@@ -93,11 +80,7 @@ func (s *Store) Apply(ctx context.Context, a engine.Account, batch []Item) error
 			return err
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	s.prune(ctx)
-	return nil
+	return tx.Commit()
 }
 
 // Keep stores new and edited messages, and their chats.
@@ -182,19 +165,6 @@ func (s *Store) NotSent(ctx context.Context, a engine.Account, chat string, ids 
 		}
 	}
 	return other, nil
-}
-
-func (s *Store) prune(ctx context.Context) {
-	s.pruneMu.Lock()
-	defer s.pruneMu.Unlock()
-	now := s.now()
-	if now.Sub(s.pruned) < time.Hour {
-		return
-	}
-	s.pruned = now
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM bot_message WHERE date < ?`, now.Add(-s.retention).Unix())
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM bot_deleted WHERE at < ?`, now.Add(-s.retention).Unix())
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM bot_press WHERE at < ?`, now.Add(-s.retention).Unix())
 }
 
 const cols = `msg_id, date, edited, out, from_id, from_name, from_username, text, media, reply_to, mentions_me`

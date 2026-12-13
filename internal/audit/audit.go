@@ -8,14 +8,10 @@ package audit
 import (
 	"context"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 )
-
-// DefaultRetention is how long entries are kept unless configured.
-const DefaultRetention = 90 * 24 * time.Hour
 
 // Entry is one audited call.
 type Entry struct {
@@ -44,25 +40,14 @@ type Query struct {
 
 // Store keeps entries in the service database.
 type Store struct {
-	db        *sqlite.DB
-	now       func() time.Time
-	retention time.Duration
-
-	pruneMu sync.Mutex
-	pruned  time.Time
+	db  *sqlite.DB
+	now func() time.Time
 }
 
-// New returns a store that keeps entries for retention, or the default
-// when retention is 0.
-func New(db *sqlite.DB, now func() time.Time, retention time.Duration) *Store {
-	if retention <= 0 {
-		retention = DefaultRetention
-	}
-	return &Store{db: db, now: now, retention: retention}
-}
+// New returns a store.
+func New(db *sqlite.DB, now func() time.Time) *Store { return &Store{db: db, now: now} }
 
-// Record adds an entry, taking the payload hash from the action journal,
-// and drops expired entries at most once an hour.
+// Record adds an entry, taking the payload hash from the action journal.
 func (s *Store) Record(ctx context.Context, e Entry) error {
 	if e.At.IsZero() {
 		e.At = s.now()
@@ -75,19 +60,7 @@ func (s *Store) Record(ctx context.Context, e Entry) error {
 	if err != nil {
 		return err
 	}
-	s.prune(ctx)
 	return nil
-}
-
-func (s *Store) prune(ctx context.Context) {
-	s.pruneMu.Lock()
-	defer s.pruneMu.Unlock()
-	now := s.now()
-	if now.Sub(s.pruned) < time.Hour {
-		return
-	}
-	s.pruned = now
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM audit WHERE at < ?`, now.Add(-s.retention).UnixMilli())
 }
 
 // List returns entries, newest first.

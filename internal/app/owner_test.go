@@ -26,7 +26,7 @@ func ownerWorld(t *testing.T) (*world, *fakeBotWriter) {
 	t.Helper()
 	w := sendWorld(t)
 	f := &fakeBotWriter{}
-	w.svc.BotWriter, w.svc.BotStore, w.svc.OwnerBots = f, botstore.New(w.db, w.clk.Now, 0), map[string]engine.Account{"T1": ownerBot}
+	w.svc.BotWriter, w.svc.BotStore, w.svc.OwnerBots = f, botstore.New(w.db, w.clk.Now), map[string]engine.Account{"T1": ownerBot}
 	if _, err := w.db.Exec(`INSERT INTO bot_owner (tenant, account, owner_id, paired_at) VALUES ('T1', 'mybot', 42, 1)`); err != nil {
 		t.Fatal(err)
 	}

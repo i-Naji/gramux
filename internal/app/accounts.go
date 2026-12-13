@@ -68,3 +68,18 @@ func (s *Service) LoginPassword(ctx context.Context, g Grant, account, password 
 	}
 	return s.Login.SubmitPassword(ctx, a, password)
 }
+
+// OpenActions counts the writes of the caller's accounts whose outcome nobody
+// knows, or that were sent in part. They are kept until the owner forgets them.
+func (s *Service) OpenActions(ctx context.Context, g Grant) (n int, err error) {
+	if s.Actions == nil {
+		return 0, nil
+	}
+	all, err := s.Actions.Opens(ctx)
+	for _, o := range all {
+		if o.Tenant == g.Tenant && g.account(o.Account) {
+			n++
+		}
+	}
+	return n, err
+}

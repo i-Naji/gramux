@@ -65,9 +65,9 @@ func TestWhatWasAskedBeforeAnUpgradeIsNotDoneAfterIt(t *testing.T) {
 
 	w := worldAt(t, path)
 	f := &fakeBotWriter{}
-	w.svc.Chats, w.svc.Audit = w.eng, audit.New(w.db, w.clk.Now, 0)
+	w.svc.Chats, w.svc.Audit = w.eng, audit.New(w.db, w.clk.Now)
 	w.svc.Approvals, w.svc.ApprovalBots = approval.New(w.db, w.clk.Now), map[string]engine.Account{"T1": cardBot}
-	w.svc.BotWriter, w.svc.BotStore = f, botstore.New(w.db, w.clk.Now, 0)
+	w.svc.BotWriter, w.svc.BotStore = f, botstore.New(w.db, w.clk.Now)
 	// The accesses are those of before, with their names and permissions.
 	asSender, asOwner := w.as(sender), w.as(owner)
 

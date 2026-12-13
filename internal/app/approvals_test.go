@@ -22,9 +22,9 @@ func approvalWorld(t *testing.T) (*world, *fakeBotWriter, app.Grant) {
 	t.Helper()
 	w := sendWorld(t)
 	f := &fakeBotWriter{}
-	w.svc.BotWriter, w.svc.BotStore = f, botstore.New(w.db, w.clk.Now, 0)
+	w.svc.BotWriter, w.svc.BotStore = f, botstore.New(w.db, w.clk.Now)
 	w.svc.Approvals, w.svc.ApprovalBots, w.svc.ApprovalWindow = approval.New(w.db, w.clk.Now), map[string]engine.Account{"T1": cardBot}, 10*time.Minute
-	w.svc.Audit, w.svc.Identities = audit.New(w.db, w.clk.Now, 0), identity.New(w.db)
+	w.svc.Audit, w.svc.Identities = audit.New(w.db, w.clk.Now), identity.New(w.db)
 	w.isUser(cardBot, cardBotID)
 	if _, err := w.db.Exec(`INSERT INTO bot_owner (tenant, account, owner_id, paired_at) VALUES ('T1', 'cards', 42, 1)`); err != nil {
 		t.Fatal(err)

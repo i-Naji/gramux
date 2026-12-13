@@ -251,7 +251,7 @@ func TestAnApprovedWriteFinishesBeforeTheDatabaseCloses(t *testing.T) {
 			t.Fatal(err)
 		}
 		svc.Approvals, svc.ApprovalBots = approval.New(w.inst.db, time.Now), map[string]engine.Account{"T1": bot}
-		svc.BotWriter, svc.BotStore, svc.BotID = shown, botstore.New(w.inst.db, time.Now, 0), func(engine.Account) int64 { return 900 }
+		svc.BotWriter, svc.BotStore, svc.BotID = shown, botstore.New(w.inst.db, time.Now), func(engine.Account) int64 { return 900 }
 		p, err := svc.Authority.Authenticate(w.token)
 		if err != nil {
 			t.Fatal(err)

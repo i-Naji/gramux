@@ -40,8 +40,7 @@ func (s *Service) SelfChat(ctx context.Context, g Grant, account string) (string
 // "@username", for the account, and remembers it, so that the same alias
 // on the grant's lists stands for it too. A username can be resolved by a
 // caller with the chats scope, or when it is on the caller's own lists.
-// Usernames can change hands: a resolution holds until the service
-// restarts.
+// Usernames can change hands: a resolution holds for an hour.
 func (s *Service) ResolveChat(ctx context.Context, g Grant, account, alias string) (string, error) {
 	a := engine.Account{Tenant: g.Tenant, User: account}
 	if !g.account(account) || !s.Accounts[a] {
@@ -70,7 +69,7 @@ func (s *Service) ResolveChat(ctx context.Context, g Grant, account, alias strin
 		return owner, nil
 	}
 	if v, ok := s.aliases.Load(key); ok {
-		return v.(string), nil
+		return v, nil
 	}
 	if s.Chats == nil {
 		return "", ErrUnsupported
@@ -179,7 +178,7 @@ func (s *Service) withAliases(g Grant, a engine.Account) Grant {
 			}
 			if IsAlias(c) {
 				if v, ok := s.aliases.Load(aliasKey{a, aliasKeyOf(c)}); ok {
-					c = v.(string)
+					c = v
 				}
 			}
 			if !slices.Contains(out, c) {

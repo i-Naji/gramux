@@ -107,7 +107,7 @@ func (s *Service) Access(g Grant) AccessView {
 						if r.Resolved == nil {
 							r.Resolved = map[string]string{}
 						}
-						r.Resolved[id] = got.(string)
+						r.Resolved[id] = got
 					}
 				}
 			}

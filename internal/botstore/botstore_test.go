@@ -24,7 +24,7 @@ func open(t *testing.T) (*botstore.Store, *sqlite.DB, *time.Time) {
 	}
 	t.Cleanup(func() { db.Close() })
 	now := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
-	return botstore.New(db, func() time.Time { return now }, 24*time.Hour), db, &now
+	return botstore.New(db, func() time.Time { return now }), db, &now
 }
 
 func msg(id int, at time.Time, text string) engine.ChatMessage {
@@ -105,21 +105,14 @@ func TestAWaitReturnsWhatArrives(t *testing.T) {
 	}
 }
 
-func TestOwnerAndRetention(t *testing.T) {
-	s, db, now := open(t)
+func TestTheOwnerIsThePairedPerson(t *testing.T) {
+	s, db, _ := open(t)
 	if _, ok, _ := s.Owner(ctx, bot); ok {
 		t.Error("an owner before pairing")
 	}
 	db.Exec(`INSERT INTO bot_owner (tenant, account, owner_id, paired_at) VALUES ('home', 'mybot', 42, 1)`)
 	if o, ok, _ := s.Owner(ctx, bot); !ok || o != "user:42" {
 		t.Errorf("owner: %q %v", o, ok)
-	}
-	s.Keep(ctx, bot, []botstore.Incoming{
-		{Chat: "user:42", Msg: msg(1, now.Add(-48*time.Hour), "old")},
-		{Chat: "user:42", Msg: msg(2, *now, "new")},
-	})
-	if ms, _ := shown(s.ChatHistory(ctx, bot, "user:42", engine.HistoryQuery{})); len(ms) != 1 || ms[0].Text != "new" {
-		t.Errorf("after the retention: %+v", ms)
 	}
 }
 

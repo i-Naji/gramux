@@ -6,7 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/engine/gotd/state"
+	"github.com/i-Naji/gramux/internal/store/sqlite"
 	"github.com/i-Naji/gramux/internal/testkit"
 )
 
@@ -61,5 +63,41 @@ func TestJoinResetLetsAChannelBeAskedAgain(t *testing.T) {
 	}
 	if help, err := w.run("help", "join"); err != nil || !strings.Contains(help, "reset") {
 		t.Errorf("help: %s %v", help, err)
+	}
+}
+
+func TestAnActionIsForgottenOnlyWhenItsEndIsUnknown(t *testing.T) {
+	path, _ := writeConfig(t, config.EngineFixture)
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sqlite.Open(cfg.Database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, state := range map[string]string{"lost": "uncertain", "sent": "done"} {
+		if _, err := db.ExecContext(t.Context(), `INSERT INTO bot_action (id, tenant, account, caller, idem_key, kind, bot, request_hash, random_id, state, created_at, attempted_at)
+			VALUES (?1, 'T1', 'U1', 'helper', 'key-' || ?1, 'message', 'user:5', 'h', 1, ?2, 1, 1)`, id, state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+	run := func(args ...string) (string, error) {
+		var out strings.Builder
+		err := run(t.Context(), append(args, "--config", path), &out, func(string) string { return "" })
+		return out.String(), err
+	}
+	if out, err := run("action", "list"); err != nil || !strings.Contains(out, "lost") || strings.Contains(out, "sent ") {
+		t.Errorf("list: %q %v", out, err)
+	}
+	if out, err := run("action", "forget", "sent"); err == nil {
+		t.Errorf("one that is done: %q", out)
+	}
+	if out, err := run("action", "forget", "lost"); err != nil || !strings.Contains(out, "user:5") || !strings.Contains(out, `"key-lost" is new again`) {
+		t.Errorf("forget: %q %v", out, err)
+	}
+	if out, err := run("action", "list"); err != nil || strings.Contains(out, "lost") {
+		t.Errorf("afterwards: %q %v", out, err)
 	}
 }

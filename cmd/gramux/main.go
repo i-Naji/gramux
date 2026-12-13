@@ -58,6 +58,7 @@ More
   gramux migrate                     upgrade the database offline, after a backup
   gramux demo                        scripted walkthrough on the fixture; no network
   gramux join reset CHANNEL --account ID
+  gramux action list | forget ID
                                      let an account ask again to join a channel
   gramux token                       print a new caller token and its hash (manual configuration)
   gramux version
@@ -188,6 +189,13 @@ does close. Clients that are connected go on meanwhile. open and close need the
 running service and the token file of an owner access.
 
 list shows the clients; revoke ends a client's tokens at once.`,
+	"action": `gramux action list [--config FILE]
+gramux action forget ID [--config FILE]
+
+list shows the writes of which nobody knows whether they arrived, and texts that
+were sent in part. They are kept for ever, so that their idempotency keys never
+send a second copy. Look in Telegram first; then forget removes one from the
+record, also while the service runs. Its key is new again after that.`,
 	"join": `gramux join reset CHANNEL --account ID [--tenant T] [--config FILE]
 
 Telegram does not say whether a request to join a channel waits for its admins.
@@ -338,6 +346,8 @@ func (c *cli) dispatch(ctx context.Context, args []string) error {
 		return c.oauthCmd(ctx, args[1:])
 	case "join":
 		return c.joinCmd(ctx, args[1:])
+	case "action":
+		return c.actionCmd(ctx, args[1:])
 	case "doctor":
 		return c.doctorCmd(ctx, args[1:])
 	case "demo":

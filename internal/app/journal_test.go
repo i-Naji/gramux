@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/i-Naji/gramux/internal/caps"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/fake"
+	"github.com/i-Naji/gramux/internal/maintain"
 )
 
 // timeline lets a test step into the engine's calls. n counts them from 1.
@@ -284,8 +286,7 @@ func TestAnUnansweredKeyIsNeverNewAgain(t *testing.T) {
 				return next()
 			})
 			_, _ = sendLetters(w, 2)
-			w.clk.Add(31 * 24 * time.Hour)
-			// What is over is forgotten by now; anything else begins with that.
+			w.later(31 * 24 * time.Hour)
 			if _, err := w.svc.ChatSend(w.as(sender), sender, "U1", "user:502", app.ChatSendRequest{Text: "x", IdempotencyKey: "other"}); err != nil {
 				t.Fatal(err)
 			}
@@ -1046,7 +1047,7 @@ func TestAKeyThatWasFinishedLateIsRemembered(t *testing.T) {
 	if _, err := sendLetters(w, 2); app.Code(err) != "partly_sent" {
 		t.Fatal(err)
 	}
-	w.clk.Add(31 * 24 * time.Hour)
+	w.later(31 * 24 * time.Hour)
 	if res, err := sendLetters(w, 2); err != nil || res.State != app.ActionDone {
 		t.Fatal(res, err)
 	}
@@ -1054,7 +1055,7 @@ func TestAKeyThatWasFinishedLateIsRemembered(t *testing.T) {
 	if res, err := sendLetters(w, 2); err != nil || !res.Repeated || h.arrived() != "AB" {
 		t.Errorf("an hour later: %+v %v, arrived %s", res, err, h.arrived())
 	}
-	w.clk.Add(31 * 24 * time.Hour)
+	w.later(31 * 24 * time.Hour)
 	if res, err := sendLetters(w, 2); err != nil || res.Repeated {
 		t.Errorf("long after its end: %+v %v", res, err)
 	}
@@ -1105,10 +1106,7 @@ func TestTheTextOfAnUnansweredSendGoesAfterADay(t *testing.T) {
 	if _, err := w.svc.ChatSend(w.as(sender), sender, "U1", "user:502", partly); app.Code(err) != "partly_sent" {
 		t.Fatal(err)
 	}
-	w.clk.Add(25 * time.Hour)
-	if _, err := w.svc.ChatSend(w.as(sender), sender, "U1", "user:502", app.ChatSendRequest{Text: "x", IdempotencyKey: "other"}); err != nil {
-		t.Fatal(err)
-	}
+	w.later(25 * time.Hour)
 	if n := rows(t, w, `SELECT count(*) FROM action_part p JOIN bot_action a ON a.id = p.action_id WHERE a.idem_key = 'k' AND body <> ''`); n != 0 {
 		t.Errorf("%d messages are kept", n)
 	}
@@ -1118,5 +1116,14 @@ func TestTheTextOfAnUnansweredSendGoesAfterADay(t *testing.T) {
 	}
 	if res, err := w.svc.ChatSend(w.as(sender), sender, "U1", "user:502", partly); err != nil || res.State != app.ActionDone {
 		t.Errorf("the partly sent one: %+v %v", res, err)
+	}
+}
+
+// later lets time pass, with the upkeep at its end.
+func (w *world) later(d time.Duration) {
+	w.t.Helper()
+	w.clk.Add(d)
+	if err := maintain.Round(ctx, w.db, maintain.Retention{Actions: 30 * 24 * time.Hour}, w.clk.Now(), slog.New(slog.DiscardHandler)); err != nil {
+		w.t.Fatal(err)
 	}
 }

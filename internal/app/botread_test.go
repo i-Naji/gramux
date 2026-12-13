@@ -17,7 +17,7 @@ func TestABotReadsWhatItReceivedWithItsCoverage(t *testing.T) {
 	w := newWorld(t)
 	w.svc.Chats = w.eng
 	u1 := engine.Account{Tenant: "T1", User: "U1"}
-	store := botstore.New(w.db, w.clk.Now, 0)
+	store := botstore.New(w.db, w.clk.Now)
 	w.svc.Bots, w.svc.BotStore = map[engine.Account]bool{u1: true}, store
 	now := w.clk.Now()
 	if err := store.Keep(ctx, u1, []botstore.Incoming{

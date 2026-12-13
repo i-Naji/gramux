@@ -3,6 +3,7 @@ package actions_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/i-Naji/gramux/internal/actions"
 	"github.com/i-Naji/gramux/internal/jobs"
+	"github.com/i-Naji/gramux/internal/maintain"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 	"github.com/i-Naji/gramux/internal/testkit"
 )
@@ -144,12 +146,15 @@ func TestAKeyBelongsToItsCallerAndAccount(t *testing.T) {
 }
 
 func TestOldActionsAreForgotten(t *testing.T) {
-	s, c := newStore(t)
+	db, c := testkit.DB(t), testkit.NewClock()
+	s := actions.NewStore(db, c.Now)
 	old, _ := begin(t, s, press("old"))
 	c.Add(29 * 24 * time.Hour)
 	recent, _ := begin(t, s, press("recent"))
 	c.Add(2 * 24 * time.Hour)
-	begin(t, s, press("now"))
+	if err := maintain.Round(ctx, db, maintain.Retention{Actions: 30 * 24 * time.Hour}, c.Now(), slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatal(err)
+	}
 	if a, again := begin(t, s, press("old")); again || a.ID == old.ID {
 		t.Errorf("an action from 31 days ago is still held: %+v", a)
 	}
@@ -323,7 +328,8 @@ func TestARefusalEndsAnActionOnlyIfNothingWasAskedBefore(t *testing.T) {
 
 // Nothing that may have happened is forgotten: its key would be new again.
 func TestWhatIsNotOverIsKept(t *testing.T) {
-	s, c := newStore(t)
+	db, c := testkit.DB(t), testkit.NewClock()
+	s := actions.NewStore(db, c.Now)
 	open, partly, doubt, done, idle := press("open"), text("partly"), press("doubt"), press("done"), press("idle")
 	h, _ := begin(t, s, open)
 	err := h.Attempt(ctx, 0)
@@ -340,7 +346,9 @@ func TestWhatIsNotOverIsKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.Add(400 * 24 * time.Hour)
-	begin(t, s, press("now"))
+	if err := maintain.Round(ctx, db, maintain.Retention{Actions: 30 * 24 * time.Hour}, c.Now(), slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatal(err)
+	}
 	for n, kept := range map[*actions.New]bool{&open: true, &partly: true, &doubt: true, &done: false, &idle: false} {
 		if _, again := begin(t, s, *n); again != kept {
 			t.Errorf("%s is kept: %v, want %v", n.Key, again, kept)

@@ -262,7 +262,7 @@ func TestACallAfterConnectingDoesNotWaitForTheChannels(t *testing.T) {
 // the answer as well. It is one message.
 func TestABotsOwnMessageIsStoredOnce(t *testing.T) {
 	r := serveBot(t, &botConn{})
-	r.live.BotStore = botstore.New(r.lane.DB, r.at, 0)
+	r.live.BotStore = botstore.New(r.lane.DB, r.at)
 	testkit.Eventually(t, "the bot connected", func() bool {
 		st, err := r.live.LoginStatus(ctx, t1)
 		return err == nil && st.Reason == "not_paired"

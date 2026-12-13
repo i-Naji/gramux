@@ -134,7 +134,7 @@ func TestALongMessageStopsWhenItsAccessEnds(t *testing.T) {
 	})
 	t.Run("sent directly", func(t *testing.T) {
 		w := sendWorld(t)
-		w.svc.Audit = audit.New(w.db, w.clk.Now, 0)
+		w.svc.Audit = audit.New(w.db, w.clk.Now)
 		w.svc.Chats = &afterSend{w.eng, func() { w.auth.revoke("t:first") }}
 		caller := w.login("first", sender)
 		req := app.ChatSendRequest{Text: longText, IdempotencyKey: "k"}

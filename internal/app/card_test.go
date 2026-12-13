@@ -454,7 +454,7 @@ func TestAnAnswerCountsByWhenItWasWritten(t *testing.T) {
 // Asking a bot and previewing a link hand words to others.
 func TestAQuestionToABotAndALinkPreviewAreAudited(t *testing.T) {
 	w := sendWorld(t)
-	w.svc.Audit = audit.New(w.db, w.clk.Now, 0)
+	w.svc.Audit = audit.New(w.db, w.clk.Now)
 	g := writing("U1", "user:502")
 	if _, err := w.svc.InlineQuery(w.as(g), g, "U1", "user:502", app.InlineRequest{Bot: shopBot, Query: "secret words"}); err != nil {
 		t.Fatal(err)

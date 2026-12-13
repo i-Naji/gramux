@@ -408,3 +408,23 @@ func TestAStoppedJobEndsWithWhatBelongsToIt(t *testing.T) {
 		t.Errorf("unfinished: %v %v", list, err)
 	}
 }
+
+// What a job read is not kept once it is over, however it ended.
+func TestTheRecordsOfAJobGoWhenItEnds(t *testing.T) {
+	db := testkit.DB(t)
+	for _, state := range []string{jobs.Done, jobs.Cancelled, jobs.Failed, jobs.Waiting} {
+		for _, q := range []string{
+			`INSERT INTO job (id, tenant, account, caller, idem_key, request_hash, request, state, created_at, deadline_at, next_run_at) VALUES (?1, 'T', 'a', 'c', ?1, 'h', '{}', 'running', 1, 1, 1)`,
+			`INSERT INTO job_record (job_id, peer, msg_id, date, text, author, public) VALUES (?1, '@x', 1, 1, 'text', '', 1)`,
+			`UPDATE job SET state = ?1 WHERE id = ?1`} {
+			if _, err := db.ExecContext(t.Context(), q, state); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var n int
+		_ = db.QueryRowContext(t.Context(), `SELECT count(*) FROM job_record WHERE job_id = ?`, state).Scan(&n)
+		if want := map[bool]int{true: 1}[state == jobs.Waiting]; n != want {
+			t.Errorf("%s: %d records, want %d", state, n, want)
+		}
+	}
+}

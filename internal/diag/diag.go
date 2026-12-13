@@ -319,6 +319,13 @@ func accountChecks(ctx context.Context, o Options, cfg *config.Config, base stri
 		return append(out, Check{Name: "accounts", Status: Fail, Detail: fmt.Sprintf("/admin/accounts answered %d", code)})
 	}
 	out = append(out, Check{Name: "accounts", Status: OK, Detail: "owner " + own.Name + " sees " + strings.Join(listed.Accounts, ", ")})
+	var stats struct {
+		Open int `json:"open_actions"`
+	}
+	if code, err := getJSON(ctx, base+"/admin/stats", token, o.Timeout, &stats); err == nil && code == http.StatusOK && stats.Open > 0 {
+		out = append(out, Check{Name: "open actions", Status: Warn, Detail: fmt.Sprintf("%d writes have an unknown outcome or were sent in part", stats.Open),
+			Next: "gramux action list" + configArg(o.ConfigPath, o.Getenv)})
+	}
 	out = append(out, botChecks(ctx, o, base, token)...)
 	if !o.LoginState {
 		return append(out, Check{Name: "login state", Status: Skipped, Detail: "pass --login-state to ask (it may connect idle accounts)"})

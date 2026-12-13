@@ -90,8 +90,8 @@ func botWriterWorld(t *testing.T) (*world, *fakeBotWriter) {
 	f := &fakeBotWriter{}
 	w.svc.Chats = w.eng
 	w.svc.Actions = actions.NewStore(w.db, w.clk.Now)
-	w.svc.Audit = audit.New(w.db, w.clk.Now, 0)
-	w.svc.Bots, w.svc.BotStore, w.svc.BotWriter = map[engine.Account]bool{u1: true}, botstore.New(w.db, w.clk.Now, 0), f
+	w.svc.Audit = audit.New(w.db, w.clk.Now)
+	w.svc.Bots, w.svc.BotStore, w.svc.BotWriter = map[engine.Account]bool{u1: true}, botstore.New(w.db, w.clk.Now), f
 	return w, f
 }
 
@@ -198,7 +198,7 @@ func TestABotSendsPollsAsItself(t *testing.T) {
 	f := &fakeBotWriter{}
 	bot := engine.Account{Tenant: "T1", User: "U1"}
 	w.svc.Bots = map[engine.Account]bool{bot: true}
-	w.svc.BotWriter, w.svc.BotStore = f, botstore.New(w.db, w.clk.Now, 0)
+	w.svc.BotWriter, w.svc.BotStore = f, botstore.New(w.db, w.clk.Now)
 	g := app.Grant{Name: "b", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeSend}, SendTo: []string{"user:502"}}
 	res, err := w.svc.PollSend(ctx, g, "U1", "user:502", app.PollRequest{Question: "Lunch?", Options: []string{"yes", "no"}, IdempotencyKey: "p1"})
 	if err != nil || res.MessageID == 0 || f.lastText != "Lunch?" || w.eng.SentTo("user:502") != 0 {
@@ -224,7 +224,7 @@ func TestBotEventsFollowTheReadList(t *testing.T) {
 	f := &fakeBotWriter{}
 	bot := engine.Account{Tenant: "T1", User: "U1"}
 	w.svc.Bots = map[engine.Account]bool{bot: true}
-	w.svc.BotWriter, w.svc.BotStore = f, botstore.New(w.db, w.clk.Now, 0)
+	w.svc.BotWriter, w.svc.BotStore = f, botstore.New(w.db, w.clk.Now)
 	for _, e := range []botstore.Event{{Kind: "inline_query", FromID: "user:42", Data: "weather", QueryID: "77"},
 		{Kind: "joined", Chat: "channel:700", FromID: "user:9"}, {Kind: "joined", Chat: "channel:800", FromID: "user:9"}} {
 		if err := w.svc.BotStore.KeepEvent(ctx, bot, e); err != nil {

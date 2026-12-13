@@ -261,7 +261,7 @@ func TestOneProcessReceivesABotsUpdates(t *testing.T) {
 
 func TestABotKeepsWhatItsOwnerAndGroupsSendButNotStrangers(t *testing.T) {
 	r := serveBot(t, &botConn{})
-	r.live.BotStore = botstore.New(r.lane.DB, r.at, 0)
+	r.live.BotStore = botstore.New(r.lane.DB, r.at)
 	testkit.Eventually(t, "the bot connected", func() bool {
 		st, err := r.live.LoginStatus(ctx, t1)
 		return err == nil && st.Reason == "not_paired"
@@ -310,7 +310,7 @@ func TestABotKeepsWhatItsOwnerAndGroupsSendButNotStrangers(t *testing.T) {
 
 func TestABotWritesBackToWhoItHeardFromAndKeepsPresses(t *testing.T) {
 	r := serveBot(t, &botConn{})
-	r.live.BotStore = botstore.New(r.lane.DB, r.at, 0)
+	r.live.BotStore = botstore.New(r.lane.DB, r.at)
 	testkit.Eventually(t, "the bot connected", func() bool {
 		st, err := r.live.LoginStatus(ctx, t1)
 		return err == nil && st.Reason == "not_paired"
@@ -359,7 +359,7 @@ func TestABotWritesBackToWhoItHeardFromAndKeepsPresses(t *testing.T) {
 
 func TestApprovalPressesGoToTheServiceAndAreNotKept(t *testing.T) {
 	r := serveBot(t, &botConn{})
-	r.live.BotStore = botstore.New(r.lane.DB, r.at, 0)
+	r.live.BotStore = botstore.New(r.lane.DB, r.at)
 	got := make(chan botstore.Press, 1)
 	r.live.OnApprovalPress = func(_ context.Context, _ engine.Account, p botstore.Press) error { got <- p; return nil }
 	testkit.Eventually(t, "the bot connected", func() bool {
@@ -389,7 +389,7 @@ func TestApprovalPressesGoToTheServiceAndAreNotKept(t *testing.T) {
 
 func TestABotKeepsInlineQueriesAndGroupChanges(t *testing.T) {
 	r := serveBot(t, &botConn{})
-	r.live.BotStore = botstore.New(r.lane.DB, r.at, 0)
+	r.live.BotStore = botstore.New(r.lane.DB, r.at)
 	testkit.Eventually(t, "the bot connected", func() bool {
 		st, err := r.live.LoginStatus(ctx, t1)
 		return err == nil && st.Reason == "not_paired"
@@ -516,7 +516,7 @@ func TestAPairedBotKeepsItsOwner(t *testing.T) {
 // what it is on record to have sent there.
 func TestABotDeletesOnlyWhatItSentToTheChat(t *testing.T) {
 	r := serveBot(t, &botConn{})
-	r.live.BotStore = botstore.New(r.lane.DB, r.at, 0)
+	r.live.BotStore = botstore.New(r.lane.DB, r.at)
 	testkit.Eventually(t, "the bot connected", func() bool { return r.live.BotUsername(t1) != "" })
 	if err := r.lane.Store.SetBotOwner(ctx, t1, state.Owner{ID: 501, PairedAt: r.at()}); err != nil {
 		t.Fatal(err)
@@ -579,7 +579,7 @@ func TestABotsIDIsKnownFromItsToken(t *testing.T) {
 // A bot changes and reacts to a message only in the chat that it is in.
 func TestABotChangesAMessageOnlyInItsChat(t *testing.T) {
 	r := serveBot(t, &botConn{})
-	r.live.BotStore = botstore.New(r.lane.DB, r.at, 0)
+	r.live.BotStore = botstore.New(r.lane.DB, r.at)
 	testkit.Eventually(t, "the bot connected", func() bool { return r.live.BotUsername(t1) != "" })
 	if err := r.lane.Store.SetBotOwner(ctx, t1, state.Owner{ID: 501, PairedAt: r.at()}); err != nil {
 		t.Fatal(err)
@@ -639,7 +639,7 @@ func botBatch(at time.Time) *tg.Updates {
 
 func TestABatchIsStoredOnceAndInItsOrder(t *testing.T) {
 	r := serveBot(t, &botConn{})
-	store := botstore.New(r.lane.DB, r.at, 0)
+	store := botstore.New(r.lane.DB, r.at)
 	r.live.BotStore = store
 	if err := r.lane.Store.SetBotOwner(ctx, t1, state.Owner{ID: 501, PairedAt: r.at()}); err != nil {
 		t.Fatal(err)
@@ -665,7 +665,7 @@ func TestABatchIsStoredOnceAndInItsOrder(t *testing.T) {
 func TestABotsCheckpointDoesNotPassWhatWasNotStored(t *testing.T) {
 	for name, table := range map[string]string{"a storage error": "bot_message", "a failed look for the owner": "bot_owner"} {
 		r := serveBot(t, &botConn{})
-		r.live.BotStore = botstore.New(r.lane.DB, r.at, 0)
+		r.live.BotStore = botstore.New(r.lane.DB, r.at)
 		if _, err := r.lane.DB.ExecContext(ctx, "DROP TABLE "+table); err != nil {
 			t.Fatal(err)
 		}
@@ -682,7 +682,7 @@ func TestABotsCheckpointDoesNotPassWhatWasNotStored(t *testing.T) {
 // A press that the service does not take now is there at the next start.
 func TestAnApprovalPressWaitsUntilItIsTaken(t *testing.T) {
 	r := serveBot(t, &botConn{})
-	store := botstore.New(r.lane.DB, r.at, 0)
+	store := botstore.New(r.lane.DB, r.at)
 	r.live.BotStore = store
 	asked := make(chan struct{}, 1)
 	r.live.OnApprovalPress = func(context.Context, engine.Account, botstore.Press) error {

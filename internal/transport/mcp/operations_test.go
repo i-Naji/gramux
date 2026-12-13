@@ -83,7 +83,7 @@ func TestEveryRegisteredToolUsesKnownOperations(t *testing.T) {
 		w.Service.Log = slog.New(log)
 		if bot {
 			w.Service.Bots = map[engine.Account]bool{{Tenant: "T1", User: "U1"}: true}
-			w.Service.BotStore = botstore.New(w.DB, w.Service.Now, 0)
+			w.Service.BotStore = botstore.New(w.DB, w.Service.Now)
 		}
 		w.Grants["every"] = app.Grant{Name: "every", Tenant: "T1", Accounts: []string{"U1"}, Scopes: slices.DeleteFunc(slices.Clone(app.Scopes), func(s string) bool { return s == app.ScopeAccounts }),
 			ReadChats: []string{"user:501", "user:502"}, SendTo: []string{"user:501", "user:502"}, Bots: []string{"*"}}

@@ -42,7 +42,7 @@ func (s *Service) arrived(ctx context.Context, c *call) error {
 // ownChat is the account's own chat, or a bot's owner, when it is known.
 func (s *Service) ownChat(ctx context.Context, a engine.Account) string {
 	if v, ok := s.aliases.Load(aliasKey{a, Me}); ok && !s.Bots[a] {
-		return v.(string)
+		return v
 	}
 	if s.Bots[a] {
 		if s.BotStore != nil {

@@ -213,7 +213,12 @@ func New(svc *app.Service, auth app.Authority, mcp http.Handler, store Pinger) h
 				return
 			}
 			if path == "/admin/stats" {
-				write(w, 200, map[string]int{"accounts": len(g.Accounts), "goroutines": runtime.NumGoroutine()})
+				open, err := svc.OpenActions(r.Context(), g)
+				if err != nil {
+					fail(w, err)
+					return
+				}
+				write(w, 200, map[string]int{"accounts": len(g.Accounts), "goroutines": runtime.NumGoroutine(), "open_actions": open})
 				return
 			}
 			write(w, 200, map[string]any{"accounts": g.Accounts})

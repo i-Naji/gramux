@@ -74,11 +74,6 @@ type Part struct {
 // Over reports whether a part arrived.
 func (p Part) Over() bool { return p.State == Sent || p.State == NoReceipt }
 
-// Kept is how long an action, and so its key, is remembered after it is over.
-// One that is not over, though something was asked of Telegram, is kept for
-// good: its key must not be new again.
-const Kept = 30 * 24 * time.Hour
-
 // AnswerKept is how long Telegram is trusted to know an identifier again. After
 // that a second request could make a second message, so there is none.
 const AnswerKept = 24 * time.Hour
@@ -89,10 +84,8 @@ type Store struct {
 	db  *sqlite.DB
 	now func() time.Time
 
-	mu        sync.Mutex
-	pruned    time.Time
-	retention time.Duration
-	held      map[[4]string]*turn // by tenant, account, caller and key
+	mu   sync.Mutex
+	held map[[4]string]*turn // by tenant, account, caller and key
 }
 
 // turn is a key in use. Whoever puts something in free holds it.
@@ -103,15 +96,7 @@ type turn struct {
 
 // NewStore returns the journal.
 func NewStore(db *sqlite.DB, now func() time.Time) *Store {
-	return NewStoreWithRetention(db, now, Kept)
-}
-
-// NewStoreWithRetention uses the default retry window when unset.
-func NewStoreWithRetention(db *sqlite.DB, now func() time.Time, retention time.Duration) *Store {
-	if retention <= 0 {
-		retention = Kept
-	}
-	return &Store{db: db, now: now, retention: retention, held: map[[4]string]*turn{}}
+	return &Store{db: db, now: now, held: map[[4]string]*turn{}}
 }
 
 // lock takes a key for one caller. Another waits, until its context ends.
@@ -144,23 +129,11 @@ func (s *Store) lock(ctx context.Context, n New) (release func(), err error) {
 	}
 }
 
-// prune checks the expiry index at most once an hour.
-func (s *Store) prune(ctx context.Context) error {
+// Settle ends the actions that had no answer for too long to be sent again, and
+// forgets their texts. Run it now and then.
+func (s *Store) Settle(ctx context.Context) error {
 	now := s.now()
-	s.mu.Lock()
-	due := now.Sub(s.pruned) >= time.Hour || now.Before(s.pruned)
-	if due {
-		s.pruned = now
-	}
-	s.mu.Unlock()
-	if !due {
-		return nil
-	}
 	return s.inTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM bot_action WHERE max(created_at, finished_at) < ? AND (state IN (?, ?) OR attempted_at = 0)`,
-			now.Add(-s.retention).Unix(), Done, Refused); err != nil {
-			return err
-		}
 		// A request without an answer is not sent again after AnswerKept, so
 		// what it would have sent is not needed any more. What stopped between
 		// two messages can still go on.
@@ -170,10 +143,7 @@ func (s *Store) prune(ctx context.Context) error {
 			Uncertain, now.Unix(), Reserved, Attempted, now.Add(-AnswerKept).Unix()); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE action_part SET body = '' WHERE body <> '' AND action_id IN (SELECT id FROM bot_action WHERE state = ?)`, Uncertain); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(ctx, `DELETE FROM action_part WHERE NOT EXISTS (SELECT 1 FROM bot_action a WHERE a.id = action_id)`)
+		_, err := tx.ExecContext(ctx, `UPDATE action_part SET body = '' WHERE body <> '' AND action_id IN (SELECT id FROM bot_action WHERE state = ?)`, Uncertain)
 		return err
 	})
 }
@@ -325,9 +295,6 @@ const oldForm = "v1:"
 // names a different request answers jobs.ErrKeyReused. Without a key every
 // call is a new action.
 func (s *Store) Begin(ctx context.Context, n New) (_ *Held, err error) {
-	if err := s.prune(ctx); err != nil {
-		return nil, err
-	}
 	raw := make([]byte, 24)
 	if _, err := rand.Read(raw); err != nil {
 		return nil, err
@@ -556,4 +523,59 @@ func (s *Store) Recent(ctx context.Context, tenant, account string, limit int) (
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// openEnded are the actions of which nobody knows whether they arrived, or that
+// were sent in part. What was asked of Telegram just now may still get its answer.
+const openEnded = ` (state = 'uncertain' OR state = 'reserved' AND attempted_at <> 0 AND attempted_at < ?1)`
+
+// openAge is how long ago the last attempt of an open action has to be.
+const openAge = 10 * time.Minute
+
+// Open is an action that is kept for ever, because its end is not known.
+type Open struct {
+	ID, Tenant, Account, Caller, Kind, Target, Key, State string
+	Created                                               time.Time
+	Parts, Arrived                                        int
+}
+
+// Opens lists them, the newest first.
+func (s *Store) Opens(ctx context.Context) ([]Open, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, tenant, account, caller, kind, bot, idem_key, state, created_at,
+		(SELECT count(*) FROM action_part p WHERE p.action_id = id), (SELECT count(*) FROM action_part p WHERE p.action_id = id AND p.state IN (?2, ?3))
+		FROM bot_action WHERE`+openEnded+` ORDER BY created_at DESC, id`, s.now().Add(-openAge).Unix(), Sent, NoReceipt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Open
+	for rows.Next() {
+		var o Open
+		var at int64
+		if err := rows.Scan(&o.ID, &o.Tenant, &o.Account, &o.Caller, &o.Kind, &o.Target, &o.Key, &o.State, &at, &o.Parts, &o.Arrived); err != nil {
+			return nil, err
+		}
+		o.Created = time.Unix(at, 0).UTC()
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+// Forget removes one of them. It reports whether there was one: none whose
+// outcome is known, that is under way, or that an approval still goes on with.
+func (s *Store) Forget(ctx context.Context, id string) (gone bool, err error) {
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM bot_action WHERE id = ?2 AND`+openEnded+`
+			AND NOT EXISTS (SELECT 1 FROM approval WHERE action_id = ?2 AND state IN ('approved', 'carrying_out'))`, s.now().Add(-openAge).Unix(), id)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return err
+		}
+		gone = true
+		_, err = tx.ExecContext(ctx, `DELETE FROM action_part WHERE action_id = ?`, id)
+		return err
+	})
+	return gone, err
 }

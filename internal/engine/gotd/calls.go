@@ -88,17 +88,23 @@ type Calls struct {
 	floods   map[uint32][]time.Time // when each method was told to wait
 	paused   time.Time              // sends stop until then after PEER_FLOOD
 	classes  map[string][]*rate.Limiter
-	peers    map[string]*rate.Limiter
+	peers    map[string]*pacer // by the chat a send goes to
 	authLost func(error)
 	// lost is set once Telegram ended the session: no call can succeed
 	// after that, and one cut off as the connection closes says why.
 	lost bool
 }
 
+// pacer is the pace of the sends to one chat, and when it was last used.
+type pacer struct {
+	*rate.Limiter
+	used time.Time
+}
+
 // NewCalls returns the guard of one account. Calls pass once it is started.
 func NewCalls(l Limits) *Calls {
 	c := &Calls{limits: l, until: map[uint32]time.Time{}, floods: map[uint32][]time.Time{},
-		peers: map[string]*rate.Limiter{}}
+		peers: map[string]*pacer{}}
 	c.classes = map[string][]*rate.Limiter{
 		"history": {rate.NewLimiter(rate.Every(30*time.Second/24), 24)},
 		"send":    {rate.NewLimiter(rate.Every(2*time.Second), 30)},
@@ -405,14 +411,18 @@ func (c *Calls) reserve(class string, input bin.Encoder, now time.Time) (time.Du
 		if key, person := peerOf(input); key != "" {
 			l, ok := c.peers[key]
 			if !ok {
-				if person {
-					l = rate.NewLimiter(rate.Every(1100*time.Millisecond), 1)
-				} else {
-					l = rate.NewLimiter(rate.Every(time.Minute/16), 16)
+				for k, old := range c.peers { // one that idles holds nobody back
+					if now.Sub(old.used) > time.Hour {
+						delete(c.peers, k)
+					}
+				}
+				if l = (&pacer{Limiter: rate.NewLimiter(rate.Every(time.Minute/16), 16)}); person {
+					l.Limiter = rate.NewLimiter(rate.Every(1100*time.Millisecond), 1)
 				}
 				c.peers[key] = l
 			}
-			limiters = append(limiters, l)
+			l.used = now
+			limiters = append(limiters, l.Limiter)
 		}
 	}
 	var delay time.Duration

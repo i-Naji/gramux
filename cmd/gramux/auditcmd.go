@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"text/tabwriter"
-	"time"
 
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/audit"
@@ -36,7 +35,7 @@ func (c *cli) auditCmd(ctx context.Context, args []string) error {
 		return err
 	}
 	defer func() { _ = db.Close() }()
-	list, err := audit.New(db, c.now, time.Duration(cfg.AuditDays)*24*time.Hour).List(ctx, audit.Query{
+	list, err := audit.New(db, c.now).List(ctx, audit.Query{
 		Caller: *caller, Account: *account, Since: from, DeniedOnly: *denied, Limit: *limit})
 	if err != nil {
 		return err

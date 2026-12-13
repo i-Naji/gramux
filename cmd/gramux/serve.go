@@ -38,6 +38,7 @@ import (
 	"github.com/i-Naji/gramux/internal/fixture"
 	"github.com/i-Naji/gramux/internal/identity"
 	"github.com/i-Naji/gramux/internal/jobs"
+	"github.com/i-Naji/gramux/internal/maintain"
 	"github.com/i-Naji/gramux/internal/marks"
 	"github.com/i-Naji/gramux/internal/mirror"
 	"github.com/i-Naji/gramux/internal/oauth"
@@ -63,6 +64,7 @@ type instance struct {
 	log      *slog.Logger
 	svc      *app.Service
 	work     *app.Work
+	keep     maintain.Retention
 	// telegram keeps the accounts connected until ctx ends. Nil is an engine
 	// without connections.
 	telegram func(ctx context.Context) error
@@ -112,7 +114,7 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 	if err != nil {
 		return nil, err
 	}
-	inst.db = db
+	inst.db, inst.keep = db, cfg.Keep()
 	// Without an oauth block nothing is offered, so every client ends.
 	if err := (&oauth.Server{DB: db, Accesses: cfg.OAuthAccesses}).EndChanged(ctx); err != nil {
 		return nil, fmt.Errorf("look at the remote clients before serving: %w", err)
@@ -145,7 +147,7 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 		inst.live.Light = light
 		inst.live.Engine.TrackUsage = func(a engine.Account) bool { return inst.live.Idle > 0 || inst.live.Light[a] }
 		inst.live.Engine.Demand = inst.live.Demand
-		inst.live.BotStore = botstore.New(db, time.Now, time.Duration(cfg.BotDays)*24*time.Hour)
+		inst.live.BotStore = botstore.New(db, time.Now)
 		inst.live.Bots = map[engine.Account]gotd.BotAccount{}
 		for a, b := range cfg.Bots() {
 			inst.live.Bots[a] = gotd.BotAccount{TokenFile: b.TokenFile, AllowUsers: b.AllowUsers}
@@ -182,9 +184,9 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 		Jobs: store, Accounts: cfg.Accounts(), Limits: limits, Now: time.Now,
 		Wake: inst.runner.Wake, Login: login, Research: eng, Chats: chat,
 		FilesDir: cfg.FilesDir(), MaxFile: cfg.MaxFile(), ReadPDFs: cfg.ReadPDFs(),
-		Actions: actions.NewStoreWithRetention(db, time.Now, time.Duration(cfg.ActionDays)*24*time.Hour), Log: log,
+		Actions: actions.NewStore(db, time.Now), Log: log,
 		Files: files.New(db, time.Now), Accesses: authority.All,
-		Audit:     audit.New(db, time.Now, time.Duration(cfg.AuditDays)*24*time.Hour),
+		Audit:     audit.New(db, time.Now),
 		Authority: authority, Work: inst.work,
 	}
 	if inst.live != nil {
@@ -318,6 +320,10 @@ func (i *instance) begin() error {
 					return nil
 				})
 			}
+		}),
+		start("upkeep", i.db != nil, func(ctx context.Context) {
+			i.log.Info("upkeep deletes what is over", "what", i.keep.String())
+			maintain.Run(ctx, i.db, i.keep, i.log)
 		}),
 		start("alerts", len(i.alerts) > 0, func(ctx context.Context) { i.svc.RunAlerts(ctx, i.alerts, i.log) }),
 		start("webhooks", i.hooks != nil, func(ctx context.Context) { i.hooks.Run(ctx) }),

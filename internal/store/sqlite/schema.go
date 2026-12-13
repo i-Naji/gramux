@@ -75,6 +75,7 @@ CREATE TABLE run_state (
 	user_id INTEGER PRIMARY KEY, running INTEGER NOT NULL
 );
 CREATE INDEX chat_order ON chat(user_id,pinned DESC,top_date DESC,peer_id);
+CREATE INDEX chat_top ON chat (user_id, top_id) WHERE ns <> 'channel';
 CREATE INDEX chat_repair ON chat(user_id,ns,peer_id) WHERE repair=1;
 CREATE TABLE chat_counts(
  user_id INTEGER NOT NULL,kind TEXT NOT NULL,total INTEGER NOT NULL,
@@ -96,6 +97,10 @@ CREATE TRIGGER chat_changed AFTER UPDATE OF kind,unread,marked,folder ON chat
  INSERT INTO chat_counts VALUES(NEW.user_id,NEW.kind,1,NEW.unread>0 OR NEW.marked,NEW.folder=1)
  ON CONFLICT(user_id,kind) DO UPDATE SET total=total+1,unread=unread+excluded.unread,archived=archived+excluded.archived;
 END;
+
+-- When this kind of database first had rows deleted by age: what was there then
+-- is kept for as long again. Empty in a new one.
+CREATE TABLE upkeep (at INTEGER NOT NULL);
 
 -- Which chat each file came from that the service saved.
 CREATE TABLE file (
@@ -133,6 +138,7 @@ CREATE TABLE cap_use (
 	target TEXT NOT NULL DEFAULT '', fresh INTEGER NOT NULL DEFAULT 0, n INTEGER NOT NULL DEFAULT 1,
 	action_id TEXT NOT NULL DEFAULT ''
 );
+CREATE INDEX cap_use_at ON cap_use (at);
 CREATE INDEX cap_use_account ON cap_use (tenant, account, class, at);
 CREATE INDEX cap_use_caller ON cap_use (tenant, caller, class, at);
 CREATE UNIQUE INDEX cap_use_action ON cap_use (action_id) WHERE action_id <> '';
@@ -165,6 +171,7 @@ CREATE TABLE bot_message (
 	mentions_me INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (tenant, account, chat, msg_id)
 );
+CREATE INDEX bot_message_id ON bot_message (tenant, account, msg_id);
 CREATE INDEX bot_message_date ON bot_message (date);
 CREATE TABLE bot_chat (
 	tenant TEXT NOT NULL, account TEXT NOT NULL, chat TEXT NOT NULL, kind TEXT NOT NULL DEFAULT '',
@@ -211,7 +218,7 @@ CREATE TABLE approval (
 	card_account TEXT NOT NULL DEFAULT '', card_chat TEXT NOT NULL DEFAULT '', card_msg INTEGER NOT NULL DEFAULT 0,
 	credential TEXT NOT NULL DEFAULT '', grant_digest TEXT NOT NULL DEFAULT '', action_id TEXT NOT NULL DEFAULT ''
 );
-CREATE INDEX approval_state ON approval (state);
+CREATE INDEX approval_state ON approval (state, expires);
 CREATE UNIQUE INDEX approval_waiting ON approval (tenant, credential, payload_hash) WHERE state = 'pending';
 -- What the service sent to a person's own chat, where approval cards are
 -- answered, and how far the answers there were read.
@@ -280,6 +287,10 @@ CREATE TABLE job_record (
 	link TEXT NOT NULL DEFAULT '', linked INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (job_id, peer, msg_id)
 );
+-- What a job read goes as soon as it ends, in whatever way.
+CREATE TRIGGER job_ended AFTER UPDATE OF state ON job WHEN NEW.state IN ('done', 'cancelled', 'failed') BEGIN
+ DELETE FROM job_record WHERE job_id = NEW.id;
+END;
 CREATE TABLE outbox (
 	tenant TEXT NOT NULL, account TEXT NOT NULL, key TEXT NOT NULL,
 	random_id INTEGER NOT NULL, text TEXT NOT NULL, state TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',

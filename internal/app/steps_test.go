@@ -53,7 +53,7 @@ var stillBanned = &engine.PartlyDone{Done: []string{"banned"}, Left: "not yet un
 
 func kickWorld(t *testing.T, unban func(n int) error) (*world, *managed) {
 	w := sendWorld(t)
-	w.svc.Audit = audit.New(w.db, w.clk.Now, 0)
+	w.svc.Audit = audit.New(w.db, w.clk.Now)
 	m := &managed{Engine: w.eng}
 	m.do = func(n int, op engine.AdminOp) (engine.AdminResult, error) {
 		if op.Op == "kick" {

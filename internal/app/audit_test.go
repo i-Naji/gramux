@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/audit"
@@ -17,7 +16,7 @@ import (
 func auditWorld(t *testing.T) *world {
 	t.Helper()
 	w := sendWorld(t)
-	w.svc.Audit = audit.New(w.db, w.clk.Now, 0)
+	w.svc.Audit = audit.New(w.db, w.clk.Now)
 	return w
 }
 
@@ -79,26 +78,6 @@ func TestAuditOwnStaysWithinTheGrant(t *testing.T) {
 	}
 	if _, err := w.svc.AuditOwn(ctx, sender, app.AuditQuery{Limit: 500}); err == nil {
 		t.Error("limit 500 accepted")
-	}
-}
-
-func TestOldEntriesArePruned(t *testing.T) {
-	w := sendWorld(t)
-	now := w.clk.Now()
-	clock := now
-	store := audit.New(w.db, func() time.Time { return clock }, 24*time.Hour)
-	if err := store.Record(ctx, audit.Entry{At: now.Add(-48 * time.Hour), Account: "U1", Caller: "c", Action: "chat send", Outcome: "done"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Record(ctx, audit.Entry{Account: "U1", Caller: "c", Action: "chat send", Outcome: "done"}); err != nil {
-		t.Fatal(err)
-	}
-	list, err := store.List(ctx, audit.Query{})
-	if err != nil || len(list) != 1 {
-		t.Fatalf("after pruning: %+v %v", list, err)
-	}
-	if !strings.HasPrefix(list[0].Action, "chat") {
-		t.Errorf("kept: %+v", list[0])
 	}
 }
 
