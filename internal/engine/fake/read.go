@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/i-Naji/gramux/internal/engine"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -11,7 +12,7 @@ import (
 
 // ChatHistory implements engine.ChatReader: Alice's chat has six messages,
 // the others none.
-func (e *Engine) ChatHistory(_ context.Context, a engine.Account, chatID string, q engine.HistoryQuery) ([]engine.ChatMessage, error) {
+func (e *Engine) ChatHistory(_ context.Context, a engine.Account, chatID string, q engine.HistoryQuery) (page engine.HistoryPage, err error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.reading++; e.reading > e.MaxReads {
@@ -25,11 +26,11 @@ func (e *Engine) ChatHistory(_ context.Context, a engine.Account, chatID string,
 		if e.readsLeft--; e.readsLeft < 0 {
 			err := e.failRead
 			e.failRead = nil
-			return nil, err
+			return page, err
 		}
 	}
 	if err := e.gate(a, "history"); err != nil {
-		return nil, err
+		return page, err
 	}
 	e.Calls["chat_history"]++
 	e.LastHistory = q
@@ -38,38 +39,41 @@ func (e *Engine) ChatHistory(_ context.Context, a engine.Account, chatID string,
 		known = known || c.ID == chatID
 	}
 	if !known {
-		return nil, fmt.Errorf("%w: %s is not in the chat list", engine.ErrNotFound, chatID)
+		return page, fmt.Errorf("%w: %s is not in the chat list", engine.ErrNotFound, chatID)
 	}
-	if ms, ok := e.ChatMessages[chatID]; ok {
-		out := []engine.ChatMessage{}
-		for _, m := range ms {
-			if m.ID > q.AfterID && (q.BeforeID == 0 || m.ID < q.BeforeID) {
-				out = append(out, m)
-			}
-		}
-		if q.Limit > 0 && len(out) > q.Limit && q.AfterID > 0 {
-			out = out[:q.Limit]
-		}
-		return out, nil
+	ms, ok := e.ChatMessages[chatID]
+	if !ok && chatID == "user:501" {
+		ms = e.alice()
 	}
-	if chatID != "user:501" {
-		return []engine.ChatMessage{}, nil
+	var ids []int
+	take := func(m engine.ChatMessage) bool {
+		return (q.BeforeID == 0 || m.ID < q.BeforeID) && m.ID > q.AfterID && (q.BeforeDate.IsZero() || q.BeforeID > 0 || m.Date.Before(q.BeforeDate))
 	}
-	var out []engine.ChatMessage
-	for _, m := range e.alice() {
-		if (q.BeforeID == 0 || m.ID < q.BeforeID) && m.ID > q.AfterID && (q.BeforeDate.IsZero() || m.Date.Before(q.BeforeDate)) {
-			out = append(out, m)
+	for _, m := range ms {
+		if take(m) {
+			ids = append(ids, m.ID)
 		}
 	}
-	if q.Limit > 0 && len(out) > q.Limit {
-		if q.AfterID > 0 {
-			out = out[:q.Limit]
+	slices.Sort(ids)
+	if q.Limit > 0 && len(ids) > q.Limit {
+		if q.AfterID > 0 && q.BeforeID == 0 {
+			ids = ids[:q.Limit]
 		} else {
-			out = out[len(out)-q.Limit:]
+			ids = ids[len(ids)-q.Limit:]
 		}
 	}
-	return out, nil
+	page.Messages = []engine.ChatMessage{}
+	for _, m := range ms {
+		if slices.Contains(ids, m.ID) && m.Media != Hidden {
+			page.Messages = append(page.Messages, m)
+		}
+	}
+	return page, page.Turn(q, ids)
 }
+
+// Hidden marks a message of ChatMessages that Telegram has and that cannot be
+// shown.
+const Hidden = "hidden"
 
 // alice is the chat with Alice: six messages, oldest first.
 func (e *Engine) alice() []engine.ChatMessage {

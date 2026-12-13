@@ -94,7 +94,7 @@ func TestOnlyTheAccountsOwnMessagesAreDeleted(t *testing.T) {
 func TestMessagesAreForwardedOnce(t *testing.T) {
 	l, srv := listedLane(t)
 	srv.GiveHistory(501, 5)
-	page, err := l.Engine.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{Limit: 2})
+	page, err := shown(l.Engine.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{Limit: 2}))
 	if err != nil || len(page) != 2 {
 		t.Fatal(page, err)
 	}

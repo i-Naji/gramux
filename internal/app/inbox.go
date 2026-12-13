@@ -104,8 +104,8 @@ func (s *Service) Inbox(ctx context.Context, g Grant, account string, q InboxQue
 		}
 		group.Go(func() error {
 			err := recovery.Do(s.Log, "inbox", func() error {
-				ms, err := s.Chats.ChatHistory(ctx, a, ch.ID, engine.HistoryQuery{AfterID: ch.LastReadID, Limit: per})
-				for _, m := range ms {
+				page, err := s.Chats.ChatHistory(ctx, a, ch.ID, engine.HistoryQuery{AfterID: ch.LastReadID, Limit: per})
+				for _, m := range page.Messages {
 					if !m.Out {
 						in.Messages = append(in.Messages, m)
 					}

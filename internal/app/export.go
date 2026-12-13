@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"slices"
 	"strconv"
 	"time"
 
@@ -26,9 +27,10 @@ type ExportRequest struct {
 	Max      int `json:"max_messages,omitempty"`
 }
 
-// Exported is one file of an export: one message a line, newest first. An
-// export that is not Complete goes on with NextBeforeID as before_id, in a
-// file of its own; the files put together are the whole.
+// Exported is one file of an export: one message a line, newest first, or with
+// AfterID alone oldest first. An export that is not Complete goes on with
+// NextBeforeID as before_id, or NextAfterID as after_id, in a file of its own;
+// the files put together are the whole.
 type Exported struct {
 	Chat     string `json:"chat"`
 	Path     string `json:"path,omitempty"`
@@ -42,6 +44,7 @@ type Exported struct {
 	// Telegram said.
 	Stopped      string `json:"stopped,omitempty"`
 	NextBeforeID int    `json:"next_before_id,omitempty"`
+	NextAfterID  int    `json:"next_after_id,omitempty"`
 }
 
 // ChatExport writes messages of a chat of the read list to a file in the
@@ -81,29 +84,40 @@ func (s *Service) ChatExport(ctx context.Context, g Grant, account, chat string,
 		lines := json.NewEncoder(w)
 		lines.SetEscapeHTML(false) // a file, not a page
 		q := engine.HistoryQuery{BeforeID: in.BeforeID, AfterID: in.AfterID}
+		forward := in.AfterID > 0 && in.BeforeID == 0
 		for out.Stopped == "" {
 			q.Limit = min(MaxHistoryPage, most-out.Messages)
-			ms, err := s.Chats.ChatHistory(ctx, c.a, chat, q)
+			page, err := s.Chats.ChatHistory(ctx, c.a, chat, q)
 			switch {
 			case err != nil && (out.Messages == 0 || ctx.Err() != nil):
 				return "", err
 			case err != nil:
 				out.Stopped = Code(err)
 				continue
-			case len(ms) == 0:
+			}
+			ms := page.Messages
+			if !forward {
+				slices.Reverse(ms)
+			}
+			for _, m := range ms {
+				if err := lines.Encode(m); err != nil {
+					return "", err
+				}
+				if out.OldestID == 0 || m.ID < out.OldestID {
+					out.OldestID = m.ID
+				}
+				out.NewestID = max(out.NewestID, m.ID)
+			}
+			out.Messages += len(ms)
+			if page.End {
 				out.Complete = true
 				return out.name(), w.Flush()
 			}
-			for i := len(ms) - 1; i >= 0; i-- {
-				if err := lines.Encode(ms[i]); err != nil {
-					return "", err
-				}
+			if forward {
+				q.AfterID = page.Next
+			} else {
+				q.BeforeID = page.Next
 			}
-			if out.Messages == 0 {
-				out.NewestID = ms[len(ms)-1].ID
-			}
-			out.Messages += len(ms)
-			out.OldestID, q.BeforeID = ms[0].ID, ms[0].ID
 			switch {
 			case out.Messages >= most:
 				out.Stopped = "size"
@@ -111,7 +125,11 @@ func (s *Service) ChatExport(ctx context.Context, g Grant, account, chat string,
 				out.Stopped = "time"
 			}
 		}
-		out.NextBeforeID = out.OldestID
+		if forward {
+			out.NextAfterID = q.AfterID
+		} else {
+			out.NextBeforeID = q.BeforeID
+		}
 		return out.name(), w.Flush()
 	})
 	if err != nil {

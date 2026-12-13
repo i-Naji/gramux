@@ -361,7 +361,7 @@ func (s *Service) nextAnswers(ctx context.Context, user int64) (answers []answer
 		}
 	}
 	from = max(from, oldest)
-	var page []engine.ChatMessage
+	var page engine.HistoryPage
 	for _, a := range accounts { // all of them are this person
 		page, err = s.Chats.ChatHistory(ctx, a, "user:"+strconv.FormatInt(user, 10), engine.HistoryQuery{AfterID: from, Limit: answersPage})
 		if err == nil {
@@ -371,12 +371,14 @@ func (s *Service) nextAnswers(ctx context.Context, user int64) (answers []answer
 	if err != nil {
 		return nil, 0, false, err
 	}
-	slices.SortFunc(page, func(a, b engine.ChatMessage) int { return a.ID - b.ID })
-	for _, m := range page {
+	if !page.End {
+		last = page.Next // also past what cannot be shown
+	}
+	for _, m := range page.Messages {
 		if m.ID <= from {
 			continue
 		}
-		last = m.ID
+		last = max(last, m.ID)
 		// An answer is a reply to the card itself, sent after it, that says yes
 		// or no.
 		r, isCard := cards[m.ReplyTo]
@@ -394,5 +396,5 @@ func (s *Service) nextAnswers(ctx context.Context, user int64) (answers []answer
 		}
 		answers = append(answers, answer{r, m.ID, yesWords[word], m.Date})
 	}
-	return answers, last, len(page) >= answersPage, nil
+	return answers, last, !page.End, nil
 }

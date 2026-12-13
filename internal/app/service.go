@@ -110,6 +110,8 @@ type Service struct {
 	posting turns[string]
 	// saved orders what is done in Saved Messages, where cards are answered.
 	saved turns[int64]
+	// statuses lets one call at a time change the status message of a key.
+	statuses turns[string]
 	// Marks keeps where each caller's catch-up ended.
 	Marks *marks.Store
 	// Jitter is the most each account waits, at random, before a message.

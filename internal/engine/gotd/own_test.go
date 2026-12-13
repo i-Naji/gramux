@@ -250,7 +250,7 @@ func TestACallAfterConnectingDoesNotWaitForTheChannels(t *testing.T) {
 	defer run.Stop()
 	time.Sleep(50 * time.Millisecond)
 	began := time.Now()
-	if _, err := l.Engine.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{Limit: 10}); err != nil {
+	if _, err := shown(l.Engine.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{Limit: 10})); err != nil {
 		t.Fatal(err)
 	}
 	if took := time.Since(began); took > time.Second {
@@ -285,7 +285,7 @@ func TestABotsOwnMessageIsStoredOnce(t *testing.T) {
 		t.Fatal(id, err)
 	}
 	time.Sleep(50 * time.Millisecond)
-	ms, err := r.live.BotStore.ChatHistory(ctx, t1, "user:502", engine.HistoryQuery{})
+	ms, err := shown(r.live.BotStore.ChatHistory(ctx, t1, "user:502", engine.HistoryQuery{}))
 	if err != nil || len(ms) != 1 || ms[0].Text != "done" || !ms[0].Out {
 		t.Errorf("kept: %+v %v", ms, err)
 	}

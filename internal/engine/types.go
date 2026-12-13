@@ -3,6 +3,7 @@ package engine
 import (
 	"fmt"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/i-Naji/gramux/internal/format"
@@ -281,12 +282,50 @@ type ChatPage struct {
 }
 
 // HistoryQuery selects messages of a chat: at most Limit, older than
-// BeforeID and newer than AfterID when they are set.
+// BeforeID and newer than AfterID when they are set. It gives the newest page
+// of those, but with AfterID alone the oldest one after it. So a caller pages
+// back with BeforeID, or on with AfterID alone, and passes the page's Next.
 type HistoryQuery struct {
 	BeforeID, AfterID, Limit int
 	// BeforeDate, when set and there is no id, starts the page just before
 	// that time.
 	BeforeDate time.Time
+}
+
+// HistoryPage is a page of a chat, oldest first. A page can be short, or have
+// no message at all, though more follow: what cannot be shown is left out. Only
+// End says that there is nothing more in the direction of the query.
+type HistoryPage struct {
+	Messages []ChatMessage
+	// Next is the BeforeID, or with AfterID alone the AfterID, of the next page.
+	Next int
+	End  bool
+}
+
+// ErrStalled is the error of a page that does not lead on.
+var ErrStalled = fmt.Errorf("%w: a page of the chat did not lead on", ErrUnavailable)
+
+// Turn fills in Next and End from the message numbers that a page had before any
+// was left out. Without any it is the end.
+func (p *HistoryPage) Turn(q HistoryQuery, ids []int) error {
+	forward := q.AfterID > 0 && q.BeforeID == 0
+	if len(ids) == 0 {
+		p.End, p.Next = true, q.BeforeID
+		if forward {
+			p.Next = q.AfterID
+		}
+		return nil
+	}
+	if forward {
+		if p.Next = slices.Max(ids); p.Next <= q.AfterID {
+			return ErrStalled
+		}
+		return nil
+	}
+	if p.Next = slices.Min(ids); q.BeforeID > 0 && p.Next >= q.BeforeID {
+		return ErrStalled
+	}
+	return nil
 }
 
 // FileInfo describes the file of a message.

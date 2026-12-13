@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -80,6 +81,10 @@ func (s *Service) alertLoop(ctx context.Context, a engine.Account, rules []Alert
 		}
 		return false
 	}
+	queue := &alertQueue{more: make(chan struct{}, 1)}
+	var sender sync.WaitGroup
+	defer sender.Wait()
+	sender.Go(func() { s.sendAlerts(ctx, a, queue, log) })
 	pause := time.Second
 	cursor := ""
 	round := func() error {
@@ -88,30 +93,28 @@ func (s *Service) alertLoop(ctx context.Context, a engine.Account, rules []Alert
 			return err
 		}
 		cursor = page.Cursor
-		var lines []string
+		if page.Reset != "" {
+			queue.lose()
+		}
 		// The owner bot's own messages, alerts among them, never alert.
 		botChat := ""
 		if s.BotWriter != nil {
 			botChat = s.BotWriter.BotChat(s.OwnerBots[a.Tenant])
 		}
 		for _, ch := range page.Changes {
+			if ch.Kind == engine.ChangeGap {
+				queue.lose()
+			}
 			if ch.Kind != engine.ChangeNew || ch.Message == nil || ch.Chat == botChat && botChat != "" {
 				continue
 			}
 			for _, r := range rules {
 				if why := r.match(ch.Chat, *ch.Message); why != "" {
-					lines = append(lines, alertLine(r.Name, why, ch))
+					queue.add(alertLine(r.Name, why, ch))
 					break
 				}
 			}
 		}
-		if len(lines) == 0 {
-			return nil
-		}
-		if err := s.tellOwner(ctx, a.Tenant, alertText(lines)); err != nil {
-			log.Warn("alert not sent", "account", a.String(), "matches", len(lines), "err", err)
-		}
-		sleepCtx(ctx, alertGap)
 		return nil
 	}
 	for ctx.Err() == nil {
@@ -162,19 +165,92 @@ func alertLine(rule, why string, ch engine.Change) string {
 	return line
 }
 
-// alertText puts up to ten matches in one message.
-func alertText(lines []string) string {
-	const most = 10
-	out := strings.Join(lines[:min(len(lines), most)], "\n\n")
-	if extra := len(lines) - most; extra > 0 {
-		out += fmt.Sprintf("\n\n…and %d more", extra)
+// maxAlerts is how many matches wait to be sent, for one account.
+const maxAlerts = 200
+
+// alertsLost tells the owner that matches are missing.
+const alertsLost = "⚠️ Some alerts may be missing: more happened than could be followed. Look into the chats that matter."
+
+// alertQueue holds the matches of an account until the owner has them. It is in
+// memory only.
+type alertQueue struct {
+	mu    sync.Mutex
+	lines []string
+	lost  bool // since the owner was last told
+	more  chan struct{}
+}
+
+func (q *alertQueue) add(line string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.lines) == maxAlerts {
+		q.lost = true
+	} else {
+		q.lines = append(q.lines, line)
 	}
-	return out
+	q.wake()
+}
+
+// lose notes that the feed left something out.
+func (q *alertQueue) lose() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.lost = true
+	q.wake()
+}
+
+func (q *alertQueue) wake() {
+	select {
+	case q.more <- struct{}{}:
+	default:
+	}
+}
+
+// take returns the next message for the owner, with up to ten matches, or "".
+func (q *alertQueue) take() string {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	n := min(len(q.lines), 10)
+	text := strings.Join(q.lines[:n], "\n\n")
+	q.lines = q.lines[n:]
+	if len(q.lines) == 0 && q.lost {
+		q.lost = false
+		text = strings.TrimPrefix(text+"\n\n"+alertsLost, "\n\n")
+	}
+	return text
+}
+
+// sendAlerts sends what the queue holds until ctx ends. A message keeps its
+// identifier over all tries, so that none arrives twice.
+func (s *Service) sendAlerts(ctx context.Context, a engine.Account, q *alertQueue, log *slog.Logger) {
+	for ctx.Err() == nil {
+		text := q.take()
+		if text == "" {
+			select {
+			case <-ctx.Done():
+			case <-q.more:
+			}
+			continue
+		}
+		id, pause := randomID(), time.Second
+		for ctx.Err() == nil {
+			err := recovery.Do(log, "alert", func() error { return s.tellOwner(ctx, a.Tenant, text, id) })
+			if err == nil {
+				break
+			}
+			pause = max(pause, time.Duration(retryAfter(err))*time.Second)
+			log.Warn("alert not sent", "account", a.String(), "err", err, "retry_in", pause)
+			sleepCtx(ctx, pause)
+			pause = min(2*pause, time.Minute)
+		}
+		sleepCtx(ctx, alertGap)
+	}
 }
 
 // tellOwner sends the owner of a tenant a message from the service itself,
-// through the tenant's owner bot.
-func (s *Service) tellOwner(ctx context.Context, tenant, text string) error {
+// through the tenant's owner bot. Its parts go out under id and the numbers
+// after it, so that it can be sent again.
+func (s *Service) tellOwner(ctx context.Context, tenant, text string, id int64) error {
 	ctx, end, err := s.Work.Write(ctx)
 	if err != nil {
 		return err
@@ -191,9 +267,8 @@ func (s *Service) tellOwner(ctx context.Context, tenant, text string) error {
 	if !ok {
 		return fmt.Errorf("%w: the owner bot has no paired owner", ErrUnsupported)
 	}
-	id := randomID()
 	for _, part := range splitPlain(text) {
-		if _, err := s.BotWriter.SendTo(ctx, bot, owner, id, part, engine.SendOptions{}); err != nil {
+		if _, err := s.BotWriter.SendTo(ctx, bot, owner, id, part, engine.SendOptions{}); err != nil && !errors.Is(err, engine.ErrDuplicateSend) {
 			return err
 		}
 		id++

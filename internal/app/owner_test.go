@@ -6,6 +6,7 @@ import (
 	"github.com/i-Naji/gramux/internal/testkit"
 	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -224,5 +225,60 @@ func TestAQuestionThatMayNotHaveArrivedTakesNoAnswer(t *testing.T) {
 		if err != nil || v.State != "uncertain" || v.Text != "" {
 			t.Errorf("%s: %+v %v", name, v, err)
 		}
+	}
+}
+
+// An alert that cannot be sent is tried again under the same number, and what
+// the queue cannot hold is told once.
+func TestAlertsAreTriedAgainAndLossesAreTold(t *testing.T) {
+	w, f := ownerWorld(t)
+	var mu sync.Mutex
+	var ids []int64
+	var texts []string
+	f.fail = func(n int, id int64, text string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		ids, texts = append(ids, id), append(texts, text)
+		if n == 1 {
+			return errReset
+		}
+		return nil
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		w.svc.RunAlerts(ctx, []app.AlertRule{{Name: "all", Account: u1, Chats: []string{"*"}}}, slog.New(slog.DiscardHandler))
+		close(done)
+	}()
+	time.Sleep(100 * time.Millisecond) // the loop takes its cursor
+	w.eng.Log.Add(engine.Change{Kind: engine.ChangeNew, Chat: "chat:601", Message: &engine.ChatMessage{ID: 3, Text: "lunch?"}},
+		engine.Change{Kind: engine.ChangeGap, Reason: "too_long"}, engine.Change{Kind: engine.ChangeGap, Reason: "too_long"})
+	testkit.Eventually(t, "the second try", func() bool { n, _ := f.sent(); return n >= 2 })
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	<-done
+	mu.Lock()
+	defer mu.Unlock()
+	if ids[0] != ids[1] || texts[0] != texts[1] {
+		t.Errorf("tried under %v", ids)
+	}
+	if all := strings.Join(texts[1:], "\n"); strings.Count(all, "may be missing") > 1 {
+		t.Errorf("told more than once: %q", all)
+	}
+}
+
+func TestAnAnswerIsFoundBehindManyPresses(t *testing.T) {
+	w, f := ownerWorld(t)
+	for range 101 {
+		w.svc.BotStore.KeepPress(ctx, ownerBot, botstore.Press{Chat: "user:42", Message: 3, FromID: "user:42", Data: "pick:a"})
+	}
+	in := app.Ask{Question: "Go?", Options: []string{"yes", "no"}, IdempotencyKey: "q"}
+	v, err := w.svc.AskOwner(ctx, agentWithOwner, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.svc.BotStore.KeepPress(ctx, ownerBot, botstore.Press{Chat: "user:42", Message: v.AskID, FromID: "user:42", Data: f.buttons[0][0].Data})
+	if v, err = w.svc.AskOwner(ctx, agentWithOwner, in); err != nil || v.Choice != "yes" {
+		t.Errorf("%+v %v", v, err)
 	}
 }

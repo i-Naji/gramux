@@ -78,10 +78,9 @@ func TestReadingNeedsTheScopeTheAccountAndTheChatOnTheList(t *testing.T) {
 
 func TestAReadIsCappedAtOneHundredMessages(t *testing.T) {
 	w := readWorld(t)
-	if _, err := w.svc.ChatRead(ctx, reader, "U1", "user:501", app.HistoryQuery{Limit: 5000}); err != nil {
-		t.Fatal(err)
-	}
-	if got := w.eng.LastHistory.Limit; got != app.MaxHistoryPage {
-		t.Errorf("asked the engine for %d, want %d", got, app.MaxHistoryPage)
+	w.eng.LongHistory(300)
+	v, err := w.svc.ChatRead(ctx, reader, "U1", "user:501", app.HistoryQuery{Limit: 5000})
+	if err != nil || len(v.Messages) != app.MaxHistoryPage || !v.More {
+		t.Errorf("%d messages, more %v, %v", len(v.Messages), v.More, err)
 	}
 }

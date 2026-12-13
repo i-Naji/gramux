@@ -34,7 +34,7 @@ type pressesArgs struct {
 	Account     string `json:"account" jsonschema:"the bot account"`
 	Chat        string `json:"chat" jsonschema:"id, such as user:123, or me"`
 	After       int    `json:"after,omitempty" jsonschema:"next of the last call"`
-	WaitSeconds int    `json:"wait_seconds,omitempty" jsonschema:"wait this long for a press, at most 300"`
+	WaitSeconds int    `json:"wait_seconds,omitempty" jsonschema:"wait this long for a press, at most 50"`
 }
 
 type commandsArgs struct {
@@ -134,7 +134,7 @@ func previewTool(s *toolbox, svc *app.Service, g app.Grant) {
 type approvalArgs struct {
 	Account     string `json:"account,omitempty" jsonschema:"ignored: an approval names its account"`
 	ApprovalID  string `json:"approval_id"`
-	WaitSeconds int    `json:"wait_seconds,omitempty" jsonschema:"wait this long for the decision, at most 300"`
+	WaitSeconds int    `json:"wait_seconds,omitempty" jsonschema:"wait this long for the decision, at most 50"`
 }
 
 // approvalTool lets a caller whose writes wait for approval learn the outcome.

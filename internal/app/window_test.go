@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/app"
+	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/engine/fake"
 )
 
 var windowReader = app.Grant{Name: "windowReader", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats, app.ScopeRead}, ReadChats: []string{"user:501"}}
@@ -129,5 +131,62 @@ func TestASearchKeepsToItsWindow(t *testing.T) {
 	}
 	if len(v.Messages) != 11 {
 		t.Errorf("%d found, want 11", len(v.Messages))
+	}
+}
+
+// Telegram leaves messages out of a page that cannot be shown. A short page, or
+// an empty one, is not the end of the chat.
+func TestMessagesThatCannotBeShownDoNotEndAChat(t *testing.T) {
+	w := extrasWorld(t)
+	now := w.clk.Now()
+	var all []engine.ChatMessage
+	want := 0
+	for id := 1; id <= 450; id++ {
+		m := engine.ChatMessage{ID: id, Date: now.Add(time.Duration(id-450) * time.Second), Text: "x"}
+		if id == 440 || id > 200 && id <= 320 { // one page of 99, and one with none
+			m.Media = fake.Hidden
+		} else {
+			want++
+		}
+		all = append(all, m)
+	}
+	w.eng.ChatMessages = map[string][]engine.ChatMessage{"user:501": all}
+	v, err := w.svc.ChatRead(ctx, scholar, "U1", "user:501", app.HistoryQuery{Since: now.Add(-time.Hour), Limit: 1000})
+	if err != nil || len(v.Messages) != want || !v.Window.Complete {
+		t.Errorf("a window: %d of %d, %+v %v", len(v.Messages), want, v.Window, err)
+	}
+	for name, in := range map[string]app.ExportRequest{"back": {}, "on": {AfterID: 1}} {
+		out, err := w.svc.ChatExport(ctx, scholar, "U1", "user:501", in)
+		if n := want - min(in.AfterID, 1); err != nil || out.Messages != n || !out.Complete {
+			t.Errorf("an export %s: %+v %v", name, out, err)
+		}
+	}
+	seen := 0
+	q := app.HistoryQuery{Limit: 100}
+	for pages := 0; pages < 10; pages++ {
+		v, err := w.svc.ChatRead(ctx, scholar, "U1", "user:501", q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if seen += len(v.Messages); !v.More {
+			break
+		}
+		q.BeforeID = v.Next
+	}
+	if seen != want {
+		t.Errorf("page by page: %d of %d", seen, want)
+	}
+}
+
+func TestSpansAndEndsAreChecked(t *testing.T) {
+	now := time.Now()
+	if _, err := app.ParseWhen("since", "99999w", now); app.Code(err) != "invalid_request" {
+		t.Errorf("99999w: %v", err)
+	}
+	if at, err := app.ParseUntil("until", "7d", now); err != nil || at.Before(now.Add(6*24*time.Hour)) {
+		t.Errorf("7d: %v %v", at, err)
+	}
+	if _, err := app.ParseUntil("until", "2020-01-01", now); app.Code(err) != "invalid_request" {
+		t.Errorf("a past end: %v", err)
 	}
 }

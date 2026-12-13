@@ -26,9 +26,8 @@ func ParseWhen(field, text string, now time.Time) (time.Time, error) {
 		return time.Time{}, nil
 	}
 	if m := relative.FindStringSubmatch(text); m != nil {
-		n, _ := strconv.Atoi(m[1])
-		unit := map[string]time.Duration{"m": time.Minute, "h": time.Hour, "d": 24 * time.Hour, "w": 7 * 24 * time.Hour}[m[2]]
-		return now.Add(-time.Duration(n) * unit).UTC().Truncate(time.Second), nil
+		span, err := spanOf(field, m)
+		return now.Add(-span).UTC().Truncate(time.Second), err
 	}
 	if t, err := time.Parse(time.RFC3339, text); err == nil {
 		return t.UTC(), nil
@@ -37,6 +36,34 @@ func ParseWhen(field, text string, now time.Time) (time.Time, error) {
 		return t, nil
 	}
 	return time.Time{}, bad(field, "is RFC 3339 (2026-12-13T08:00:00Z), a date (2026-12-13), or a span back from now such as 90m, 48h, 7d or 2w")
+}
+
+// maxSpan is the longest span that a time bound takes. More than that would
+// overflow at some point.
+const maxSpan = 10 * 365 * 24 * time.Hour
+
+// spanOf is the length that relative found.
+func spanOf(field string, m []string) (time.Duration, error) {
+	n, _ := strconv.Atoi(m[1])
+	unit := map[string]time.Duration{"m": time.Minute, "h": time.Hour, "d": 24 * time.Hour, "w": 7 * 24 * time.Hour}[m[2]]
+	if time.Duration(n) > maxSpan/unit {
+		return 0, bad(field, "is a span of at most 10 years")
+	}
+	return time.Duration(n) * unit, nil
+}
+
+// ParseUntil reads the time when something ends: as ParseWhen, but a span
+// counts on from now, and a time that has passed is refused.
+func ParseUntil(field, text string, now time.Time) (time.Time, error) {
+	if m := relative.FindStringSubmatch(text); m != nil {
+		span, err := spanOf(field, m)
+		return now.Add(span).UTC().Truncate(time.Second), err
+	}
+	t, err := ParseWhen(field, text, now)
+	if err == nil && !t.IsZero() && !t.After(now) {
+		return time.Time{}, bad(field, "is in the past")
+	}
+	return t, err
 }
 
 // Window says what part of a time window a read covered.
@@ -81,8 +108,8 @@ func (s *Service) windowRead(ctx context.Context, a engine.Account, chat string,
 		if err != nil {
 			return ChatView{}, err
 		}
-		for i := len(page) - 1; i >= 0 && !done && !overflow; i-- { // newest first
-			m := page[i]
+		for i := len(page.Messages) - 1; i >= 0 && !done && !overflow; i-- { // newest first
+			m := page.Messages[i]
 			switch {
 			case !q.Until.IsZero() && !m.Date.Before(q.Until):
 			case !q.Since.IsZero() && m.Date.Before(q.Since):
@@ -94,12 +121,10 @@ func (s *Service) windowRead(ctx context.Context, a engine.Account, chat string,
 				w.OldestReached = m.Date
 			}
 		}
-		if len(page) < MaxHistoryPage && !overflow {
+		if page.End && !overflow {
 			done = true // nothing older
 		}
-		if len(page) > 0 {
-			before = page[0].ID
-		}
+		before = page.Next
 	}
 	w.Complete = done && !overflow
 	// Oldest first, like every page.

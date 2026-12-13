@@ -34,12 +34,12 @@ func TestALightAccountLooksChatsUpWhenNeeded(t *testing.T) {
 	if _, err := l.Engine.SendTo(ctx, t1, "user:501", 1, "hi", engine.SendOptions{}); err != nil || asked() != 1 {
 		t.Fatalf("a first send: %v after %d requests for the list", err, asked())
 	}
-	if _, err := l.Engine.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{}); err != nil || asked() != 1 {
+	if _, err := shown(l.Engine.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{})); err != nil || asked() != 1 {
 		t.Errorf("a chat it has met: %v, %d requests", err, asked())
 	}
 	// A chat that is not among the newest is not looked for again and again.
 	for range 3 {
-		if _, err := l.Engine.ChatHistory(ctx, t1, "user:999", engine.HistoryQuery{}); !errors.Is(err, engine.ErrNotFound) {
+		if _, err := shown(l.Engine.ChatHistory(ctx, t1, "user:999", engine.HistoryQuery{})); !errors.Is(err, engine.ErrNotFound) {
 			t.Errorf("a chat it does not know: %v", err)
 		}
 	}
@@ -146,7 +146,7 @@ func TestALightAccountLeavesTheOthersListAlone(t *testing.T) {
 	light := &gotd.Client{Account: engine.Account{Tenant: "T1", User: "light"}, UserID: normal.UserID, API: normal.API, Store: l.Store, Chats: normal.Chats, Light: true}
 	l.Engine.Add(light)
 	loads := srv.Calls()["dialogs"]
-	if _, err := l.Engine.ChatHistory(ctx, light.Account, "user:501", engine.HistoryQuery{}); err != nil || srv.Calls()["dialogs"] != loads {
+	if _, err := shown(l.Engine.ChatHistory(ctx, light.Account, "user:501", engine.HistoryQuery{})); err != nil || srv.Calls()["dialogs"] != loads {
 		t.Errorf("a chat the normal account knows: %v, %d more looks at the list", err, srv.Calls()["dialogs"]-loads)
 	}
 	before, err := l.Engine.Chats(ctx, t1, engine.ChatQuery{Archived: true})

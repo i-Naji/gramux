@@ -205,7 +205,7 @@ type unreadable struct {
 	chat string
 }
 
-func (u unreadable) ChatHistory(ctx context.Context, a engine.Account, chat string, q engine.HistoryQuery) ([]engine.ChatMessage, error) {
+func (u unreadable) ChatHistory(ctx context.Context, a engine.Account, chat string, q engine.HistoryQuery) (engine.HistoryPage, error) {
 	if chat == u.chat {
 		panic("odd message")
 	}

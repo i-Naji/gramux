@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -156,6 +157,38 @@ func TestCatchUpPutsPeopleFirstAndKeepsAMark(t *testing.T) {
 	for _, c := range p.Chats {
 		if c.Last.Out || c.Why == "" {
 			t.Errorf("waiting: %+v", c)
+		}
+	}
+}
+
+// Chats that one catch-up has no room for come first in the next.
+func TestCatchUpsReadEveryBusyChat(t *testing.T) {
+	w := sendWorld(t)
+	w.svc.Marks = marks.New(w.db)
+	w.eng.ChatMessages = map[string][]engine.ChatMessage{}
+	for i := range 120 {
+		id := fmt.Sprintf("chat:%d", 9000+i)
+		w.eng.ExtraChats = append(w.eng.ExtraChats, engine.Chat{ID: id, Kind: "group", Title: id, LastDate: w.clk.Now()})
+		w.eng.ChatMessages[id] = []engine.ChatMessage{{ID: 1, Text: "x", Date: w.clk.Now().Add(-time.Minute)}}
+	}
+	g := app.Grant{Name: "reader", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats, app.ScopeRead}, ReadChats: []string{"*"}}
+	read := map[string]bool{}
+	for range 4 {
+		v, err := w.svc.CatchUp(ctx, g, "U1", app.CatchUpQuery{FromMark: true, MaxChats: 35})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(read) == 0 && (v.Complete || len(v.NotRead) < 85 || v.NotRead[0].Why != "limit") {
+			t.Errorf("the first says %v, %d not read", v.Complete, len(v.NotRead))
+		}
+		for _, ch := range v.Chats {
+			read[ch.Chat] = true
+		}
+		w.clk.Add(time.Minute)
+	}
+	for id := range w.eng.ChatMessages {
+		if !read[id] {
+			t.Errorf("%s was never read", id)
 		}
 	}
 }

@@ -236,6 +236,22 @@ func TestAChatIsExportedInParts(t *testing.T) {
 	}
 }
 
+func TestAnExportAfterAMessageGoesOnFromThere(t *testing.T) {
+	w := extrasWorld(t)
+	w.eng.LongHistory(1000)
+	all, err := w.svc.ChatExport(ctx, scholar, "U1", "user:501", app.ExportRequest{AfterID: 500})
+	if err != nil || all.Messages != 500 || !all.Complete {
+		t.Fatalf("%+v %v", all, err)
+	}
+	if got := lines(t, all.Path); len(got) != 500 || got[0].ID != 501 || got[499].ID != 1000 {
+		t.Errorf("%d lines", len(got))
+	}
+	part, err := w.svc.ChatExport(ctx, scholar, "U1", "user:501", app.ExportRequest{AfterID: 500, Max: 150})
+	if err != nil || part.Complete || part.NextAfterID != 650 || part.NextBeforeID != 0 {
+		t.Errorf("a part: %+v %v", part, err)
+	}
+}
+
 // A wait Telegram asks for in the middle does not lose what was read.
 func TestAnExportThatIsStoppedKeepsWhatItHas(t *testing.T) {
 	w := extrasWorld(t)

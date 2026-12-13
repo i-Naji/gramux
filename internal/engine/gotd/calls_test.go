@@ -55,7 +55,7 @@ func TestFloodWaitsWithinTheBudgetAreWaitedOut(t *testing.T) {
 	l, srv, _ := guarded(t, nil)
 	srv.Fault(tg.MessagesGetHistoryRequestTypeID, tgerr.New(420, "FLOOD_WAIT_1"), 1)
 	began := time.Now()
-	if _, err := l.Engine.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{Limit: 5}); err != nil {
+	if _, err := shown(l.Engine.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{Limit: 5})); err != nil {
 		t.Fatalf("a wait of 1 s: %v", err)
 	}
 	if took := time.Since(began); took < time.Second {
@@ -64,12 +64,12 @@ func TestFloodWaitsWithinTheBudgetAreWaitedOut(t *testing.T) {
 
 	srv.Fault(tg.MessagesGetHistoryRequestTypeID, tgerr.New(420, "FLOOD_WAIT_120"), 1)
 	began = time.Now()
-	_, err := l.Engine.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{Limit: 5})
+	_, err := shown(l.Engine.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{Limit: 5}))
 	if f, ok := floodOf(err); !ok || f.Wait != 120*time.Second || f.Reason != "FLOOD_WAIT" || time.Since(began) > time.Second {
 		t.Fatalf("a wait of 2 minutes: %v after %s", err, time.Since(began))
 	}
 	before := srv.Calls()["dialog_history"]
-	_, err = l.Engine.ChatHistory(ctx, t1, "user:502", engine.HistoryQuery{Limit: 5})
+	_, err = shown(l.Engine.ChatHistory(ctx, t1, "user:502", engine.HistoryQuery{Limit: 5}))
 	if f, ok := floodOf(err); !ok || f.Wait < 115*time.Second || f.Wait > 120*time.Second {
 		t.Errorf("the next read while the wait lasts: %v", err)
 	}
@@ -90,7 +90,7 @@ func TestAWaitPastTheCallsDeadlineIsSaidAtOnce(t *testing.T) {
 	short, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	began := time.Now()
-	_, err := l.Engine.ChatHistory(short, t1, "user:501", engine.HistoryQuery{})
+	_, err := shown(l.Engine.ChatHistory(short, t1, "user:501", engine.HistoryQuery{}))
 	if f, ok := floodOf(err); !ok || f.Wait != 10*time.Second || time.Since(began) > time.Second {
 		t.Errorf("a wait of 10 s with 3 s left: %v after %s", err, time.Since(began))
 	}
@@ -126,7 +126,7 @@ func TestPeerFloodPausesSends(t *testing.T) {
 	if _, err := l.Engine.SendTo(ctx, t1, "chat:601", 2, "hi", engine.SendOptions{}); !errors.Is(err, engine.ErrLimited) || srv.Sent(502) != 0 || srv.LastText(601) == "hi" {
 		t.Errorf("a send to another chat during the pause: %v", err)
 	}
-	if _, err := l.Engine.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{}); err != nil {
+	if _, err := shown(l.Engine.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{})); err != nil {
 		t.Errorf("a read during the pause: %v", err)
 	}
 }
@@ -135,7 +135,7 @@ func TestPeerFloodPausesSends(t *testing.T) {
 func TestServerErrorsAreRetriedForReadsOnly(t *testing.T) {
 	l, srv, _ := guarded(t, nil)
 	srv.Fault(tg.MessagesGetHistoryRequestTypeID, tgerr.New(500, "INTERNAL"), 1)
-	if _, err := l.Engine.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{}); err != nil {
+	if _, err := shown(l.Engine.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{})); err != nil {
 		t.Errorf("a read after a server error: %v", err)
 	}
 	if n := srv.Faulted(); n != 1 {
@@ -147,7 +147,7 @@ func TestServerErrorsAreRetriedForReadsOnly(t *testing.T) {
 func TestHistoryReadsAreSpaced(t *testing.T) {
 	l, _, slept := guarded(t, func(lim *gotd.Limits) { lim.Pacing = true })
 	for range 25 {
-		if _, err := l.Engine.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{Limit: 1}); err != nil {
+		if _, err := shown(l.Engine.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{Limit: 1})); err != nil {
 			t.Fatal(err)
 		}
 	}

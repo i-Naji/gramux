@@ -88,7 +88,7 @@ func TestAPublicChannelFoundByNameCanBeRead(t *testing.T) {
 		if err != nil || id == "" {
 			t.Fatalf("%s: %q %v", name, id, err)
 		}
-		if _, err := l.Engine.ChatHistory(ctx, t1, id, engine.HistoryQuery{Limit: 5}); err != nil {
+		if _, err := shown(l.Engine.ChatHistory(ctx, t1, id, engine.HistoryQuery{Limit: 5})); err != nil {
 			t.Errorf("%s, then reading %s: %v", name, id, err)
 		}
 	}

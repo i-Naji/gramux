@@ -175,12 +175,12 @@ func (s *Service) AskOwner(ctx context.Context, g Grant, in Ask) (view AskView, 
 // answer looks for the owner's answer to a question: a press of one of its
 // buttons, or the owner's first message after it.
 func (s *Service) answer(ctx context.Context, bot engine.Account, owner string, asked int, options []string, view *AskView) (bool, error) {
-	presses, err := s.BotStore.Presses(ctx, bot, owner, 0, 0)
+	presses, err := s.BotStore.PressesOn(ctx, bot, owner, asked)
 	if err != nil {
 		return false, err
 	}
 	for _, p := range presses {
-		if p.Message != asked || p.FromID != owner {
+		if p.FromID != owner {
 			continue
 		}
 		if i, err := strconv.Atoi(strings.TrimPrefix(p.Data, "ask:")); err == nil && strings.HasPrefix(p.Data, "ask:") && i >= 0 && i < len(options) {
@@ -188,11 +188,11 @@ func (s *Service) answer(ctx context.Context, bot engine.Account, owner string, 
 			return true, nil
 		}
 	}
-	ms, err := s.BotStore.ChatHistory(ctx, bot, owner, engine.HistoryQuery{AfterID: asked, Limit: 20})
+	page, err := s.BotStore.ChatHistory(ctx, bot, owner, engine.HistoryQuery{AfterID: asked, Limit: 20})
 	if err != nil && !errors.Is(err, engine.ErrNotFound) {
 		return false, err
 	}
-	for _, m := range ms {
+	for _, m := range page.Messages {
 		if !m.Out && strings.TrimSpace(m.Text) != "" {
 			view.State, view.Text, view.At = "answered", m.Text, m.Date.Format(time.RFC3339)
 			return true, nil
@@ -227,11 +227,11 @@ func (s *Service) OwnerWait(ctx context.Context, g Grant, afterID, afterPress, s
 	view = OwnerWaitView{Messages: []ChatMessage{}, Presses: []botstore.Press{}, NewestID: afterID, NextPress: afterPress}
 	deadline := time.Now().Add(time.Duration(seconds) * time.Second)
 	for {
-		ms, err := s.BotStore.ChatHistory(ctx, c.a, owner, engine.HistoryQuery{AfterID: afterID, Limit: 100})
+		page, err := s.BotStore.ChatHistory(ctx, c.a, owner, engine.HistoryQuery{AfterID: afterID, Limit: 100})
 		if err != nil && !errors.Is(err, engine.ErrNotFound) {
 			return OwnerWaitView{}, err
 		}
-		for _, m := range ms {
+		for _, m := range page.Messages {
 			view.NewestID = max(view.NewestID, m.ID)
 			if !m.Out {
 				view.Messages = append(view.Messages, m)
@@ -326,15 +326,22 @@ func (s *Service) OwnerStatus(ctx context.Context, g Grant, in StatusRequest) (v
 		return StatusView{}, bad("text", "fits in one Telegram message (4096 characters)")
 	}
 	view = StatusView{Key: in.Key}
-	msgID, known, err := s.BotStore.Status(ctx, g.Tenant, g.Name, in.Key)
+	// Two calls for one key would both send a message.
+	release, err := s.statuses.take(ctx, g.Tenant+"/"+g.Name+"/"+in.Key)
 	if err != nil {
 		return StatusView{}, err
 	}
-	if known {
+	defer release()
+	st, known, err := s.BotStore.Status(ctx, g.Tenant, g.Name, in.Key)
+	if err != nil {
+		return StatusView{}, err
+	}
+	msgID := st.Message
+	if known && (st.Bot == "" || st.Bot == c.a.User) && (st.Owner == "" || st.Owner == owner) {
 		err = s.BotWriter.BotEdit(ctx, c.a, owner, msgID, parts[0].Text, parts[0].Entities, nil)
 		if err == nil || strings.Contains(err.Error(), "MESSAGE_NOT_MODIFIED") {
 			view.MessageID, view.State = msgID, "edited"
-			return view, s.BotStore.SetStatus(ctx, g.Tenant, g.Name, in.Key, msgID)
+			return view, s.BotStore.SetStatus(ctx, g.Tenant, g.Name, in.Key, botstore.Status{Message: msgID, Bot: c.a.User, Owner: owner})
 		}
 		if !errors.Is(err, engine.ErrNotFound) && !errors.Is(err, engine.ErrRejected) {
 			return StatusView{}, err // it may stand, changed or not
@@ -346,7 +353,7 @@ func (s *Service) OwnerStatus(ctx context.Context, g Grant, in StatusRequest) (v
 		return StatusView{}, err
 	}
 	view.MessageID, view.State = msgID, "sent"
-	return view, s.BotStore.SetStatus(ctx, g.Tenant, g.Name, in.Key, msgID)
+	return view, s.BotStore.SetStatus(ctx, g.Tenant, g.Name, in.Key, botstore.Status{Message: msgID, Bot: c.a.User, Owner: owner})
 }
 
 var statusKey = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)

@@ -165,7 +165,7 @@ func (e *Engine) WaitMessages(ctx context.Context, a engine.Account, chatID stri
 		if err != nil {
 			return nil, 0, err
 		}
-		for _, m := range newest {
+		for _, m := range newest.Messages {
 			afterID = max(afterID, m.ID)
 		}
 	}
@@ -174,7 +174,8 @@ func (e *Engine) WaitMessages(ctx context.Context, a engine.Account, chatID stri
 		waitCtx, stop := context.WithTimeout(ctx, wait-time.Since(started))
 		defer stop()
 		ms, last, err := c.poll(waitCtx, pollKey{chatID, afterID}, look, func(run context.Context) ([]engine.ChatMessage, error) {
-			return e.ChatHistory(run, a, chatID, engine.HistoryQuery{AfterID: afterID, Limit: 100})
+			page, err := e.ChatHistory(run, a, chatID, engine.HistoryQuery{AfterID: afterID, Limit: 100})
+			return page.Messages, err
 		})
 		if waitCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil && len(ms) == 0 && err == context.DeadlineExceeded {
 			return []engine.ChatMessage{}, afterID, nil
@@ -185,10 +186,11 @@ func (e *Engine) WaitMessages(ctx context.Context, a engine.Account, chatID stri
 	end := time.NewTimer(wait - time.Since(started))
 	defer end.Stop()
 	for {
-		ms, err := e.ChatHistory(ctx, a, chatID, engine.HistoryQuery{AfterID: afterID, Limit: 100})
+		page, err := e.ChatHistory(ctx, a, chatID, engine.HistoryQuery{AfterID: afterID, Limit: 100})
 		if err != nil {
 			return nil, afterID, err
 		}
+		ms := page.Messages
 		if len(ms) > 0 {
 			return ms, ms[len(ms)-1].ID, nil
 		}

@@ -229,11 +229,11 @@ func (s *Store) known(ctx context.Context, a engine.Account, chat string) (bool,
 // ChatHistory pages through a chat's kept messages like the engine does:
 // the newest page, or the page before BeforeID or after AfterID, oldest
 // first.
-func (s *Store) ChatHistory(ctx context.Context, a engine.Account, chat string, q engine.HistoryQuery) ([]engine.ChatMessage, error) {
+func (s *Store) ChatHistory(ctx context.Context, a engine.Account, chat string, q engine.HistoryQuery) (page engine.HistoryPage, err error) {
 	if ok, err := s.known(ctx, a, chat); err != nil {
-		return nil, err
+		return page, err
 	} else if !ok {
-		return nil, fmt.Errorf("%w: the bot has not seen %s", engine.ErrNotFound, chat)
+		return page, fmt.Errorf("%w: the bot has not seen %s", engine.ErrNotFound, chat)
 	}
 	limit := q.Limit
 	if limit <= 0 || limit > 100 {
@@ -264,14 +264,20 @@ func (s *Store) ChatHistory(ctx context.Context, a engine.Account, chat string, 
 	rows, err := s.db.QueryContext(ctx, `SELECT `+cols+` FROM bot_message WHERE `+where+` ORDER BY msg_id `+order+` LIMIT ?`,
 		append(args, limit)...)
 	if err != nil {
-		return nil, err
+		return page, err
 	}
-	out, err := scan(rows)
-	if err != nil {
-		return nil, err
+	if page.Messages, err = scan(rows); err != nil {
+		return page, err
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out, nil
+	ms := page.Messages
+	sort.Slice(ms, func(i, j int) bool { return ms[i].ID < ms[j].ID })
+	ids := make([]int, len(ms))
+	for i, m := range ms {
+		ids[i] = m.ID
+	}
+	err = page.Turn(q, ids)
+	page.End = page.End || len(ms) < limit // what is kept can all be shown
+	return page, err
 }
 
 // WaitMessages returns the chat's kept messages after afterID, waiting up
@@ -292,10 +298,11 @@ func (s *Store) WaitMessages(ctx context.Context, a engine.Account, chat string,
 	}
 	deadline := time.Now().Add(wait)
 	for {
-		ms, err := s.ChatHistory(ctx, a, chat, engine.HistoryQuery{AfterID: afterID, Limit: 100})
+		page, err := s.ChatHistory(ctx, a, chat, engine.HistoryQuery{AfterID: afterID, Limit: 100})
 		if err != nil {
 			return nil, 0, err
 		}
+		ms := page.Messages
 		if len(ms) > 0 {
 			return ms, ms[len(ms)-1].ID, nil
 		}
@@ -454,21 +461,40 @@ func (s *Store) Presses(ctx context.Context, a engine.Account, chat string, afte
 	}
 }
 
-// Status is the message a caller's status key last used.
-func (s *Store) Status(ctx context.Context, tenant, caller, key string) (int, bool, error) {
-	var id int
-	err := s.db.QueryRowContext(ctx, `SELECT message_id FROM owner_status WHERE tenant = ? AND caller = ? AND key = ?`, tenant, caller, key).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, false, nil
+// PressesOn returns the presses of the buttons of one message, oldest first.
+func (s *Store) PressesOn(ctx context.Context, a engine.Account, chat string, msgID int) ([]Press, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, chat, msg_id, from_id, from_name, data, at FROM bot_press
+		WHERE tenant = ? AND account = ? AND chat = ? AND msg_id = ? ORDER BY id`, a.Tenant, a.User, chat, msgID)
+	if err != nil {
+		return nil, err
 	}
-	return id, err == nil, err
+	return scanPresses(rows)
+}
+
+// Status is the message that a caller's status key last used, the bot that sent
+// it and the owner's chat it is in. Those two are empty in one from before they
+// were kept.
+type Status struct {
+	Message    int
+	Bot, Owner string
+}
+
+// Status returns it.
+func (s *Store) Status(ctx context.Context, tenant, caller, key string) (st Status, known bool, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT message_id, bot, owner FROM owner_status WHERE tenant = ? AND caller = ? AND key = ?`, tenant, caller, key).
+		Scan(&st.Message, &st.Bot, &st.Owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return st, false, nil
+	}
+	return st, err == nil, err
 }
 
 // SetStatus records the message a caller's status key uses.
-func (s *Store) SetStatus(ctx context.Context, tenant, caller, key string, msgID int) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO owner_status (tenant, caller, key, message_id, updated) VALUES (?,?,?,?,?)
-		ON CONFLICT (tenant, caller, key) DO UPDATE SET message_id = excluded.message_id, updated = excluded.updated`,
-		tenant, caller, key, msgID, s.now().Unix())
+func (s *Store) SetStatus(ctx context.Context, tenant, caller, key string, st Status) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO owner_status (tenant, caller, key, message_id, updated, bot, owner) VALUES (?,?,?,?,?,?,?)
+		ON CONFLICT (tenant, caller, key) DO UPDATE SET message_id = excluded.message_id, updated = excluded.updated,
+			bot = excluded.bot, owner = excluded.owner`,
+		tenant, caller, key, st.Message, s.now().Unix(), st.Bot, st.Owner)
 	return err
 }
 

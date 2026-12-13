@@ -8,7 +8,10 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/recovery"
 )
 
 // CatchUpQuery asks what happened in the readable chats since a time, or
@@ -37,11 +40,24 @@ type CatchUpChat struct {
 // CatchUpView is a catch-up: the chats that had messages, most pressing
 // first, and how far it reached.
 type CatchUpView struct {
-	Since    string        `json:"since"`
-	Chats    []CatchUpChat `json:"chats"`
-	Skipped  int           `json:"chats_not_read,omitempty"`
-	Complete bool          `json:"complete"`
-	Mark     string        `json:"mark,omitempty"`
+	Since string        `json:"since"`
+	Chats []CatchUpChat `json:"chats"`
+	// NotRead are the chats that had messages and were not read. After a call
+	// with from_mark the next one reads those that can be read first.
+	NotRead []NotRead `json:"not_read,omitempty"`
+	// Partial says that only the newest chats of the account are known, so others
+	// may have had messages too.
+	Partial  bool   `json:"partial,omitempty"`
+	Complete bool   `json:"complete"`
+	Mark     string `json:"mark,omitempty"`
+}
+
+// NotRead is a chat that a catch-up left out, and why: "limit", or the code of
+// what Telegram said.
+type NotRead struct {
+	Chat  string `json:"chat"`
+	Title string `json:"title,omitempty"`
+	Why   string `json:"why"`
 }
 
 // Bounds of a catch-up.
@@ -69,7 +85,11 @@ func (s *Service) CatchUp(ctx context.Context, g Grant, account string, q CatchU
 	if since.IsZero() {
 		since = now.Add(-24 * time.Hour)
 	}
+	left := map[string]time.Time{} // by an earlier call
 	if q.FromMark && s.Marks != nil {
+		if left, err = s.Marks.Left(ctx, g.Tenant, g.Name, account); err != nil {
+			return CatchUpView{}, err
+		}
 		if at, ok, err := s.Marks.Get(ctx, g.Tenant, g.Name, account); err != nil {
 			return CatchUpView{}, err
 		} else if ok {
@@ -89,7 +109,7 @@ func (s *Service) CatchUp(ctx context.Context, g Grant, account string, q CatchU
 	var todo []engine.Chat
 	if slices.Contains(g.ReadChats, "*") {
 		for _, ch := range page.Chats {
-			if !ch.LastDate.Before(since) {
+			if !ch.LastDate.Before(since) || !left[ch.ID].IsZero() {
 				todo = append(todo, ch)
 			}
 		}
@@ -104,43 +124,99 @@ func (s *Service) CatchUp(ctx context.Context, g Grant, account string, q CatchU
 			if !ok {
 				ch = engine.Chat{ID: id, Kind: kindOfID(id), LastDate: now}
 			}
-			if chatID.MatchString(id) && !ch.LastDate.Before(since) {
+			if chatID.MatchString(id) && (!ch.LastDate.Before(since) || !left[id].IsZero()) {
 				todo = append(todo, ch)
 			}
 		}
 	}
-	sort.SliceStable(todo, func(i, j int) bool { return catchUpRank(todo[i]) < catchUpRank(todo[j]) })
-	view = CatchUpView{Since: since.UTC().Format(time.RFC3339), Chats: []CatchUpChat{}, Complete: true}
-	if len(todo) > maxChats {
-		view.Skipped, view.Complete = len(todo)-maxChats, false
-		todo = todo[:maxChats]
-	}
-	for _, ch := range todo {
-		read, err := s.windowRead(ctx, a, ch.ID, HistoryQuery{Since: since, Limit: per})
-		if errors.Is(err, engine.ErrNotFound) || errors.Is(err, engine.ErrRejected) || errors.Is(err, engine.ErrDenied) {
-			// A chat that cannot be read now (left, not in the list) is
-			// counted, not a reason to fail the rest.
-			view.Skipped, view.Complete = view.Skipped+1, false
-			continue
+	// What was left out waits the longest.
+	rank := func(ch engine.Chat) int {
+		if !left[ch.ID].IsZero() {
+			return catchUpRank(ch) - 10
 		}
+		return catchUpRank(ch)
+	}
+	sort.SliceStable(todo, func(i, j int) bool {
+		a, b := left[todo[i].ID], left[todo[j].ID]
+		if !a.IsZero() && !b.IsZero() && !a.Equal(b) {
+			return a.Before(b)
+		}
+		return rank(todo[i]) < rank(todo[j])
+	})
+	from := func(ch engine.Chat) time.Time {
+		if at := left[ch.ID]; !at.IsZero() && at.Before(since) {
+			return at
+		}
+		return since
+	}
+	view = CatchUpView{Since: since.UTC().Format(time.RFC3339), Chats: []CatchUpChat{}, Complete: !page.Partial, Partial: page.Partial}
+	later := map[string]time.Time{} // for the next call
+	skip := func(ch engine.Chat, why string, again bool) {
+		view.Complete = false
+		view.NotRead = append(view.NotRead, NotRead{Chat: ch.ID, Title: ch.Title, Why: why})
+		if again {
+			later[ch.ID] = from(ch)
+		}
+	}
+	over := todo[min(len(todo), maxChats):]
+	todo = todo[:min(len(todo), maxChats)]
+	reads, errs := make([]ChatView, len(todo)), make([]error, len(todo))
+	s.threeAtATime(len(todo), "catch up", errs, func(i int) (err error) {
+		reads[i], err = s.windowRead(ctx, a, todo[i].ID, HistoryQuery{Since: from(todo[i]), Limit: per})
+		return err
+	})
+	if err := ctx.Err(); err != nil {
+		return CatchUpView{}, err
+	}
+	var settled []string
+	for i, ch := range todo {
+		read, err := reads[i], errs[i]
+		gone := errors.Is(err, engine.ErrNotFound) || errors.Is(err, engine.ErrRejected) || errors.Is(err, engine.ErrDenied)
 		if err != nil {
-			return CatchUpView{}, err
+			if !gone && len(todo) == 1 {
+				return CatchUpView{}, err
+			}
+			// One that cannot be read (left, not in the list) is named, and not
+			// tried first each time.
+			skip(ch, Code(err), !gone)
+			if !gone {
+				continue
+			}
+		}
+		settled = append(settled, ch.ID)
+		if len(read.Messages) == 0 {
+			continue
 		}
 		out := CatchUpChat{Chat: ch.ID, Title: ch.Title, Kind: ch.Kind, Unread: ch.Unread, Mentions: ch.Mentions, Messages: read.Messages, Complete: true}
 		if read.Window != nil && !read.Window.Complete {
 			out.Complete, out.Next, view.Complete = false, read.Next, false
 		}
-		if len(out.Messages) > 0 {
-			view.Chats = append(view.Chats, out)
-		}
+		view.Chats = append(view.Chats, out)
+	}
+	for _, ch := range over {
+		skip(ch, "limit", true)
 	}
 	if q.FromMark && s.Marks != nil {
-		if err := s.Marks.Set(ctx, g.Tenant, g.Name, account, now); err != nil {
+		if err := s.Marks.Set(ctx, g.Tenant, g.Name, account, now, settled, later); err != nil {
 			return CatchUpView{}, err
 		}
 		view.Mark = now.UTC().Format(time.RFC3339)
 	}
 	return view, nil
+}
+
+// threeAtATime runs do for 0 to n-1, as many at once as the inbox reads chats,
+// and puts the error of each in its place.
+func (s *Service) threeAtATime(n int, what string, errs []error, do func(i int) error) {
+	var group errgroup.Group
+	group.SetLimit(inboxReads)
+	for i := range n {
+		group.Go(func() error {
+			errs[i] = recovery.Do(s.Log, what, func() error { return do(i) })
+			return nil
+		})
+	}
+	_ = group.Wait()
 }
 
 // catchUpRank puts private chats with unread messages first, then chats
@@ -195,9 +271,9 @@ func (s *Service) PendingReplies(ctx context.Context, g Grant, account string, d
 	}
 	view = PendingView{Chats: []Waiting{}}
 	own := s.ownChat(ctx, a)
-	looked := 0
+	var asked []engine.Chat
 	for _, ch := range page.Chats {
-		if len(view.Chats) == limit || looked == 3*limit {
+		if len(asked) == 3*limit {
 			break
 		}
 		if !g.readable(ch.ID) || ch.ID == own || ch.LastDate.Before(since) || !slices.Contains([]string{"user", "group", "supergroup"}, ch.Kind) {
@@ -206,25 +282,36 @@ func (s *Service) PendingReplies(ctx context.Context, g Grant, account string, d
 		if ch.Kind != "user" && ch.Mentions == 0 && ch.Unread == 0 {
 			continue // a group that does not call on the account
 		}
-		looked++
-		ms, err := s.source(a).ChatHistory(ctx, a, ch.ID, engine.HistoryQuery{Limit: 1})
-		if err != nil || len(ms) == 0 {
-			continue
+		asked = append(asked, ch)
+	}
+	for batch := range slices.Chunk(asked, inboxReads) {
+		pages, errs := make([]engine.HistoryPage, len(batch)), make([]error, len(batch))
+		s.threeAtATime(len(batch), "pending replies", errs, func(i int) (err error) {
+			pages[i], err = s.source(a).ChatHistory(ctx, a, batch[i].ID, engine.HistoryQuery{Limit: 1})
+			return err
+		})
+		for i, ch := range batch {
+			ms := pages[i].Messages
+			if errs[i] != nil || len(ms) == 0 || len(view.Chats) == limit {
+				continue
+			}
+			last, why := ms[len(ms)-1], ""
+			switch {
+			case last.Out:
+			case ch.Kind == "user":
+				why = "their message is the last"
+			case last.MentionsMe:
+				why = "mentions or replies to you"
+			}
+			if why == "" {
+				continue
+			}
+			view.Chats = append(view.Chats, Waiting{Chat: ch.ID, Title: ch.Title, Kind: ch.Kind, Since: last.Date.UTC().Format(time.RFC3339),
+				Last: chatMessages([]engine.ChatMessage{last})[0], Why: why})
 		}
-		last := ms[len(ms)-1]
-		why := ""
-		switch {
-		case last.Out:
-		case ch.Kind == "user":
-			why = "their message is the last"
-		case last.MentionsMe:
-			why = "mentions or replies to you"
+		if len(view.Chats) == limit {
+			break
 		}
-		if why == "" {
-			continue
-		}
-		view.Chats = append(view.Chats, Waiting{Chat: ch.ID, Title: ch.Title, Kind: ch.Kind, Since: last.Date.UTC().Format(time.RFC3339),
-			Last: chatMessages([]engine.ChatMessage{last})[0], Why: why})
 	}
 	return view, nil
 }

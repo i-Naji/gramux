@@ -82,37 +82,31 @@ func (s *Service) ChatRead(ctx context.Context, g Grant, account, chat string, q
 	}
 	limit := asked.Limit
 	asked.Limit = min(limit+1, 100)
-	ms, err := s.source(a).ChatHistory(ctx, a, chat, asked)
+	page, err := s.source(a).ChatHistory(ctx, a, chat, asked)
 	if err != nil {
 		return ChatView{}, err
 	}
-	forward := q.AfterID > 0
-	more := len(ms) > limit
-	if more {
+	ms, forward, more, next := page.Messages, q.AfterID > 0, false, page.Next
+	if more = len(ms) > limit; more && forward {
+		ms = ms[:limit]
+		next = ms[limit-1].ID
+	} else if more {
+		ms = ms[len(ms)-limit:]
+		next = ms[0].ID
+	} else if !page.End {
+		// A short page is not the end of the chat: look whether one follows.
+		extra := engine.HistoryQuery{BeforeID: next, Limit: 1}
 		if forward {
-			ms = ms[:limit]
-		} else {
-			ms = ms[len(ms)-limit:]
-		}
-	}
-	view = chatView(chat, ms)
-	view.Next = view.OldestID
-	if forward {
-		view.Next = view.NewestID
-	}
-	if len(ms) == 100 {
-		extra := engine.HistoryQuery{Limit: 1}
-		if forward {
-			extra.AfterID = view.NewestID
-		} else {
-			extra.BeforeID = view.OldestID
+			extra = engine.HistoryQuery{AfterID: next, Limit: 1}
 		}
 		tail, err := s.source(a).ChatHistory(ctx, a, chat, extra)
 		if err != nil {
 			return ChatView{}, err
 		}
-		more = len(tail) > 0
+		more = !tail.End || len(tail.Messages) > 0
 	}
+	view = chatView(chat, ms)
+	view.Next = next
 	view.More = more
 	view.Kept = s.kept(ctx, a, chat)
 	return view, nil

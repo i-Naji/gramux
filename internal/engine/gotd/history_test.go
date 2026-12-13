@@ -20,14 +20,14 @@ func TestAChatOfTheListIsReadOnDemand(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv.GiveHistory(501, 30) // Alice: 30 messages, with a photo and a voice note
-	page, err := l.Engine.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{Limit: 10})
+	page, err := shown(l.Engine.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{Limit: 10}))
 	if err != nil || len(page) != 10 {
 		t.Fatalf("newest ten: %d %v", len(page), err)
 	}
 	if page[0].ID >= page[9].ID {
 		t.Errorf("not oldest first: %d .. %d", page[0].ID, page[9].ID)
 	}
-	older, err := l.Engine.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{BeforeID: page[0].ID, Limit: 10})
+	older, err := shown(l.Engine.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{BeforeID: page[0].ID, Limit: 10}))
 	if err != nil || len(older) != 10 || older[9].ID >= page[0].ID {
 		t.Fatalf("the ten before: %d %v", len(older), err)
 	}
@@ -51,7 +51,7 @@ func TestAChatOfTheListIsReadOnDemand(t *testing.T) {
 	}
 	// A group names each sender.
 	srv.GiveHistory(601, 4)
-	group, err := l.Engine.ChatHistory(ctx, t1, "chat:601", engine.HistoryQuery{})
+	group, err := shown(l.Engine.ChatHistory(ctx, t1, "chat:601", engine.HistoryQuery{}))
 	if err != nil || len(group) != 4 || group[0].From == "" {
 		t.Errorf("the group: %+v %v", group, err)
 	}
@@ -63,7 +63,7 @@ func TestAChatNotInTheListIsNotRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"user:999", "channel:5", "chat:999", "nonsense", "user:-1"} {
-		if _, err := l.Engine.ChatHistory(ctx, t1, id, engine.HistoryQuery{}); !errors.Is(err, engine.ErrNotFound) {
+		if _, err := shown(l.Engine.ChatHistory(ctx, t1, id, engine.HistoryQuery{})); !errors.Is(err, engine.ErrNotFound) {
 			t.Errorf("%s: %v", id, err)
 		}
 	}
@@ -77,7 +77,7 @@ func TestForwardBurst(t *testing.T) {
 	l.Servers[t1].GiveHistory(501, 250)
 	after := 1
 	for _, want := range []int{100, 100, 50, 0} {
-		page, err := l.Engine.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{AfterID: after, Limit: 100})
+		page, err := shown(l.Engine.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{AfterID: after, Limit: 100}))
 		if err != nil || len(page) != want {
 			t.Fatalf("after %d got %d want %d: %v", after, len(page), want, err)
 		}
@@ -100,7 +100,7 @@ func TestAPageCarriesWhatASummaryNeeds(t *testing.T) {
 	}
 	srv.GiveHistory(601, 4)
 	srv.GiveReplies(601, 3)
-	page, err := l.Engine.ChatHistory(ctx, t1, "chat:601", engine.HistoryQuery{Limit: 3})
+	page, err := shown(l.Engine.ChatHistory(ctx, t1, "chat:601", engine.HistoryQuery{Limit: 3}))
 	if err != nil || len(page) != 3 {
 		t.Fatalf("page: %d %v", len(page), err)
 	}
@@ -113,7 +113,7 @@ func TestAPageCarriesWhatASummaryNeeds(t *testing.T) {
 		t.Errorf("mentions: %v %v", page[0].MentionsMe, page[2].MentionsMe)
 	}
 	// The whole history has the replied-to message on the page: no preview.
-	all, err := l.Engine.ChatHistory(ctx, t1, "chat:601", engine.HistoryQuery{Limit: 20})
+	all, err := shown(l.Engine.ChatHistory(ctx, t1, "chat:601", engine.HistoryQuery{Limit: 20}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestAPageCarriesWhatASummaryNeeds(t *testing.T) {
 	}
 	// A failed lookup leaves the page without previews rather than failing it.
 	srv.FailNextGetMessages()
-	again, err := l.Engine.ChatHistory(ctx, t1, "chat:601", engine.HistoryQuery{Limit: 3})
+	again, err := shown(l.Engine.ChatHistory(ctx, t1, "chat:601", engine.HistoryQuery{Limit: 3}))
 	if err != nil || len(again) != 3 {
 		t.Fatalf("page with a failed preview lookup: %d %v", len(again), err)
 	}
@@ -154,7 +154,7 @@ func TestAReplyToAnotherChatIsNotPreviewed(t *testing.T) {
 	script.Answer(srv, func(req *tg.MessagesGetMessagesRequest) (*tg.MessagesMessages, error) {
 		return &tg.MessagesMessages{Messages: []tg.MessageClass{say(9, group, "a secret"), say(10, alice, "are you in?"), say(11, group, "another secret")}}, nil
 	})
-	page, err := l.Engine.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{Limit: 3})
+	page, err := shown(l.Engine.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{Limit: 3}))
 	if err != nil || len(page) != 3 {
 		t.Fatalf("page: %+v %v", page, err)
 	}
@@ -164,3 +164,6 @@ func TestAReplyToAnotherChatIsNotPreviewed(t *testing.T) {
 		}
 	}
 }
+
+// shown are the messages of a page.
+func shown(p engine.HistoryPage, err error) ([]engine.ChatMessage, error) { return p.Messages, err }

@@ -12,7 +12,7 @@ import (
 // the engine, or, for a bot, the store of what it received.
 type historian interface {
 	Chats(ctx context.Context, a engine.Account, q engine.ChatQuery) (engine.ChatPage, error)
-	ChatHistory(ctx context.Context, a engine.Account, chatID string, q engine.HistoryQuery) ([]engine.ChatMessage, error)
+	ChatHistory(ctx context.Context, a engine.Account, chatID string, q engine.HistoryQuery) (engine.HistoryPage, error)
 	WaitMessages(ctx context.Context, a engine.Account, chatID string, afterID int, wait time.Duration) ([]engine.ChatMessage, int, error)
 }
 

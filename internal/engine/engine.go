@@ -99,7 +99,7 @@ type ChatList interface {
 type ChatReader interface {
 	// ChatHistory returns messages oldest first. A chat that is not in the
 	// list answers ErrNotFound.
-	ChatHistory(ctx context.Context, a Account, chatID string, q HistoryQuery) ([]ChatMessage, error)
+	ChatHistory(ctx context.Context, a Account, chatID string, q HistoryQuery) (HistoryPage, error)
 }
 
 // FileFetcher downloads the file a message carries.

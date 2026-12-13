@@ -40,19 +40,19 @@ func TestTheStoreKeepsPagesEditsAndDeletes(t *testing.T) {
 	if err := s.Keep(ctx, bot, in); err != nil {
 		t.Fatal(err)
 	}
-	page, err := s.ChatHistory(ctx, bot, "user:42", engine.HistoryQuery{Limit: 20})
+	page, err := shown(s.ChatHistory(ctx, bot, "user:42", engine.HistoryQuery{Limit: 20}))
 	if err != nil || len(page) != 20 || page[0].ID != 131 || page[19].ID != 150 || page[0].FromID != "user:42" {
 		t.Fatalf("newest page: %d %v", len(page), err)
 	}
-	older, _ := s.ChatHistory(ctx, bot, "user:42", engine.HistoryQuery{BeforeID: 131, Limit: 20})
+	older, _ := shown(s.ChatHistory(ctx, bot, "user:42", engine.HistoryQuery{BeforeID: 131, Limit: 20}))
 	if len(older) != 20 || older[19].ID != 130 {
 		t.Errorf("older page: %d", len(older))
 	}
-	newer, _ := s.ChatHistory(ctx, bot, "user:42", engine.HistoryQuery{AfterID: 140, Limit: 5})
+	newer, _ := shown(s.ChatHistory(ctx, bot, "user:42", engine.HistoryQuery{AfterID: 140, Limit: 5}))
 	if len(newer) != 5 || newer[0].ID != 141 {
 		t.Errorf("newer page: %+v", newer)
 	}
-	dated, _ := s.ChatHistory(ctx, bot, "user:42", engine.HistoryQuery{BeforeDate: now.Add(-100 * time.Minute), Limit: 100})
+	dated, _ := shown(s.ChatHistory(ctx, bot, "user:42", engine.HistoryQuery{BeforeDate: now.Add(-100 * time.Minute), Limit: 100}))
 	if len(dated) == 0 || dated[len(dated)-1].ID != 49 {
 		t.Errorf("before a date: last %d", dated[len(dated)-1].ID)
 	}
@@ -65,7 +65,7 @@ func TestTheStoreKeepsPagesEditsAndDeletes(t *testing.T) {
 	if err := s.Delete(ctx, bot, "", []int{149}); err != nil {
 		t.Fatal(err)
 	}
-	last, _ := s.ChatHistory(ctx, bot, "user:42", engine.HistoryQuery{Limit: 2})
+	last, _ := shown(s.ChatHistory(ctx, bot, "user:42", engine.HistoryQuery{Limit: 2}))
 	if len(last) != 2 || last[1].Text != "changed" || last[0].ID != 148 {
 		t.Errorf("after edit and delete: %+v", last)
 	}
@@ -77,7 +77,7 @@ func TestTheStoreKeepsPagesEditsAndDeletes(t *testing.T) {
 	if since, ok, _ := s.KeptSince(ctx, bot, "user:42"); !ok || !since.Equal(*now) {
 		t.Errorf("kept since: %v %v", since, ok)
 	}
-	if _, err := s.ChatHistory(ctx, bot, "user:7", engine.HistoryQuery{}); err == nil {
+	if _, err := shown(s.ChatHistory(ctx, bot, "user:7", engine.HistoryQuery{})); err == nil {
 		t.Error("a chat the bot never saw")
 	}
 }
@@ -118,7 +118,7 @@ func TestOwnerAndRetention(t *testing.T) {
 		{Chat: "user:42", Msg: msg(1, now.Add(-48*time.Hour), "old")},
 		{Chat: "user:42", Msg: msg(2, *now, "new")},
 	})
-	if ms, _ := s.ChatHistory(ctx, bot, "user:42", engine.HistoryQuery{}); len(ms) != 1 || ms[0].Text != "new" {
+	if ms, _ := shown(s.ChatHistory(ctx, bot, "user:42", engine.HistoryQuery{})); len(ms) != 1 || ms[0].Text != "new" {
 		t.Errorf("after the retention: %+v", ms)
 	}
 }
@@ -140,8 +140,11 @@ func TestALateWriteUndoesNothing(t *testing.T) {
 	keep(1, "gone already", time.Time{})
 	keep(2, "second edit", now.Add(2*time.Minute))
 	keep(2, "first edit", now.Add(time.Minute))
-	ms, err := s.ChatHistory(ctx, bot, "user:42", engine.HistoryQuery{})
+	ms, err := shown(s.ChatHistory(ctx, bot, "user:42", engine.HistoryQuery{}))
 	if err != nil || len(ms) != 1 || ms[0].Text != "second edit" {
 		t.Errorf("%+v %v", ms, err)
 	}
 }
+
+// shown are the messages of a page.
+func shown(p engine.HistoryPage, err error) ([]engine.ChatMessage, error) { return p.Messages, err }

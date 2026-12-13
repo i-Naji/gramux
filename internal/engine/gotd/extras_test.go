@@ -62,7 +62,7 @@ func TestMessagesArePinnedAndListed(t *testing.T) {
 func TestAMessageIsReadWithWhatSurroundsIt(t *testing.T) {
 	l, srv := listedLane(t)
 	srv.GiveHistory(501, 20)
-	page, err := l.Engine.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{Limit: 20})
+	page, err := shown(l.Engine.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{Limit: 20}))
 	if err != nil || len(page) != 20 {
 		t.Fatal(len(page), err)
 	}
@@ -132,7 +132,7 @@ func TestAPollIsSentReadAndVotedOn(t *testing.T) {
 	if err := l.Engine.Vote(ctx, t1, "chat:601", id, []int{1}); err != nil {
 		t.Fatal(err)
 	}
-	page, err := l.Engine.ChatHistory(ctx, t1, "chat:601", engine.HistoryQuery{Limit: 1})
+	page, err := shown(l.Engine.ChatHistory(ctx, t1, "chat:601", engine.HistoryQuery{Limit: 1}))
 	if err != nil || len(page) != 1 || page[0].Poll == nil {
 		t.Fatalf("read: %+v %v", page, err)
 	}
@@ -143,7 +143,7 @@ func TestAPollIsSentReadAndVotedOn(t *testing.T) {
 	if err := l.Engine.Vote(ctx, t1, "chat:601", id, nil); err != nil {
 		t.Fatal(err)
 	}
-	if page, _ := l.Engine.ChatHistory(ctx, t1, "chat:601", engine.HistoryQuery{Limit: 1}); page[0].Poll.Options[1].Chosen || page[0].Poll.Voters != 0 {
+	if page, _ := shown(l.Engine.ChatHistory(ctx, t1, "chat:601", engine.HistoryQuery{Limit: 1})); page[0].Poll.Options[1].Chosen || page[0].Poll.Voters != 0 {
 		t.Errorf("after taking the vote back: %+v", page[0].Poll)
 	}
 	for name, opts := range map[string][]int{"an answer that is not there": {5}, "two answers of a single choice": {0, 1}} {

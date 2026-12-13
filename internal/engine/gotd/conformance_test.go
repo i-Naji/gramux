@@ -164,3 +164,9 @@ func TestAButtonOfAnApprovalCardIsNotPressed(t *testing.T) {
 		t.Errorf("%d presses reached the bot", n)
 	}
 }
+
+func TestHistoryConformance(t *testing.T) {
+	l, srv := listedLane(t)
+	srv.GiveHistory(501, 8)
+	enginetest.RunHistory(t, l.Engine, t1, "user:501")
+}

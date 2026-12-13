@@ -281,14 +281,14 @@ func TestABotKeepsWhatItsOwnerAndGroupsSendButNotStrangers(t *testing.T) {
 	if err := gotd.KeepBotUpdateForTest(ctx, r.live, t1, u); err != nil {
 		t.Fatal(err)
 	}
-	owner, err := r.live.BotStore.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{})
+	owner, err := shown(r.live.BotStore.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{}))
 	if err != nil || len(owner) != 1 || owner[0].Text != "hi bot" || owner[0].FromID != "user:501" {
 		t.Errorf("the owner's chat: %+v %v", owner, err)
 	}
-	if _, err := r.live.BotStore.ChatHistory(ctx, t1, "user:666", engine.HistoryQuery{}); err == nil {
+	if _, err := shown(r.live.BotStore.ChatHistory(ctx, t1, "user:666", engine.HistoryQuery{})); err == nil {
 		t.Error("a stranger's private message was kept")
 	}
-	grp, err := r.live.BotStore.ChatHistory(ctx, t1, "chat:601", engine.HistoryQuery{})
+	grp, err := shown(r.live.BotStore.ChatHistory(ctx, t1, "chat:601", engine.HistoryQuery{}))
 	if err != nil || len(grp) != 1 || grp[0].From != "Mallory" {
 		t.Errorf("the group: %+v %v", grp, err)
 	}
@@ -300,10 +300,10 @@ func TestABotKeepsWhatItsOwnerAndGroupsSendButNotStrangers(t *testing.T) {
 	if err := gotd.KeepBotUpdateForTest(ctx, r.live, t1, edit); err != nil {
 		t.Fatal(err)
 	}
-	if owner, _ := r.live.BotStore.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{}); len(owner) != 1 || owner[0].Text != "hi again" {
+	if owner, _ := shown(r.live.BotStore.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{})); len(owner) != 1 || owner[0].Text != "hi again" {
 		t.Errorf("after the edit: %+v", owner)
 	}
-	if grp, _ := r.live.BotStore.ChatHistory(ctx, t1, "chat:601", engine.HistoryQuery{}); len(grp) != 0 {
+	if grp, _ := shown(r.live.BotStore.ChatHistory(ctx, t1, "chat:601", engine.HistoryQuery{})); len(grp) != 0 {
 		t.Errorf("after the delete: %+v", grp)
 	}
 }
@@ -341,7 +341,7 @@ func TestABotWritesBackToWhoItHeardFromAndKeepsPresses(t *testing.T) {
 	if got := r.conn.srv.LastText(501); got != "here it is" {
 		t.Errorf("sent: %q", got)
 	}
-	kept, _ := r.live.BotStore.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{})
+	kept, _ := shown(r.live.BotStore.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{}))
 	if len(kept) != 2 || !kept[1].Out || kept[1].Text != "here it is" || kept[1].ReplyTo != 20 {
 		t.Errorf("both sides kept: %+v", kept)
 	}
@@ -648,7 +648,7 @@ func TestABatchIsStoredOnceAndInItsOrder(t *testing.T) {
 		if err := gotd.KeepBotUpdateForTest(ctx, r.live, t1, botBatch(r.at())); err != nil {
 			t.Fatal(err)
 		}
-		ms, err := store.ChatHistory(ctx, t1, "channel:701", engine.HistoryQuery{})
+		ms, err := shown(store.ChatHistory(ctx, t1, "channel:701", engine.HistoryQuery{}))
 		if err != nil || len(ms) != 1 || ms[0].Text != "hello" {
 			t.Errorf("messages: %+v %v", ms, err)
 		}

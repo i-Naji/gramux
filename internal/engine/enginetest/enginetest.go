@@ -237,3 +237,39 @@ func Run(t *testing.T, fixturePath string, open Opener) {
 		}
 	})
 }
+
+// RunHistory checks how a chat with at least five messages is paged.
+func RunHistory(t *testing.T, r engine.ChatReader, a engine.Account, chat string) {
+	read := func(q engine.HistoryQuery) (ids []int, page engine.HistoryPage) {
+		t.Helper()
+		page, err := r.ChatHistory(ctx, a, chat, q)
+		if err != nil {
+			t.Fatalf("%+v: %v", q, err)
+		}
+		for _, m := range page.Messages {
+			ids = append(ids, m.ID)
+		}
+		return ids, page
+	}
+	all, _ := read(engine.HistoryQuery{Limit: 100})
+	n := len(all)
+	for name, c := range map[string]struct {
+		q    engine.HistoryQuery
+		want []int
+		next int
+	}{
+		"the newest":                       {engine.HistoryQuery{Limit: 2}, all[n-2:], all[n-2]},
+		"before one, the newest":           {engine.HistoryQuery{BeforeID: all[n-1], Limit: 2}, all[n-3 : n-1], all[n-3]},
+		"after one, the oldest":            {engine.HistoryQuery{AfterID: all[0], Limit: 2}, all[1:3], all[2]},
+		"between two, the newest of those": {engine.HistoryQuery{AfterID: all[0], BeforeID: all[n-1], Limit: 2}, all[n-3 : n-1], all[n-3]},
+	} {
+		if got, page := read(c.q); !reflect.DeepEqual(got, c.want) || page.Next != c.next || page.End {
+			t.Errorf("%s: %v next %d end %v, want %v next %d", name, got, page.Next, page.End, c.want, c.next)
+		}
+	}
+	for _, q := range []engine.HistoryQuery{{AfterID: all[n-1], Limit: 2}, {BeforeID: all[0], Limit: 2}} {
+		if got, page := read(q); len(got) != 0 || !page.End {
+			t.Errorf("%+v: %v end %v, want the end", q, got, page.End)
+		}
+	}
+}

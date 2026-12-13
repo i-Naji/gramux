@@ -493,6 +493,20 @@ CREATE TABLE bot_deleted (
 	return err
 }
 
+// catchUpLeft keeps the chats that a catch-up did not read, for the next one, and
+// which bot and owner a status message belongs to.
+func catchUpLeft(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+CREATE TABLE catch_up_left (
+	tenant TEXT NOT NULL, caller TEXT NOT NULL, account TEXT NOT NULL, chat TEXT NOT NULL, since INTEGER NOT NULL,
+	PRIMARY KEY (tenant, caller, account, chat)
+) WITHOUT ROWID;
+ALTER TABLE owner_status ADD COLUMN bot TEXT NOT NULL DEFAULT '';
+ALTER TABLE owner_status ADD COLUMN owner TEXT NOT NULL DEFAULT '';
+`)
+	return err
+}
+
 func hasTable(tx *sql.Tx, table string) (has bool, err error) {
 	err = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)`, table).Scan(&has)
 	return has, err

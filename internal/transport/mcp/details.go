@@ -134,7 +134,7 @@ func detailTools(s *toolbox, svc *app.Service, g app.Grant) {
 			Name:  "chat_export",
 			Title: "Export a chat to a file",
 			Description: "Writes messages to a file, one JSON object a line, and returns its path. While complete is false, call " +
-				"again with next_before_id as before_id.",
+				"again with next_before_id as before_id, or next_after_id as after_id.",
 			Annotations: saves(),
 		}, func(ctx context.Context, in exportArgs) (any, error) {
 			return svc.ChatExport(ctx, g, in.Account, in.Chat, app.ExportRequest{BeforeID: in.BeforeID, AfterID: in.AfterID, Max: in.Max})

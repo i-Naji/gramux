@@ -145,9 +145,14 @@ CREATE TABLE catch_up_mark (
 	tenant TEXT NOT NULL, caller TEXT NOT NULL, account TEXT NOT NULL, at INTEGER NOT NULL,
 	PRIMARY KEY (tenant, caller, account)
 );
+CREATE TABLE catch_up_left (
+	tenant TEXT NOT NULL, caller TEXT NOT NULL, account TEXT NOT NULL, chat TEXT NOT NULL, since INTEGER NOT NULL,
+	PRIMARY KEY (tenant, caller, account, chat)
+) WITHOUT ROWID;
 CREATE TABLE owner_status (
 	tenant TEXT NOT NULL, caller TEXT NOT NULL, key TEXT NOT NULL,
 	message_id INTEGER NOT NULL, updated INTEGER NOT NULL,
+	bot TEXT NOT NULL DEFAULT '', owner TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY (tenant, caller, key)
 );
 

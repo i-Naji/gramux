@@ -194,7 +194,7 @@ func TestForgettingABotEndsTheApprovalsOnItsCards(t *testing.T) {
 			('on-its-card', 'T', 'U1', 'a', 'send', 'user:1', 'h', 'n', 'pending', 1, 2, 'cards'),
 			('being-done', 'T', 'U1', 'a', 'send', 'user:1', 'h', 'n', 'approved', 1, 2, 'cards'),
 			('elsewhere', 'T2', 'U1', 'a', 'send', 'user:1', 'h', 'n', 'pending', 1, 2, 'cards')`,
-		`INSERT INTO owner_status VALUES ('T', 'a', 'k', 5, 1), ('T2', 'a', 'k', 5, 1)`,
+		`INSERT INTO owner_status (tenant, caller, key, message_id, updated) VALUES ('T', 'a', 'k', 5, 1), ('T2', 'a', 'k', 5, 1)`,
 	} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatal(err)
@@ -214,7 +214,7 @@ func TestForgettingAnAccountThatWasNeverSeen(t *testing.T) {
 	db := testkit.DB(t)
 	bot := engine.Account{Tenant: "T", User: "cards"}
 	for _, q := range []string{
-		`INSERT INTO owner_status VALUES ('T', 'a', 'k', 5, 1)`,
+		`INSERT INTO owner_status (tenant, caller, key, message_id, updated) VALUES ('T', 'a', 'k', 5, 1)`,
 		`INSERT INTO access_hash VALUES (501, 'user', 2, 3)`,
 		`INSERT INTO outbox (tenant, account, key, random_id, text, state) VALUES ('T', 'U1', 'k', 1, 'x', 'sent')`,
 	} {

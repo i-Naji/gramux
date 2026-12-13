@@ -18,10 +18,10 @@ var _ engine.ChatReader = (*Engine)(nil)
 
 // ChatHistory implements engine.ChatReader with messages.getHistory. It
 // sends no read receipt.
-func (e *Engine) ChatHistory(ctx context.Context, a engine.Account, chatID string, q engine.HistoryQuery) ([]engine.ChatMessage, error) {
+func (e *Engine) ChatHistory(ctx context.Context, a engine.Account, chatID string, q engine.HistoryQuery) (page engine.HistoryPage, err error) {
 	c, in, err := e.target(ctx, a, chatID)
 	if err != nil {
-		return nil, err
+		return page, err
 	}
 	limit := q.Limit
 	if limit <= 0 || limit > 100 {
@@ -39,12 +39,23 @@ func (e *Engine) ChatHistory(ctx context.Context, a engine.Account, chatID strin
 	}
 	res, err := c.API.MessagesGetHistory(ctx, req)
 	if err != nil {
-		return nil, classify(err)
+		return page, classify(err)
 	}
-	out, _ := rendered(res)
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	c.previewReplies(ctx, in, out)
-	return out, nil
+	raw, err := messages(res)
+	if err != nil {
+		return page, err
+	}
+	ids := make([]int, len(raw))
+	for i, m := range raw {
+		ids[i] = m.GetID()
+	}
+	if err := page.Turn(q, ids); err != nil {
+		return page, err
+	}
+	page.Messages, _ = rendered(res)
+	sort.Slice(page.Messages, func(i, j int) bool { return page.Messages[i].ID < page.Messages[j].ID })
+	c.previewReplies(ctx, in, page.Messages)
+	return page, nil
 }
 
 // previewLen is how much of a replied-to message a preview shows.
