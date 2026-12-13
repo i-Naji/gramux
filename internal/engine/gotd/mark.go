@@ -36,8 +36,8 @@ func (e *Engine) listed(ctx context.Context, a engine.Account, chatID string) (*
 
 // MarkRead implements engine.ChatMarker with messages.readHistory, or
 // channels.readHistory for a supergroup or channel. Read to the end, the
-// chat is marked read in the list at once; read in part, its count is
-// asked of Telegram at the next listing.
+// chat is marked read in the list at once; read in part, or if a message came
+// meanwhile, its count is asked of Telegram at the next listing.
 func (e *Engine) MarkRead(ctx context.Context, a engine.Account, chatID string, upToID int) error {
 	c, in, ch, err := e.listed(ctx, a, chatID)
 	if err != nil {
@@ -66,13 +66,7 @@ func (e *Engine) MarkRead(ctx context.Context, a engine.Account, chatID string, 
 	if c.invalidateLight(chatID) {
 		return nil
 	}
-	if upTo >= ch.TopID {
-		return c.Chats.ReadInbox(ctx, c.UserID, ch.Kind, ch.PeerID, upTo, 0)
-	}
-	if err := c.Chats.ReadInbox(ctx, c.UserID, ch.Kind, ch.PeerID, upTo, ch.Unread); err != nil {
-		return err
-	}
-	return c.Chats.Repair(ctx, c.UserID, ch.Kind, ch.PeerID)
+	return c.Chats.ReadTo(ctx, c.UserID, ch.Kind, ch.PeerID, upTo)
 }
 
 // MarkUnread implements engine.ChatMarker with messages.markDialogUnread.

@@ -441,6 +441,17 @@ CREATE INDEX approval_state ON approval (state);
 	return err
 }
 
+// chatRevisions lets an answer about a chat be compared with what happened to
+// the chat since it was asked for.
+func chatRevisions(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+ALTER TABLE chat ADD COLUMN rev INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE chat_sync ADD COLUMN stale_gen INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE chat_load_state ADD COLUMN stale_gen INTEGER NOT NULL DEFAULT 0;
+`)
+	return err
+}
+
 func hasTable(tx *sql.Tx, table string) (has bool, err error) {
 	err = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)`, table).Scan(&has)
 	return has, err

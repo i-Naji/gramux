@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -120,15 +121,8 @@ func scan(rows *sql.Rows) (Chat, error) {
 	return c, err
 }
 
-// upsert writes a chat as Telegram described it. With keepNewer, a chat
-// whose stored newest message is newer than the described one was updated
-// meanwhile, and it keeps that message and its unread count. A repair does
-// not keep it: the stored message may be the one that was deleted.
-func upsert(ctx context.Context, tx *sql.Tx, userID int64, c Chat, keepNewer bool) error {
-	newer := "top_id > excluded.top_id"
-	if !keepNewer {
-		newer = "0"
-	}
+// upsert writes a chat as Telegram described it.
+func upsert(ctx context.Context, tx *sql.Tx, userID int64, c Chat) error {
 	muted := int64(0)
 	if !c.MutedUntil.IsZero() {
 		muted = c.MutedUntil.Unix()
@@ -137,12 +131,9 @@ func upsert(ctx context.Context, tx *sql.Tx, userID int64, c Chat, keepNewer boo
 		ON CONFLICT (user_id, ns, peer_id) DO UPDATE SET
 			kind = excluded.kind, title = excluded.title, username = excluded.username,
 			pinned = excluded.pinned, folder = excluded.folder, marked = excluded.marked,
-			muted_until = excluded.muted_until, repair = 0,
+			muted_until = excluded.muted_until, repair = 0, rev = rev + 1,
 			read_out = max(read_out, excluded.read_out),
-			top_id = CASE WHEN `+newer+` THEN top_id ELSE excluded.top_id END,
-			top_date = CASE WHEN `+newer+` THEN top_date ELSE excluded.top_date END,
-			unread = CASE WHEN `+newer+` THEN unread ELSE excluded.unread END,
-			mentions = CASE WHEN `+newer+` THEN mentions ELSE excluded.mentions END,
+			top_id = excluded.top_id, top_date = excluded.top_date, unread = excluded.unread, mentions = excluded.mentions,
 			read_in = max(read_in, excluded.read_in)`,
 		userID, space(c.Kind), c.Kind, c.PeerID, c.Title, c.Username, c.TopID, c.TopDate.Unix(), c.Unread, c.Mentions,
 		c.ReadIn, c.ReadOut, c.Pinned, c.Folder, c.Marked, muted)
@@ -150,6 +141,50 @@ func upsert(ctx context.Context, tx *sql.Tx, userID int64, c Chat, keepNewer boo
 		return err
 	}
 	return index(ctx, tx, userID, c.TopID, c.Kind, c.PeerID)
+}
+
+// id names a chat as its ID space and number, "user:501".
+func id(kind string, peerID int64) string {
+	return space(kind) + ":" + strconv.FormatInt(peerID, 10)
+}
+
+// Revs are the revisions of an account's chats, by id. Each change of a chat
+// raises its revision. Read them before asking Telegram: an answer says nothing
+// about a chat that has changed since.
+func (s *Store) Revs(ctx context.Context, userID int64) (map[string]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT ns || ':' || peer_id, rev FROM chat WHERE user_id = ?`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var chat string
+		var rev int64
+		if err := rows.Scan(&chat, &rev); err != nil {
+			return nil, err
+		}
+		out[chat] = rev
+	}
+	return out, rows.Err()
+}
+
+// apply writes what Telegram said about a chat, if the chat is as it was when
+// Telegram was asked. If not, it is marked for repair.
+func apply(ctx context.Context, tx *sql.Tx, userID int64, c Chat, asked int64, wasThere bool) error {
+	var now int64
+	err := tx.QueryRowContext(ctx, `SELECT rev FROM chat WHERE user_id = ? AND ns = ? AND peer_id = ?`, userID, space(c.Kind), c.PeerID).Scan(&now)
+	if err == sql.ErrNoRows {
+		return upsert(ctx, tx, userID, c)
+	}
+	if err != nil {
+		return err
+	}
+	if wasThere && now == asked {
+		return upsert(ctx, tx, userID, c)
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE chat SET repair = 1 WHERE user_id = ? AND ns = ? AND peer_id = ?`, userID, space(c.Kind), c.PeerID)
+	return err
 }
 
 // execer is a database or a transaction.
@@ -187,7 +222,7 @@ func (s *Store) Replace(ctx context.Context, userID int64, list []Chat) error {
 		return err
 	}
 	for _, c := range list {
-		if err := upsert(ctx, tx, userID, c, true); err != nil {
+		if err := upsert(ctx, tx, userID, c); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO temp.chat_keep VALUES (?, ?)`, space(c.Kind), c.PeerID); err != nil {
@@ -225,22 +260,24 @@ func (s *Store) BeginLoad(ctx context.Context, userID int64) (Cursor, error) {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM chat_load WHERE user_id = ?`, userID); err != nil {
 		return c, err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO chat_load_state (user_id, folder, date, msg_id, kind, peer_id) VALUES (?, 0, 0, 0, '', 0)`, userID); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO chat_load_state (user_id, folder, date, msg_id, kind, peer_id, stale_gen)
+		VALUES (?1, 0, 0, 0, '', 0, ifnull((SELECT stale_gen FROM chat_sync WHERE user_id = ?1), 0))`, userID); err != nil {
 		return c, err
 	}
 	return Cursor{}, tx.Commit()
 }
 
 // SavePage stores one page of a load and where the next one starts, in one
-// transaction.
-func (s *Store) SavePage(ctx context.Context, userID int64, page []Chat, next Cursor) error {
+// transaction. asked are the revisions from before the page was asked for.
+func (s *Store) SavePage(ctx context.Context, userID int64, page []Chat, next Cursor, asked map[string]int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	for _, c := range page {
-		if err := upsert(ctx, tx, userID, c, true); err != nil {
+		rev, wasThere := asked[id(c.Kind, c.PeerID)]
+		if err := apply(ctx, tx, userID, c, rev, wasThere); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO chat_load (user_id, ns, peer_id) VALUES (?, ?, ?)
@@ -256,13 +293,17 @@ func (s *Store) SavePage(ctx context.Context, userID int64, page []Chat, next Cu
 }
 
 // EndLoad finishes a load: chats it did not see are no longer the
-// account's, and the list is current.
+// account's, and the list is current, unless updates were missed since it began.
 func (s *Store) EndLoad(ctx context.Context, userID int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	var began int64
+	if err := tx.QueryRowContext(ctx, `SELECT stale_gen FROM chat_load_state WHERE user_id = ?`, userID).Scan(&began); err != nil {
+		return err
+	}
 	for _, stmt := range []string{
 		`DELETE FROM chat WHERE user_id = ?1 AND (ns, peer_id) NOT IN (SELECT ns, peer_id FROM chat_load WHERE user_id = ?1)`,
 		`DELETE FROM chat_load WHERE user_id = ?1`,
@@ -273,7 +314,7 @@ func (s *Store) EndLoad(ctx context.Context, userID int64) error {
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO chat_sync (user_id, loaded_at, stale) VALUES (?, ?, 0)
-		ON CONFLICT (user_id) DO UPDATE SET loaded_at = excluded.loaded_at, stale = 0`, userID, s.now().Unix()); err != nil {
+		ON CONFLICT (user_id) DO UPDATE SET loaded_at = excluded.loaded_at, stale = stale_gen <> ?`, userID, s.now().Unix(), began); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -283,50 +324,62 @@ func (s *Store) EndLoad(ctx context.Context, userID int64) error {
 // locally. It is corrected from Telegram, one request for all such chats,
 // before the list is next used.
 func (s *Store) Repair(ctx context.Context, userID int64, kind string, peerID int64) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE chat SET repair = 1 WHERE user_id = ? AND ns = ? AND peer_id = ?`,
+	_, err := s.db.ExecContext(ctx, `UPDATE chat SET repair = 1, rev = rev + 1 WHERE user_id = ? AND ns = ? AND peer_id = ?`,
 		userID, space(kind), peerID)
 	return err
 }
 
-// Repairs lists the chats waiting to be corrected: kind and peer only.
-func (s *Store) Repairs(ctx context.Context, userID int64) ([]Chat, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT kind, peer_id FROM chat WHERE user_id = ? AND repair = 1 ORDER BY ns, peer_id`, userID)
+// Repair names a chat to correct, and its revision when that was read.
+type Repair struct {
+	Chat string // "user:501"
+	Rev  int64
+}
+
+// Repairs lists the chats waiting to be corrected.
+func (s *Store) Repairs(ctx context.Context, userID int64) ([]Repair, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT ns || ':' || peer_id, rev FROM chat WHERE user_id = ? AND repair = 1 ORDER BY ns, peer_id`, userID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Chat
+	var out []Repair
 	for rows.Next() {
-		var c Chat
-		if err := rows.Scan(&c.Kind, &c.PeerID); err != nil {
+		var r Repair
+		if err := rows.Scan(&r.Chat, &r.Rev); err != nil {
 			return nil, err
 		}
-		out = append(out, c)
+		out = append(out, r)
 	}
 	return out, rows.Err()
 }
 
 // Repaired stores what Telegram said about the chats asked for. A chat it
-// did not describe is gone from the account's list.
-func (s *Store) Repaired(ctx context.Context, userID int64, found, asked []Chat) error {
+// did not describe is gone from the account's list. A chat that has changed
+// since it was asked about keeps waiting.
+func (s *Store) Repaired(ctx context.Context, userID int64, found []Chat, asked []Repair) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	have := map[string]bool{}
+	revs, have := map[string]int64{}, map[string]bool{}
+	for _, r := range asked {
+		revs[r.Chat] = r.Rev
+	}
 	for _, c := range found {
-		if err := upsert(ctx, tx, userID, c, false); err != nil {
+		rev, wasThere := revs[id(c.Kind, c.PeerID)]
+		if err := apply(ctx, tx, userID, c, rev, wasThere); err != nil {
 			return err
 		}
-		have[space(c.Kind)+":"+strconv.FormatInt(c.PeerID, 10)] = true
+		have[id(c.Kind, c.PeerID)] = true
 	}
-	for _, c := range asked {
-		if have[space(c.Kind)+":"+strconv.FormatInt(c.PeerID, 10)] {
+	for _, r := range asked {
+		if have[r.Chat] {
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM chat WHERE user_id = ? AND ns = ? AND peer_id = ?`,
-			userID, space(c.Kind), c.PeerID); err != nil {
+		ns, peer, _ := strings.Cut(r.Chat, ":")
+		if _, err := tx.ExecContext(ctx, `DELETE FROM chat WHERE user_id = ? AND ns = ? AND peer_id = CAST(? AS INTEGER) AND rev = ?`,
+			userID, ns, peer, r.Rev); err != nil {
 			return err
 		}
 	}
@@ -352,7 +405,7 @@ func (s *Store) byMessages(ctx context.Context, userID int64, ids []int, also st
 	}
 	defer tx.Rollback()
 	for _, id := range ids {
-		if _, err := tx.ExecContext(ctx, `UPDATE chat SET repair = 1 WHERE user_id = ? `+also+` AND (
+		if _, err := tx.ExecContext(ctx, `UPDATE chat SET repair = 1, rev = rev + 1 WHERE user_id = ? `+also+` AND (
 			(ns, peer_id) IN (SELECT ns, peer_id FROM chat_message WHERE user_id = ? AND msg_id = ?)
 			OR (ns <> 'channel' AND top_id = ?))`, userID, userID, id, id); err != nil {
 			return err
@@ -376,7 +429,7 @@ func (s *Store) DeletedInChannel(ctx context.Context, userID, channelID int64, i
 
 // Mark sets or clears the owner's "mark as unread".
 func (s *Store) Mark(ctx context.Context, userID int64, kind string, peerID int64, marked bool) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE chat SET marked = ? WHERE user_id = ? AND ns = ? AND peer_id = ?`,
+	_, err := s.db.ExecContext(ctx, `UPDATE chat SET marked = ?, rev = rev + 1 WHERE user_id = ? AND ns = ? AND peer_id = ?`,
 		marked, userID, space(kind), peerID)
 	return err
 }
@@ -387,7 +440,7 @@ func (s *Store) Mute(ctx context.Context, userID int64, kind string, peerID int6
 	if !until.IsZero() {
 		v = until.Unix()
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE chat SET muted_until = ? WHERE user_id = ? AND ns = ? AND peer_id = ?`,
+	_, err := s.db.ExecContext(ctx, `UPDATE chat SET muted_until = ?, rev = rev + 1 WHERE user_id = ? AND ns = ? AND peer_id = ?`,
 		v, userID, space(kind), peerID)
 	return err
 }
@@ -405,7 +458,7 @@ func (s *Store) Message(ctx context.Context, userID int64, m Message, known *Cha
 			mention = 1
 		}
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE chat SET top_id = ?, top_date = ?,
+	res, err := s.db.ExecContext(ctx, `UPDATE chat SET top_id = ?, top_date = ?, rev = rev + 1,
 		unread = unread + CASE WHEN ? > read_in THEN ? ELSE 0 END,
 		mentions = mentions + CASE WHEN ? > read_in THEN ? ELSE 0 END
 		WHERE user_id = ? AND ns = ? AND peer_id = ? AND top_id < ?`,
@@ -418,8 +471,10 @@ func (s *Store) Message(ctx context.Context, userID int64, m Message, known *Cha
 			return err
 		}
 	}
-	if n, err := res.RowsAffected(); err != nil || n == 1 {
+	if n, err := res.RowsAffected(); err != nil {
 		return err
+	} else if n == 1 {
+		return s.duringLoad(ctx, userID, m)
 	}
 	// Not newer than what is stored, or a chat not in the list. A chat that
 	// the update does not describe is added to be repaired: Telegram has its
@@ -431,36 +486,66 @@ func (s *Store) Message(ctx context.Context, userID int64, m Message, known *Cha
 	_, err = s.db.ExecContext(ctx, `INSERT INTO chat (user_id, ns, `+columns+`, repair) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT (user_id, ns, peer_id) DO NOTHING`,
 		userID, space(m.Kind), c.Kind, m.PeerID, c.Title, c.Username, m.ID, m.Date.Unix(), unread, mention, 0, 0, false, 0, false, 0, repair)
-	return err
+	if err != nil {
+		return err
+	}
+	return s.duringLoad(ctx, userID, m)
+}
+
+// duringLoad keeps the chat of a message that comes while the list is read: the
+// load may have passed the place where the chat is now. Its counts are asked for
+// afterwards.
+func (s *Store) duringLoad(ctx context.Context, userID int64, m Message) error {
+	res, err := s.db.ExecContext(ctx, `INSERT INTO chat_load (user_id, ns, peer_id) SELECT ?1, ?2, ?3
+		WHERE EXISTS (SELECT 1 FROM chat_load_state WHERE user_id = ?1) ON CONFLICT DO UPDATE SET peer_id = peer_id`, userID, space(m.Kind), m.PeerID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
+	return s.Repair(ctx, userID, m.Kind, m.PeerID)
 }
 
 // ReadInbox records that the account read up to maxID; still is the number
 // Telegram reports as left unread. An older position changes nothing.
 func (s *Store) ReadInbox(ctx context.Context, userID int64, kind string, peerID int64, maxID, still int) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE chat SET read_in = ?, unread = ?, marked = 0,
+	_, err := s.db.ExecContext(ctx, `UPDATE chat SET read_in = ?, unread = ?, marked = 0, rev = rev + 1,
 		mentions = CASE WHEN ? = 0 THEN 0 ELSE mentions END
 		WHERE user_id = ? AND ns = ? AND peer_id = ? AND read_in <= ?`,
 		maxID, still, still, userID, space(kind), peerID, maxID)
 	return err
 }
 
+// ReadTo records that the account itself read up to maxID. How many messages
+// are left is known only if nothing newer is there; otherwise the chat is
+// repaired.
+func (s *Store) ReadTo(ctx context.Context, userID int64, kind string, peerID int64, maxID int) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE chat SET read_in = ?1, marked = 0, rev = rev + 1,
+		unread = CASE WHEN top_id <= ?1 THEN 0 ELSE unread END,
+		mentions = CASE WHEN top_id <= ?1 THEN 0 ELSE mentions END,
+		repair = CASE WHEN top_id <= ?1 THEN repair ELSE 1 END
+		WHERE user_id = ?2 AND ns = ?3 AND peer_id = ?4 AND read_in <= ?1`, maxID, userID, space(kind), peerID)
+	return err
+}
+
 // ReadOutbox records that the other side read up to maxID.
 func (s *Store) ReadOutbox(ctx context.Context, userID int64, kind string, peerID int64, maxID int) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE chat SET read_out = max(read_out, ?) WHERE user_id = ? AND ns = ? AND peer_id = ?`,
+	_, err := s.db.ExecContext(ctx, `UPDATE chat SET read_out = max(read_out, ?), rev = rev + 1 WHERE user_id = ? AND ns = ? AND peer_id = ?`,
 		maxID, userID, space(kind), peerID)
 	return err
 }
 
 // Pin pins or unpins a chat.
 func (s *Store) Pin(ctx context.Context, userID int64, kind string, peerID int64, pinned bool) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE chat SET pinned = ? WHERE user_id = ? AND ns = ? AND peer_id = ?`,
+	_, err := s.db.ExecContext(ctx, `UPDATE chat SET pinned = ?, rev = rev + 1 WHERE user_id = ? AND ns = ? AND peer_id = ?`,
 		pinned, userID, space(kind), peerID)
 	return err
 }
 
 // Fold moves a chat to a folder; 1 is the archive, 0 the main list.
 func (s *Store) Fold(ctx context.Context, userID int64, kind string, peerID int64, folder int) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE chat SET folder = ? WHERE user_id = ? AND ns = ? AND peer_id = ?`,
+	_, err := s.db.ExecContext(ctx, `UPDATE chat SET folder = ?, rev = rev + 1 WHERE user_id = ? AND ns = ? AND peer_id = ?`,
 		folder, userID, space(kind), peerID)
 	return err
 }
@@ -468,15 +553,16 @@ func (s *Store) Fold(ctx context.Context, userID int64, kind string, peerID int6
 // Rename records a chat's new title and username. A chat that is not in the
 // list is not added.
 func (s *Store) Rename(ctx context.Context, userID int64, kind string, peerID int64, title, username string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE chat SET title = ?, username = ? WHERE user_id = ? AND ns = ? AND peer_id = ?`,
+	_, err := s.db.ExecContext(ctx, `UPDATE chat SET title = ?1, username = ?2, rev = rev + 1
+		WHERE user_id = ?3 AND ns = ?4 AND peer_id = ?5 AND (title <> ?1 OR username <> ?2)`,
 		title, username, userID, space(kind), peerID)
 	return err
 }
 
 // MarkStale says updates may have been missed.
 func (s *Store) MarkStale(ctx context.Context, userID int64) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO chat_sync (user_id, loaded_at, stale) VALUES (?, 0, 1)
-		ON CONFLICT (user_id) DO UPDATE SET stale = 1`, userID)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO chat_sync (user_id, loaded_at, stale, stale_gen) VALUES (?, 0, 1, 1)
+		ON CONFLICT (user_id) DO UPDATE SET stale = 1, stale_gen = stale_gen + 1`, userID)
 	return err
 }
 

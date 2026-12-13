@@ -2,7 +2,10 @@ package chats_test
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -154,7 +157,7 @@ func TestAChatFirstSeenInAnUpdateIsAdded(t *testing.T) {
 	if err := s.Message(ctx, me, chats.Message{Kind: chats.User, PeerID: 4, ID: 1, Date: at(12)}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if due, err := s.Repairs(ctx, me); err != nil || len(due) != 1 || due[0].PeerID != 4 || due[0].Kind != chats.User {
+	if due, err := s.Repairs(ctx, me); err != nil || len(due) != 1 || due[0].Chat != "user:4" {
 		t.Errorf("repairs after a message of an unknown chat: %+v %v", due, err)
 	}
 	if st, _ := s.Status(ctx, me); st.Stale {
@@ -255,18 +258,18 @@ func TestAListIsCutAtItsLimit(t *testing.T) {
 func TestAReloadDoesNotUndoAMessageThatArrivedDuringIt(t *testing.T) {
 	s := newStore(t)
 	loaded(t, s)
-	if err := s.Message(ctx, me, chats.Message{Kind: chats.User, PeerID: 2, ID: 22, Date: at(30)}, nil); err != nil {
-		t.Fatal(err)
-	}
-	// The reload's page for Bob was read before that message.
-	if err := s.Replace(ctx, me, []chats.Chat{
-		{Kind: chats.User, PeerID: 1, Title: "Alice", TopID: 10, TopDate: at(5), Unread: 2, ReadIn: 8},
-		{Kind: chats.User, PeerID: 2, Title: "Bob B.", TopID: 20, TopDate: at(3), ReadIn: 20},
-	}); err != nil {
+	_, err := s.BeginLoad(ctx, me)
+	asked := revs(t, s)
+	if err := errors.Join(err, s.Message(ctx, me, chats.Message{Kind: chats.User, PeerID: 2, ID: 22, Date: at(30)}, nil),
+		// The reload's page for Bob was read before that message.
+		s.SavePage(ctx, me, []chats.Chat{
+			{Kind: chats.User, PeerID: 1, Title: "Alice", TopID: 10, TopDate: at(5), Unread: 2, ReadIn: 8},
+			{Kind: chats.User, PeerID: 2, Title: "Bob B.", TopID: 20, TopDate: at(3), ReadIn: 20},
+		}, chats.Cursor{Folder: 2}, asked), s.EndLoad(ctx, me)); err != nil {
 		t.Fatal(err)
 	}
 	bob := get(t, s, chats.User, 2)
-	if bob.TopID != 22 || bob.Unread != 1 || bob.Title != "Bob B." {
+	if bob.TopID != 22 || bob.Unread != 1 || !repairs(t, s)[2] {
 		t.Errorf("Bob after the reload: %+v", bob)
 	}
 	if _, counts, _ := s.List(ctx, me, chats.Query{Archived: true}); counts["all"] != 2 {
@@ -310,8 +313,10 @@ func repairs(t *testing.T, s *chats.Store) map[int64]bool {
 		t.Fatal(err)
 	}
 	out := map[int64]bool{}
-	for _, c := range due {
-		out[c.PeerID] = true
+	for _, r := range due {
+		_, n, _ := strings.Cut(r.Chat, ":")
+		id, _ := strconv.ParseInt(n, 10, 64)
+		out[id] = true
 	}
 	return out
 }
@@ -362,10 +367,14 @@ func TestARepairTakesWhatTelegramSaysAboutTheChat(t *testing.T) {
 	if err := s.Repair(ctx, me, chats.User, 2); err != nil {
 		t.Fatal(err)
 	}
+	due, err := s.Repairs(ctx, me)
+	if err != nil {
+		t.Fatal(err)
+	}
 	// Telegram answers for the group; Bob's chat is gone (deleted).
 	if err := s.Repaired(ctx, me, []chats.Chat{
 		{Kind: chats.Group, PeerID: 100, Title: "Family", TopID: 39, TopDate: at(4), Unread: 1, ReadIn: 38},
-	}, []chats.Chat{{Kind: chats.User, PeerID: 2}, {Kind: chats.Group, PeerID: 100}}); err != nil {
+	}, due); err != nil {
 		t.Fatal(err)
 	}
 	if fam := get(t, s, chats.Group, 100); fam.Unread != 1 || fam.TopID != 39 || fam.ReadIn != 38 {
@@ -441,7 +450,7 @@ func TestALoadGoesOnFromWhereItStopped(t *testing.T) {
 	if err := s.SavePage(ctx, me, []chats.Chat{
 		{Kind: chats.User, PeerID: 1, Title: "Alice", TopID: 10, TopDate: at(5), Unread: 1},
 		{Kind: chats.User, PeerID: 9, Title: "Zoe", TopID: 3, TopDate: at(5)},
-	}, next); err != nil {
+	}, next, revs(t, s)); err != nil {
 		t.Fatal(err)
 	}
 	// The process stops here. A later load resumes at the saved position.
@@ -457,7 +466,7 @@ func TestALoadGoesOnFromWhereItStopped(t *testing.T) {
 		t.Error("a load in progress is not reported")
 	}
 	if err := s.SavePage(ctx, me, []chats.Chat{{Kind: chats.Group, PeerID: 100, Title: "Family", TopID: 40, TopDate: at(4)}},
-		chats.Cursor{Folder: 2}); err != nil {
+		chats.Cursor{Folder: 2}, revs(t, s)); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.EndLoad(ctx, me); err != nil {
@@ -510,5 +519,92 @@ func TestAListCanLeaveOutMutedChats(t *testing.T) {
 	}
 	if counts["all"] != 3 {
 		t.Errorf("the counts are of every chat: %v", counts)
+	}
+}
+
+func revs(t *testing.T, s *chats.Store) map[string]int64 {
+	t.Helper()
+	m, err := s.Revs(ctx, me)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// An answer of Telegram's counts only for a chat that is as it was when it was
+// asked for: a message can have come since, or the newest have been deleted,
+// which lowers its number rightly.
+func TestAnAnswerDoesNotOverwriteWhatHappenedSince(t *testing.T) {
+	newer := func(s *chats.Store) error {
+		return s.Message(ctx, me, chats.Message{Kind: chats.User, PeerID: 1, ID: 11, Date: at(9)}, nil)
+	}
+	deleted := func(s *chats.Store) error { return s.Deleted(ctx, me, []int{10}) }
+	answers := map[string]func(t *testing.T, s *chats.Store, between func(*chats.Store) error, said []chats.Chat){
+		"a repair": func(t *testing.T, s *chats.Store, between func(*chats.Store) error, said []chats.Chat) {
+			if err := s.Repair(ctx, me, chats.User, 1); err != nil {
+				t.Fatal(err)
+			}
+			asked, _ := s.Repairs(ctx, me)
+			if err := errors.Join(between(s), s.Repaired(ctx, me, said, asked)); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a page of a load": func(t *testing.T, s *chats.Store, between func(*chats.Store) error, said []chats.Chat) {
+			_, err := s.BeginLoad(ctx, me)
+			asked := revs(t, s)
+			if err := errors.Join(err, between(s), s.SavePage(ctx, me, said, chats.Cursor{Folder: 2}, asked)); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	old := []chats.Chat{{Kind: chats.User, PeerID: 1, Title: "Alice", TopID: 10, TopDate: at(5), Unread: 2, ReadIn: 8}}
+	for name, answer := range answers {
+		for what, c := range map[string]struct {
+			between func(*chats.Store) error
+			said    []chats.Chat
+			top     int
+			again   bool
+		}{
+			"a message came":           {newer, old, 11, true},
+			"the newest was deleted":   {deleted, old, 10, true},
+			"nothing happened":         {func(*chats.Store) error { return nil }, []chats.Chat{{Kind: chats.User, PeerID: 1, Title: "Alice", TopID: 9, TopDate: at(4), ReadIn: 8}}, 9, false},
+			"it came and is not there": {newer, nil, 11, name == "a repair"},
+		} {
+			s := newStore(t)
+			loaded(t, s)
+			answer(t, s, c.between, c.said)
+			if a := get(t, s, chats.User, 1); a.TopID != c.top || repairs(t, s)[1] != c.again && len(c.said) > 0 {
+				t.Errorf("%s, %s: top %d, to repair %v", name, what, a.TopID, repairs(t, s))
+			}
+		}
+	}
+}
+
+func TestWhatHappensDuringALoadIsKept(t *testing.T) {
+	s := newStore(t)
+	loaded(t, s)
+	_, err := s.BeginLoad(ctx, me)
+	carol := &chats.Chat{Kind: chats.User, PeerID: 3, Title: "Carol"}
+	if err := errors.Join(err, s.Message(ctx, me, chats.Message{Kind: chats.User, PeerID: 3, ID: 50, Date: at(12)}, carol),
+		s.MarkStale(ctx, me), s.SavePage(ctx, me, nil, chats.Cursor{Folder: 2}, revs(t, s)), s.EndLoad(ctx, me)); err != nil {
+		t.Fatal(err)
+	}
+	if c := get(t, s, chats.User, 3); c.Title != "Carol" || !repairs(t, s)[3] {
+		t.Errorf("a chat that began during the load: %+v", c)
+	}
+	if st, _ := s.Status(ctx, me); !st.Stale || !st.Loaded {
+		t.Errorf("updates were missed during the load: %+v", st)
+	}
+}
+
+func TestReadingDoesNotHideANewerMessage(t *testing.T) {
+	s := newStore(t)
+	loaded(t, s)
+	if err := errors.Join(s.Message(ctx, me, chats.Message{Kind: chats.User, PeerID: 1, ID: 11, Date: at(9)}, nil),
+		s.ReadTo(ctx, me, chats.User, 1, 10)); err != nil {
+		t.Fatal(err)
+	}
+	if a := get(t, s, chats.User, 1); a.Unread == 0 || !repairs(t, s)[1] {
+		t.Errorf("after reading up to 10: %+v, to repair %v", a, repairs(t, s))
 	}
 }

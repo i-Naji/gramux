@@ -293,3 +293,38 @@ func TestTheChatListCanLeaveOutMutedChats(t *testing.T) {
 		t.Errorf("chats not muted: %+v", loud.Chats)
 	}
 }
+
+// The list is read while a flood wait holds it up, and people go on writing.
+func TestWhoWritesWhileTheListLoadsIsCurrentAfterwards(t *testing.T) {
+	l := lane(t, filepath.Join(t.TempDir(), "svc.db"))
+	srv := l.Servers[t1]
+	run, err := l.Start(ctx, t1, gotd.RunOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer run.Stop()
+	testkit.Eventually(t, "the first difference", func() bool { return srv.Calls()["difference"] == 1 })
+	srv.DialogPage = 2
+	srv.FloodDialogs(1, 5)
+	c := l.Client(t1)
+	c.Sleep = func(context.Context, time.Duration) error {
+		for _, id := range []int64{501, 502, 503} {
+			srv.PersonWrites(id, "are you there?")
+		}
+		testkit.Eventually(t, "the messages to be applied", func() bool {
+			ch, ok, err := c.Chats.Get(ctx, l.UserIDs[t1], "user", 503)
+			return err == nil && ok && ch.TopID > 0
+		})
+		return nil
+	}
+	p, err := l.Engine.Chats(ctx, t1, engine.ChatQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := titles(p)
+	for title, unread := range map[string]int{"Alice": 3, "Bob": 1, "Carol": 1} {
+		if got[title].Unread != unread {
+			t.Errorf("%s has %d unread, want %d", title, got[title].Unread, unread)
+		}
+	}
+}

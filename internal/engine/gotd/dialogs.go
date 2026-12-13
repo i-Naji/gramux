@@ -39,27 +39,9 @@ func (e *Engine) Chats(ctx context.Context, a engine.Account, q engine.ChatQuery
 	if c.Light {
 		return c.lightChats(ctx, q)
 	}
-	st, err := c.Chats.Status(ctx, c.UserID)
+	st, err := c.current(ctx, q.Refresh)
 	if err != nil {
 		return engine.ChatPage{}, err
-	}
-	if !q.Refresh && st.Loaded && !st.Stale {
-		// Chats whose counts updates could not settle are corrected first,
-		// with one request for all of them.
-		if err := c.repairChats(ctx); err != nil {
-			return engine.ChatPage{}, classify(err)
-		}
-		if st, err = c.Chats.Status(ctx, c.UserID); err != nil {
-			return engine.ChatPage{}, err
-		}
-	}
-	if q.Refresh || !st.Loaded || st.Stale || st.Loading {
-		if err := c.awaitLoad(ctx); err != nil {
-			return engine.ChatPage{}, err
-		}
-		if st, err = c.Chats.Status(ctx, c.UserID); err != nil {
-			return engine.ChatPage{}, err
-		}
 	}
 	list, counts, err := c.Chats.List(ctx, c.UserID, chats.Query{Kind: q.Kind, Unread: q.Unread, Archived: q.Archived, NotMutedAt: q.NotMutedAt, Limit: q.Limit})
 	if err != nil {
@@ -70,6 +52,37 @@ func (e *Engine) Chats(ctx context.Context, a engine.Account, q engine.ChatQuery
 		page.Chats = append(page.Chats, listed(ch))
 	}
 	return page, nil
+}
+
+// currentRounds bounds how often the list is brought up to date for one call.
+// In a busy account something can change during each round.
+const currentRounds = 3
+
+// current brings the chat list up to date: it is read if it was never loaded, if
+// updates may have been missed, or on request, and the chats whose counts
+// updates could not settle are corrected, with one request for all of them. Both
+// take time, so it looks again afterwards.
+func (c *Client) current(ctx context.Context, refresh bool) (st chats.Status, err error) {
+	for range currentRounds {
+		if st, err = c.Chats.Status(ctx, c.UserID); err != nil {
+			return st, err
+		}
+		if refresh || !st.Loaded || st.Stale || st.Loading {
+			if err := c.awaitLoad(ctx); err != nil {
+				return st, err
+			}
+			refresh = false
+			continue
+		}
+		due, err := c.Chats.Repairs(ctx, c.UserID)
+		if err != nil || len(due) == 0 {
+			return st, err
+		}
+		if err := c.repairChats(ctx, due); err != nil {
+			return st, classify(err)
+		}
+	}
+	return c.Chats.Status(ctx, c.UserID)
 }
 
 // listed is a chat of the list as the contract describes it.
@@ -305,17 +318,17 @@ func (c *Client) followChannels(ctx context.Context, positions map[int64]int, e 
 // repairChats corrects the chats waiting for it with messages.getPeerDialogs.
 // A chat the account cannot address yet makes the whole list be read again,
 // which names it.
-func (c *Client) repairChats(ctx context.Context) error {
-	due, err := c.Chats.Repairs(ctx, c.UserID)
-	if err != nil {
-		return err
-	}
+func (c *Client) repairChats(ctx context.Context, due []chats.Repair) error {
 	for len(due) > 0 {
 		batch := due[:min(len(due), dialogPage)]
 		due = due[len(batch):]
 		var peers []tg.InputDialogPeerClass
-		for _, ch := range batch {
-			in, ok, err := c.chatInput(ctx, ch.Kind, ch.PeerID)
+		for _, r := range batch {
+			ns, id, err := ParseChatID(r.Chat)
+			if err != nil {
+				return err
+			}
+			in, ok, err := c.chatInput(ctx, kindOf(ns), id)
 			if err != nil {
 				return err
 			}
@@ -452,6 +465,10 @@ func (c *Client) loadDialogs(ctx context.Context) error {
 			req := &tg.MessagesGetDialogsRequest{OffsetDate: offDate, OffsetID: offID, OffsetPeer: offPeer, Limit: dialogPage}
 			req.SetFolderID(folder)
 			req.ExcludePinned = offDate != 0
+			asked, err := c.Chats.Revs(ctx, c.UserID)
+			if err != nil {
+				return err
+			}
 			res, err := c.API.MessagesGetDialogs(ctx, req)
 			if d, ok := tgerr.AsFloodWait(err); ok && d <= maxListWait {
 				if err := c.sleep(ctx, d); err != nil {
@@ -512,7 +529,7 @@ func (c *Client) loadDialogs(ctx context.Context) error {
 				}
 				offDate, offID, offPeer = lastTop.Date, lastTop.ID, in
 			}
-			if err := c.Chats.SavePage(ctx, c.UserID, got, next); err != nil {
+			if err := c.Chats.SavePage(ctx, c.UserID, got, next, asked); err != nil {
 				return err
 			}
 			if next.Folder != folder {
@@ -533,7 +550,7 @@ func (c *Client) applyChats(ctx context.Context, e entities, list []tg.UpdateCla
 		return nil
 	}
 	st, err := c.Chats.Status(ctx, c.UserID)
-	if err != nil || !st.Loaded {
+	if err != nil || !st.Loaded && !st.Loading {
 		return err // nothing to keep current yet
 	}
 	message := func(mc tg.MessageClass) error {
