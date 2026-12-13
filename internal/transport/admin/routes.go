@@ -22,6 +22,7 @@ type router struct {
 	mux  *http.ServeMux
 	auth app.Authority
 	log  *slog.Logger // may be nil
+	work *app.Work    // may be nil
 }
 
 // with runs a handler for the principal of the request's token, which the
@@ -79,7 +80,14 @@ func get[Q any](rt *router, pattern string, call func(r *http.Request, g app.Gra
 			fail(w, err)
 			return
 		}
-		answer(w, func() (any, error) { return call(r, g, q) })
+		answer(w, func() (any, error) {
+			ctx, end, err := rt.work.Read(r.Context())
+			if err != nil {
+				return nil, err
+			}
+			defer end()
+			return call(r.WithContext(ctx), g, q)
+		})
 	}))
 }
 
@@ -91,7 +99,14 @@ func post[B any](rt *router, pattern string, call func(r *http.Request, g app.Gr
 			fail(w, err)
 			return
 		}
-		answer(w, func() (any, error) { return call(r, g, b) })
+		answer(w, func() (any, error) {
+			ctx, end, err := rt.work.Read(r.Context()) // what changes something is let in below
+			if err != nil {
+				return nil, err
+			}
+			defer end()
+			return call(r.WithContext(ctx), g, b)
+		})
 	}))
 }
 
@@ -131,11 +146,15 @@ func decode(w http.ResponseWriter, r *http.Request, limit int64, v any) error {
 
 // New builds the handler. mcp is served at /mcp for authenticated callers.
 func New(svc *app.Service, auth app.Authority, mcp http.Handler, store Pinger) http.Handler {
-	rt := &router{mux: http.NewServeMux(), auth: auth, log: svc.Log}
+	rt := &router{mux: http.NewServeMux(), auth: auth, log: svc.Log, work: svc.Work}
 	rt.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		write(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	rt.mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		if svc.Work.Stopping() {
+			write(w, http.StatusServiceUnavailable, map[string]string{"status": "stopping"})
+			return
+		}
 		if err := store.PingContext(r.Context()); err != nil {
 			write(w, http.StatusServiceUnavailable, map[string]string{"status": "store unavailable"})
 			return
@@ -203,7 +222,7 @@ func New(svc *app.Service, auth app.Authority, mcp http.Handler, store Pinger) h
 	if mcp != nil {
 		serve := rt.with(func(w http.ResponseWriter, r *http.Request, _ app.Grant) {
 			long(w)
-			r.Body = http.MaxBytesReader(w, r.Body, maxMCPBody)
+			r.Body = http.MaxBytesReader(w, r.Body, app.MaxCallBody)
 			mcp.ServeHTTP(w, r)
 		})
 		rt.mux.Handle("/mcp", serve)

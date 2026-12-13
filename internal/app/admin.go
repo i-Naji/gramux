@@ -212,15 +212,13 @@ const unbanTime = time.Minute
 // service. Between tries nothing is held that other writes wait for. It returns
 // what is still left, or nil.
 func (s *Service) unban(ctx context.Context, c *call, admin engine.Admin, op engine.AdminOp, left *engine.PartlyDone) (engine.AdminResult, *engine.PartlyDone) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unbanTime)
+	if !admitted(ctx) {
+		ctx = context.WithoutCancel(ctx)
+	}
+	ctx, cancel := context.WithTimeout(ctx, unbanTime)
 	defer cancel()
-	go func() {
-		select {
-		case <-s.Stopping:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
+	pausing, done := s.Work.Calm(ctx)
+	defer done()
 	stop := func(err error) (engine.AdminResult, *engine.PartlyDone) {
 		return engine.AdminResult{}, &engine.PartlyDone{Done: left.Done, Left: left.Left, Err: err}
 	}
@@ -231,7 +229,7 @@ func (s *Service) unban(ctx context.Context, c *call, admin engine.Admin, op eng
 		if spent += next; spent >= unbanTime {
 			return stop(last)
 		}
-		if err := s.sleep(ctx, next); err != nil {
+		if err := s.sleep(pausing, next); err != nil {
 			return stop(last)
 		}
 		if err := s.stillAsked(ctx); err != nil {

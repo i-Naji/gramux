@@ -375,15 +375,19 @@ func (c *Client) awaitLoad(ctx context.Context) error {
 	if l == nil {
 		l = &listLoad{done: make(chan struct{})}
 		c.load = l
-		go func() {
-			lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Minute)
+		if err := c.Go.run(c.Log, "chat list", func(ctx context.Context) {
+			ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 			defer cancel()
-			l.err = recovery.Do(c.Log, "chat list", func() error { return c.loadDialogs(lctx) })
+			l.err = recovery.Do(c.Log, "chat list", func() error { return c.loadDialogs(ctx) })
 			c.loadMu.Lock()
 			c.load = nil
 			c.loadMu.Unlock()
 			close(l.done)
-		}()
+		}); err != nil {
+			c.load = nil
+			c.loadMu.Unlock()
+			return err
+		}
 	}
 	c.loadMu.Unlock()
 	wait := c.LoadWait

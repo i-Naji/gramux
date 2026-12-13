@@ -19,7 +19,6 @@ import (
 	"github.com/i-Naji/gramux/internal/approval"
 	"github.com/i-Naji/gramux/internal/botstore"
 	"github.com/i-Naji/gramux/internal/engine"
-	"github.com/i-Naji/gramux/internal/recovery"
 )
 
 // PendingApproval is the state of a write that waits for the owner.
@@ -96,6 +95,13 @@ func cardRandomID(id string) int64 {
 // owner bot shows. Only a press by the person paired with the bot that shows it
 // counts. A wrong nonce, or a request that is decided already, changes nothing.
 func (s *Service) HandlePress(ctx context.Context, bot engine.Account, p botstore.Press) {
+	// The owner's decision and what it starts are one write.
+	ctx, end, err := s.Work.Write(ctx)
+	if err != nil {
+		s.logWarn("press on a card not taken: the service is stopping", "bot", bot.String())
+		return
+	}
+	defer end()
 	data, ok := strings.CutPrefix(p.Data, engine.ApprovalPrefix)
 	if !ok || s.BotStore == nil || s.BotWriter == nil {
 		return
@@ -137,14 +143,12 @@ func (s *Service) HandlePress(ctx context.Context, bot engine.Account, p botstor
 		}
 		return
 	}
-	during, stop := s.untilStop(ctx)
-	defer stop()
-	carry, err := s.decide(during, r, parts[0] == "y", time.Time{})
+	carry, err := s.decide(ctx, r, parts[0] == "y", time.Time{})
 	if err != nil {
 		s.answerLost(ctx, bot, owner, err)
 		return
 	}
-	s.aside(carry, 0)
+	carry(ctx)
 }
 
 // answerLost tells the owner that a press had no effect because of a fault. The
@@ -177,8 +181,8 @@ func (s *Service) inTime(r approval.Request, at time.Time) time.Time {
 // answer and the end of its time, the store lets one through. An error means that
 // the answer was not recorded: the request still waits. The caller runs carry,
 // which does what was approved and can take long.
-func (s *Service) decide(ctx context.Context, r approval.Request, yes bool, at time.Time) (carry func(), err error) {
-	nothing := func() {}
+func (s *Service) decide(ctx context.Context, r approval.Request, yes bool, at time.Time) (carry func(ctx context.Context), err error) {
+	nothing := func(context.Context) {}
 	var g Grant
 	if err := json.Unmarshal([]byte(r.Grant), &g); err != nil {
 		return nil, err
@@ -212,7 +216,7 @@ func (s *Service) decide(ctx context.Context, r approval.Request, yes bool, at t
 	if now.CardMessage == 0 {
 		now.CardAccount, now.CardChat, now.CardMessage = r.CardAccount, r.CardChat, r.CardMessage
 	}
-	return func() {
+	return func(ctx context.Context) {
 		defer s.atWork.Delete(r.ID)
 		s.carryOutApproved(ctx, g, a, now, &run{})
 	}, nil
@@ -224,53 +228,24 @@ var besideTime = 5 * time.Second
 
 // beside carries out an approved write for the sweep, which does not stand still
 // for one that takes long, such as a large file.
-func (s *Service) beside(carry func()) { s.aside(carry, besideTime) }
+func (s *Service) beside(ctx context.Context, carry func(ctx context.Context)) {
+	s.aside(ctx, carry, besideTime)
+}
 
-// aside carries out an approved write and waits for its end, at most for wait if
-// that is set. Once the service has settled nothing more is begun: the next one
-// comes back to it.
-func (s *Service) aside(carry func(), wait time.Duration) {
-	s.asidesMu.Lock()
-	if s.stopped {
-		s.asidesMu.Unlock()
-		return
-	}
+// aside carries out an approved write and waits for its end, at most for wait.
+// When the service stops nothing more is begun: the next one comes back to it.
+func (s *Service) aside(ctx context.Context, carry func(ctx context.Context), wait time.Duration) {
 	done := make(chan struct{})
-	s.asides.Go(func() {
+	if err := s.Work.GoWrite(ctx, "approved write", func(ctx context.Context) {
 		defer close(done)
-		_ = recovery.Do(s.Log, "approved write", func() error { carry(); return nil })
-	})
-	s.asidesMu.Unlock()
-	var over <-chan time.Time
-	if wait > 0 {
-		over = time.After(wait)
+		carry(ctx)
+	}); err != nil {
+		return
 	}
 	select {
 	case <-done:
-	case <-over:
+	case <-time.After(wait):
 	}
-}
-
-// Settle ends the carrying out of approved writes when the service stops, and
-// waits for those that are under way. They end with the service's context.
-func (s *Service) Settle() {
-	s.asidesMu.Lock()
-	s.stopped = true
-	s.asidesMu.Unlock()
-	s.asides.Wait()
-}
-
-// untilStop is a context that also ends when the service stops.
-func (s *Service) untilStop(ctx context.Context) (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithCancel(ctx)
-	go func() {
-		select {
-		case <-s.Stopping:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
-	return ctx, cancel
 }
 
 // timeFor is how long carrying out a request may take. A flood wait longer than
@@ -488,6 +463,9 @@ func isUncertain(result any) bool {
 // approval belongs to, or the caller's own, which was let in by its token but
 // may have waited since for a connection, an upload or a pause.
 func (s *Service) stillAsked(ctx context.Context) (err error) {
+	// Also at the end of a wait that the caller, or the service, cut short.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 	if r, ok := ctx.Value(approvedKey{}).(approved); ok {
 		err = stands(ctx, s.Authority, r.Tenant, r.Credential, r.GrantDigest)
 	} else if p, ok := PrincipalFrom(ctx); ok {
@@ -520,6 +498,12 @@ func (s *Service) editCard(ctx context.Context, r approval.Request, outcome stri
 
 // expire ends a request whose time is over, unless another call did.
 func (s *Service) expire(ctx context.Context, r approval.Request) error {
+	// With what its card says, or not at all.
+	ctx, end, err := s.Work.Write(ctx)
+	if err != nil {
+		return err
+	}
+	defer end()
 	done, err := s.Approvals.Expire(ctx, r.ID)
 	if done {
 		r.State = approval.Expired
@@ -568,7 +552,7 @@ func (s *Service) SweepApprovals(ctx context.Context) {
 		s.logWarn("approved requests not read", "err", err)
 	} else {
 		for _, r := range open {
-			s.beside(func() { s.resume(ctx, r) })
+			s.beside(ctx, func(ctx context.Context) { s.resume(ctx, r) })
 		}
 	}
 	// Posting a card takes less than this, also when it has to be taken back.
@@ -647,7 +631,10 @@ func (s *Service) ApprovalStatus(ctx context.Context, g Grant, id string, second
 		}
 		select {
 		case <-ctx.Done():
-			return ApprovalView{}, ctx.Err()
+			if err := engine.WaitOver(ctx); err != nil {
+				return ApprovalView{}, err
+			}
+			return ApprovalView{Request: r}, nil
 		case <-time.After(min(500*time.Millisecond, time.Until(deadline))):
 		}
 	}
@@ -704,6 +691,11 @@ type OAuthDecider interface {
 // AskOAuth asks the owner, through the owner bot, which access a remote
 // client gets, if any. tenant is whose accesses the choices are; check is on the client's page too.
 func (s *Service) AskOAuth(ctx context.Context, tenant, client, redirect, check string, choices []Choice) error {
+	ctx, end, err := s.Work.Write(ctx)
+	if err != nil {
+		return err
+	}
+	defer end()
 	bot, has := s.OwnerBots[tenant]
 	if !has || s.BotWriter == nil || s.BotStore == nil {
 		return fmt.Errorf("%w: no owner bot is running", ErrUnsupported)
@@ -826,12 +818,15 @@ func (s *Service) DecideAsClient(ctx context.Context, g Grant, id string, yes bo
 	}
 	// What was approved is carried out also if the client goes away now, or if
 	// it takes longer than the call can.
-	during, stop := s.untilStop(context.WithoutCancel(ctx))
-	carry, err := s.decide(during, r, yes, time.Time{})
+	ctx, end, err := s.Work.Write(ctx)
 	if err != nil {
-		stop()
+		return ApprovalView{}, err
+	}
+	defer end()
+	carry, err := s.decide(ctx, r, yes, time.Time{})
+	if err != nil {
 		return ApprovalView{}, fmt.Errorf("%w: the answer could not be saved: %w", engine.ErrNotSent, err)
 	}
-	s.aside(func() { defer stop(); carry() }, clientTime)
+	s.aside(ctx, carry, clientTime)
 	return s.ApprovalStatus(ctx, g, id, 0)
 }

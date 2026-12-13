@@ -15,6 +15,7 @@ import (
 
 	"testing"
 
+	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/jobs"
 )
@@ -92,9 +93,14 @@ func TestInstanceOnlyExposesMCPAndAdmin(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer inst.close()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go inst.work(ctx)
+	if err := inst.begin(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := inst.work.Stop(context.Background()); err != nil {
+			t.Error(err)
+		}
+	}()
 	srv := httptest.NewServer(inst.handler)
 	defer srv.Close()
 
@@ -213,10 +219,15 @@ func TestQuickstartFromFreshConfig(t *testing.T) {
 // and the rest of the service goes on.
 func TestAPanicInTheWorkerDoesNotEndTheService(t *testing.T) {
 	var log bytes.Buffer
-	i := &instance{log: slog.New(slog.NewTextHandler(&log, nil)), runner: &jobs.Runner{}} // no store: claiming a job panics
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	i.work(ctx)
+	i := &instance{log: slog.New(slog.NewTextHandler(&log, nil)), work: app.NewWork(nil), svc: &app.Service{},
+		runner: &jobs.Runner{}} // no store: claiming a job panics
+	if err := i.begin(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if err := i.work.Stop(context.Background()); err != nil {
+		t.Error(err)
+	}
 	if n := strings.Count(log.String(), "msg=panic"); n != 1 {
 		t.Errorf("%d panics in the log, want one and then a pause:\n%s", n, log.String())
 	}

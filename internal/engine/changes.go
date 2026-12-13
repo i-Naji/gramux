@@ -194,7 +194,7 @@ func (l *ChangeLog) Wait(ctx context.Context, cursor string, keep func(string) b
 		cursor = page.Cursor
 		select {
 		case <-ctx.Done():
-			return page, ctx.Err()
+			return page, WaitOver(ctx)
 		case <-end.C:
 			return page, nil
 		case <-wake:

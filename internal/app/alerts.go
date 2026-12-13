@@ -175,6 +175,11 @@ func alertText(lines []string) string {
 // tellOwner sends the owner of a tenant a message from the service itself,
 // through the tenant's owner bot.
 func (s *Service) tellOwner(ctx context.Context, tenant, text string) error {
+	ctx, end, err := s.Work.Write(ctx)
+	if err != nil {
+		return err
+	}
+	defer end()
 	bot, has := s.OwnerBots[tenant]
 	if !has || s.BotWriter == nil || s.BotStore == nil {
 		return fmt.Errorf("%w: no owner bot is running", ErrUnsupported)

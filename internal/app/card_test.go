@@ -274,7 +274,9 @@ func TestTheSweepGoesOnBesideALongUpload(t *testing.T) {
 		t.Errorf("while it goes up: %s", r.State)
 	}
 	close(slow.hold)
-	w.svc.Settle()
+	if err := w.svc.Work.Stop(ctx); err != nil {
+		t.Error(err)
+	}
 	if r = w.state(res.ApprovalID); r.State != approval.Done || w.eng.Calls["send_file:user:502"] != 1 {
 		t.Errorf("afterwards: %s, %d files", r.State, w.eng.Calls["send_file:user:502"])
 	}
@@ -566,8 +568,6 @@ func TestALongUploadHoldsNeitherTheServiceNorTheCall(t *testing.T) {
 	defer app.SetClientTime(20 * time.Millisecond)()
 	for _, inClient := range []bool{false, true} {
 		w, f, spy, _ := gateWorld(t)
-		stopping := make(chan struct{})
-		w.svc.Stopping = stopping
 		w.svc.ApprovalsByClient = func(app.Principal) bool { return true }
 		slow := &minuteUpload{guarded: spy, hold: make(chan struct{})}
 		w.svc.Chats = slow
@@ -592,8 +592,11 @@ func TestALongUploadHoldsNeitherTheServiceNorTheCall(t *testing.T) {
 			}
 		}
 		began := time.Now()
-		close(stopping)
-		w.svc.Settle()
+		grace, done := context.WithTimeout(ctx, 20*time.Millisecond)
+		if err := w.svc.Work.Stop(grace); err != nil {
+			t.Error(err)
+		}
+		done()
 		<-pressed
 		r := w.state(res.ApprovalID)
 		if took := time.Since(began); took > 5*time.Second || r.State != approval.Approved && r.State != approval.CarryingOut || spy.n != 0 {

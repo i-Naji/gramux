@@ -196,7 +196,7 @@ func (e *Engine) WaitMessages(ctx context.Context, a engine.Account, chatID stri
 		select {
 		case <-ctx.Done():
 			again.Stop()
-			return nil, afterID, ctx.Err()
+			return []engine.ChatMessage{}, afterID, engine.WaitOver(ctx)
 		case <-end.C:
 			again.Stop()
 			return []engine.ChatMessage{}, afterID, nil

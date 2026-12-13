@@ -87,7 +87,7 @@ func (w *world) restart() {
 	w.svc = &app.Service{Jobs: old.Jobs, Accounts: old.Accounts, Limits: old.Limits, Now: old.Now, Chats: old.Chats, Authority: old.Authority,
 		Actions: actions.NewStore(w.db, w.clk.Now), BotWriter: old.BotWriter, BotStore: old.BotStore, OwnerBots: old.OwnerBots,
 		ApprovalBots: old.ApprovalBots, ApprovalWindow: old.ApprovalWindow, Audit: old.Audit, Identities: old.Identities,
-		FilesDir: old.FilesDir, Files: old.Files, AccountCaps: old.AccountCaps, Pause: old.Pause}
+		FilesDir: old.FilesDir, Files: old.Files, AccountCaps: old.AccountCaps, Pause: old.Pause, Work: app.NewWork(nil)}
 	if old.Approvals != nil {
 		w.svc.Approvals = approval.New(w.db, w.clk.Now)
 	}
@@ -828,16 +828,29 @@ func TestTheSweepLeavesWhatIsUnderWayAlone(t *testing.T) {
 // The service can stop in an orderly way in the middle of it, too.
 func TestAnApprovalCutOffByAStopGoesOnAfterwards(t *testing.T) {
 	w, f, g := approvalWorld(t)
-	stopping, stop := context.WithCancel(ctx)
+	cut, end, err := w.svc.Work.Write(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := make(chan error, 1)
 	h := step(w, func(n int, next func() (int, error)) (int, error) {
 		if n == 2 {
-			stop()
+			go func() {
+				over, done := context.WithCancel(ctx)
+				done() // a stop whose time is over at once
+				stopped <- w.svc.Work.Stop(over)
+			}()
+			<-cut.Done()
+			end()
 			return 0, context.Canceled
 		}
 		return next()
 	})
 	id := approvedText(t, w, g, 3)
-	w.svc.HandlePress(stopping, cardBot, cardPress(t, f, true))
+	w.svc.HandlePress(ctx, cardBot, cardPress(t, f, true))
+	if err := <-stopped; err != nil {
+		t.Error(err)
+	}
 	if r, _ := w.svc.Approvals.Get(ctx, id); r.State != approval.CarryingOut || strings.Contains(f.editText, "uncertain") {
 		t.Errorf("when it stopped: %s, the card %q", r.State, f.editText)
 	}

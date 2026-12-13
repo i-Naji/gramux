@@ -308,12 +308,17 @@ func (s *Service) readPage(ctx context.Context, user int64) (more bool, err erro
 		return false, err
 	}
 	// Outside of the turn: what is approved may go to the same chat.
+	ctx, end, err := s.Work.Write(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer end()
 	for _, x := range answers {
 		carry, err := s.decide(ctx, x.request, x.yes, x.at)
 		if err != nil {
 			return false, err
 		}
-		s.beside(carry)
+		s.beside(ctx, carry)
 		if err := s.Approvals.SetAnswersRead(ctx, user, x.message); err != nil {
 			return false, err
 		}

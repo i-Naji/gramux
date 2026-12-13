@@ -243,6 +243,9 @@ func main() {
 	pdftext.Hook() // the child that reads a PDF goes no further
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// The first signal stops in order. After it they have their usual effect, so a
+	// second one ends the process at once.
+	context.AfterFunc(ctx, stop)
 	c := &cli{
 		in: os.Stdin, out: os.Stdout, errOut: os.Stderr, getenv: os.Getenv, exe: os.Executable,
 		runner: clients.System(), interactive: term.IsTerminal(int(os.Stdin.Fd())), now: time.Now,

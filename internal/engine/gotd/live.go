@@ -92,6 +92,8 @@ type Live struct {
 	// OnApprovalPress receives presses of approval cards: they are not
 	// kept, and the service decides them.
 	OnApprovalPress func(ctx context.Context, a engine.Account, p botstore.Press)
+	// Go starts work that goes on beside the connections: see Client.
+	Go Starter
 	// BotStore keeps what bot accounts receive. Nil keeps nothing.
 	BotStore *botstore.Store
 	// LockDir holds one lock per bot token, so that one process on the
@@ -375,7 +377,7 @@ func (l *Live) serveUser(ctx context.Context, a engine.Account, c Conn) error {
 	})
 	defer calls.Start(ctx)()
 	api := tg.NewClient(calls.Wrap(c.API().Invoker()))
-	client := &Client{Account: a, UserID: user.ID, API: api, Store: l.Store, PageSize: size, Chats: l.Chats, Light: light, Log: l.log()}
+	client := &Client{Account: a, UserID: user.ID, API: api, Store: l.Store, PageSize: size, Chats: l.Chats, Light: light, Log: l.log(), Go: l.Go}
 	if !light {
 		client.Changes = l.Engine.ChangeLog(a)
 	}

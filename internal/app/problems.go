@@ -100,6 +100,7 @@ var problems = map[string]struct{ message, action string }{
 	"too_many_waiting":      {"too much waits for the owner's approval already", "nothing was sent and the owner was not asked. Wait until they decided some of it: approval_status tells. Do not split the request up"},
 	"partly_sent":           {"only a part was sent", "do not send it again: read the chat, then send only what is missing, if it is still wanted"},
 	"not_sent":              {"nothing was sent", "the same request can be made again"},
+	"stopping":              {"the service is stopping, and nothing was done", "make the same request again in a minute"},
 	"file_too_large":        {"the file is larger than this account or instance allows", "do not retry with the same file"},
 	"loading":               {"the chat list is still being read from Telegram", "try again in a minute"},
 	"flood_wait":            {"Telegram asked to wait", ""},
@@ -150,6 +151,8 @@ func Code(err error) string {
 		return "account_not_connected"
 	case errors.Is(err, engine.ErrDenied):
 		return "denied"
+	case errors.Is(err, ErrStopping):
+		return "stopping"
 	case errors.Is(err, engine.ErrNotSent):
 		return "not_sent"
 	case errors.Is(err, engine.ErrUnavailable):

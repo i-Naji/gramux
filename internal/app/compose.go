@@ -373,12 +373,17 @@ func (s *Service) ShowDoing(ctx context.Context, g Grant, account, chat string, 
 			s.note("show doing: taking it away", err)
 		}
 	}()
+	showing, over := s.Work.Waiting(ctx)
+	defer over()
 	for left := time.Duration(in.Seconds) * time.Second; left > 0; {
 		if err := s.Chats.ShowDoing(ctx, c.a, chat, in.As); err != nil {
 			return Changed{}, err
 		}
 		step := min(left, renewDoing)
-		if err := s.sleep(ctx, step); err != nil {
+		if err := s.sleep(showing, step); err != nil {
+			if engine.Stopped(showing) {
+				break // it was shown, for less long
+			}
 			return Changed{}, err
 		}
 		left -= step

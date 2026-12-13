@@ -53,6 +53,9 @@ type Worker struct {
 	Outbox    *outbox.Outbox
 	Limits    Limits
 	Now       func() time.Time
+	// Work lets in what changes something at Telegram, which goes on for some
+	// time when the service stops. It may be nil.
+	Work *Work
 }
 
 var _ jobs.Handler = (*Worker)(nil)
@@ -288,6 +291,7 @@ func (w *Worker) open(ctx context.Context, c *jobs.Claim, a engine.Account, req 
 			}
 			return jobs.Outcome{}, err
 		}
+		ctx := context.WithoutCancel(ctx) // it may have joined just before the stop
 		return jobs.Again(), c.Tx(ctx, func(tx *sql.Tx) error { return saveSource(ctx, tx, c.Job.ID, s) })
 	}
 	return jobs.Again(), c.Tx(ctx, func(tx *sql.Tx) error { return setPhase(ctx, tx, c.Job.ID, phaseRead) })
@@ -339,6 +343,11 @@ func (w *Worker) openOne(ctx context.Context, j jobs.Job, a engine.Account, req 
 			s.state, s.join = srcOpen, needsJoin
 			return nil
 		}
+		ctx, end, err := w.Work.Write(ctx)
+		if err != nil {
+			return err
+		}
+		defer end()
 		out, err := w.Research.Join(ctx, a, peer)
 		switch {
 		case errors.Is(err, engine.ErrDenied):
@@ -644,6 +653,11 @@ func (w *Worker) deliver(ctx context.Context, c *jobs.Claim, a engine.Account) (
 			if _, err := w.effect(ctx, c.Job, effectDeliver); err != nil {
 				return jobs.Outcome{}, err
 			}
+			var end func()
+			if ctx, end, err = w.Work.Write(ctx); err != nil {
+				return jobs.Outcome{}, err
+			}
+			defer end() // not before it is on record
 			if out, err = w.Outbox.Deliver(ctx, w.Research, a, key, ""); err != nil {
 				return jobs.Outcome{}, err
 			}

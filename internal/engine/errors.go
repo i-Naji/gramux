@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -37,6 +38,10 @@ var (
 	// a timeout). A read may be asked again; whether a change arrived is
 	// unknown.
 	ErrUnavailable = errors.New("engine: Telegram did not answer")
+	// ErrStopping means that the service is stopping. It is the cause of a
+	// context that ended for that reason, and the answer to what came too late.
+	// Nothing was done.
+	ErrStopping = errors.New("engine: the service is stopping")
 	// ErrReserved means that a person has to do it: it belongs to the approval
 	// of writes.
 	ErrReserved = errors.New("engine: only the owner does that")
@@ -44,6 +49,20 @@ var (
 	// (PEER_FLOOD): asking again makes it worse.
 	ErrLimited = errors.New("engine: the account is limited by Telegram")
 )
+
+// WaitOver is what a wait returns whose context has ended. When the service
+// stops, its time is over and no more: the caller gets what there is so far.
+func WaitOver(ctx context.Context) error {
+	if Stopped(ctx) {
+		return nil
+	}
+	return ctx.Err()
+}
+
+// Stopped reports whether a context ended because the service stops.
+func Stopped(ctx context.Context) bool {
+	return ctx.Err() != nil && errors.Is(context.Cause(ctx), ErrStopping)
+}
 
 // Refusal is Telegram's answer that refused a request. Kind is the error
 // it counts as (ErrDenied, ErrRejected, ErrNotFound); Reason is Telegram's

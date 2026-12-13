@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"math/rand/v2"
 	"time"
 
@@ -65,11 +66,13 @@ func (s *Service) jitter(ctx context.Context, a engine.Account) error {
 	if most <= 0 {
 		return nil
 	}
+	ctx, done := s.Work.Calm(ctx)
+	defer done()
 	t := time.NewTimer(rand.N(most))
 	defer t.Stop()
 	select {
 	case <-ctx.Done():
-		return ctx.Err()
+		return fmt.Errorf("%w: %w", engine.ErrNotSent, context.Cause(ctx))
 	case <-t.C:
 		return nil
 	}

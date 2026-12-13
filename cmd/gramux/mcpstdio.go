@@ -3,14 +3,17 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -37,12 +40,14 @@ func bridge(ctx context.Context, in io.Reader, out io.Writer, url, token string)
 			}
 		}
 	}()
-	lines := bufio.NewScanner(in)
-	lines.Buffer(make([]byte, 64<<10), 8<<20)
+	lines := bufio.NewReaderSize(in, 64<<10)
+	var version atomic.Value // what initialize agreed on
+	version.Store("")
 	type task struct {
 		ctx    context.Context
 		cancel context.CancelFunc
 		id     json.RawMessage
+		head   head
 		msg    []byte
 	}
 	queue := make(chan task, 32)
@@ -70,7 +75,15 @@ func bridge(ctx context.Context, in io.Reader, out io.Writer, url, token string)
 		if len(t.id) > 0 {
 			defer pending.Delete(string(t.id))
 		}
-		body, err := forward(t.ctx, client, url, token, session, t.msg)
+		body, err := forward(t.ctx, client, url, token, session, version.Load().(string), t.id, t.head, t.msg)
+		if t.head.Method == "initialize" && err == nil {
+			var agreed struct {
+				Result struct{ ProtocolVersion string }
+			}
+			if json.Unmarshal(body, &agreed) == nil {
+				version.Store(agreed.Result.ProtocolVersion)
+			}
+		}
 		if t.ctx.Err() == nil {
 			reply(t.id, body, err)
 		}
@@ -85,16 +98,20 @@ func bridge(ctx context.Context, in io.Reader, out io.Writer, url, token string)
 			}
 		}()
 	}
-	for lines.Scan() {
-		msg := bytes.Clone(bytes.TrimSpace(lines.Bytes()))
+	var readErr error
+	for readErr == nil {
+		var line []byte
+		var tooLong json.RawMessage // the id of a line that was not kept
+		line, tooLong, readErr = readLine(lines)
+		if tooLong != nil {
+			reply(tooLong, nil, fmt.Errorf("the message is larger than %d MB; put a large file in the files folder and give its path", maxLine>>20))
+			continue
+		}
+		msg := bytes.TrimSpace(line)
 		if len(msg) == 0 {
 			continue
 		}
-		var h struct {
-			ID     json.RawMessage
-			Method string
-			Params struct{ RequestID json.RawMessage }
-		}
+		var h head
 		if json.Unmarshal(msg, &h) != nil {
 			reply(json.RawMessage("null"), nil, fmt.Errorf("invalid JSON"))
 			continue
@@ -106,7 +123,7 @@ func bridge(ctx context.Context, in io.Reader, out io.Writer, url, token string)
 			continue
 		}
 		sub, cancel := context.WithCancel(ctx)
-		t := task{sub, cancel, h.ID, msg}
+		t := task{sub, cancel, h.ID, h, msg}
 		if len(h.ID) > 0 {
 			if _, exists := pending.LoadOrStore(string(h.ID), cancel); exists {
 				cancel()
@@ -131,7 +148,121 @@ func bridge(ctx context.Context, in io.Reader, out io.Writer, url, token string)
 	if writeErr != nil {
 		return writeErr
 	}
-	return lines.Err()
+	if errors.Is(readErr, io.EOF) {
+		return nil
+	}
+	return readErr
+}
+
+// head is what the launcher looks at in a message.
+type head struct {
+	ID     json.RawMessage
+	Method string
+	Params struct {
+		RequestID json.RawMessage
+		Name, URI string
+		Meta      struct {
+			Version string `json:"io.modelcontextprotocol/protocolVersion"`
+		} `json:"_meta"`
+	}
+}
+
+// maxLine is the largest message that is passed on.
+const maxLine = 8 << 20
+
+// readLine reads the next line. One that is too long is passed over, and only
+// its request id is returned: null if it has none that can be told.
+func readLine(in *bufio.Reader) (line []byte, tooLong json.RawMessage, err error) {
+	var id idFinder
+	long := false
+	for {
+		part, more := in.ReadSlice('\n')
+		id.write(part)
+		if long = long || len(line)+len(part) > maxLine+1; long {
+			line = nil
+		} else {
+			line = append(line, part...)
+		}
+		if errors.Is(more, bufio.ErrBufferFull) {
+			continue
+		}
+		if long {
+			return nil, id.found(), more
+		}
+		return line, nil, more
+	}
+}
+
+// idFinder finds the id of a JSON-RPC message that is read in pieces, without
+// keeping it: the "id" of the outermost object, wherever it stands.
+type idFinder struct {
+	depth            int
+	inString, escape bool
+	isKey, isID      bool
+	word, id         []byte // the key, and the id's value
+}
+
+func (f *idFinder) write(part []byte) {
+	for _, c := range part {
+		f.next(c)
+	}
+}
+
+func (f *idFinder) next(c byte) {
+	top := f.depth == 1
+	if f.inString {
+		switch {
+		case f.escape:
+			f.escape = false
+		case c == '\\':
+			f.escape = true
+		case c == '"':
+			f.inString = false
+		}
+		if top && f.isKey && f.inString && len(f.word) <= 2 {
+			f.word = append(f.word, c)
+		}
+		f.keep(top, c)
+		return
+	}
+	switch c {
+	case '"':
+		f.inString = true
+	case '{', '[':
+		f.depth++
+		if f.depth == 1 {
+			f.isKey = true
+		}
+	case '}', ']':
+		f.depth--
+		if top {
+			f.isID = false
+		}
+	case ',':
+		if top {
+			f.isKey, f.isID, f.word = true, false, f.word[:0]
+			return
+		}
+	case ':':
+		if top && f.isKey {
+			f.isKey, f.isID = false, string(f.word) == "id"
+			return
+		}
+	}
+	f.keep(top, c)
+}
+
+func (f *idFinder) keep(top bool, c byte) {
+	if top && f.isID && !f.isKey && len(f.id) < 256 {
+		f.id = append(f.id, c)
+	}
+}
+
+func (f *idFinder) found() json.RawMessage {
+	if id := bytes.TrimSpace(f.id); len(id) > 0 && json.Valid(id) {
+		return id
+	}
+	return json.RawMessage("null")
 }
 
 func request(ctx context.Context, method, url, token, session string, msg []byte) (*http.Request, error) {
@@ -144,13 +275,30 @@ func request(ctx context.Context, method, url, token, session string, msg []byte
 	return req, nil
 }
 
-func forward(ctx context.Context, client *http.Client, url, token, session string, msg []byte) ([]byte, error) {
+// standardHeaders is the first version of the protocol whose requests repeat
+// the method and the name in headers.
+const standardHeaders = "2026-07-28"
+
+// forward sends one message and returns the answer to it.
+func forward(ctx context.Context, client *http.Client, url, token, session, version string, id json.RawMessage, h head, msg []byte) ([]byte, error) {
 	req, err := request(ctx, http.MethodPost, url, token, session, msg)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
+	if h.Params.Meta.Version != "" {
+		version = h.Params.Meta.Version // a newer client says it with each message
+	}
+	if version != "" && h.Method != "initialize" {
+		req.Header.Set("Mcp-Protocol-Version", version)
+	}
+	if version >= standardHeaders {
+		req.Header.Set("Mcp-Method", h.Method)
+		if name := cmp.Or(h.Params.Name, h.Params.URI); name != "" {
+			req.Header.Set("Mcp-Name", name)
+		}
+	}
 	res, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -163,10 +311,17 @@ func forward(ctx context.Context, client *http.Client, url, token, session strin
 	if len(body) > 16<<20 {
 		return nil, fmt.Errorf("response exceeds 16 MiB")
 	}
+	messages := [][]byte{body}
+	if strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
+		messages = events(body)
+	}
+	for _, m := range messages {
+		if answer := answerTo(id, m); answer != nil {
+			return answer, nil
+		}
+	}
 	switch {
-	case res.StatusCode == http.StatusAccepted:
-		return nil, nil
-	case res.StatusCode != http.StatusOK:
+	case res.StatusCode != http.StatusOK && res.StatusCode != http.StatusAccepted:
 		// The service says why in {"error": {"message": ...}}, such as an
 		// access that expired.
 		var failed struct {
@@ -176,14 +331,51 @@ func forward(ctx context.Context, client *http.Client, url, token, session strin
 			return nil, fmt.Errorf("the service answered %d: %s", res.StatusCode, failed.Error.Message)
 		}
 		return nil, fmt.Errorf("the service answered %d", res.StatusCode)
-	case strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream"):
-		// One answer per request: the data of the stream's event.
-		for _, line := range strings.Split(string(body), "\n") {
-			if data, ok := strings.CutPrefix(line, "data:"); ok {
-				return []byte(strings.TrimSpace(data)), nil
-			}
-		}
-		return nil, nil
+	case len(id) > 0:
+		return nil, errors.New("the service gave no answer to this request")
 	}
-	return body, nil
+	return nil, nil // a notification has none
+}
+
+// answerTo is m if it is the JSON-RPC answer to a request, also an error with
+// any HTTP status. An error from before the service knew the id gets it here, or
+// the client would wait for ever.
+func answerTo(id json.RawMessage, m []byte) []byte {
+	var a struct {
+		JSONRPC string          `json:"jsonrpc"`
+		ID      json.RawMessage `json:"id"`
+		Result  json.RawMessage `json:"result"`
+		Error   json.RawMessage `json:"error"`
+	}
+	if len(id) == 0 || json.Unmarshal(m, &a) != nil || a.JSONRPC == "" || a.Result == nil && a.Error == nil {
+		return nil
+	}
+	if bytes.Equal(a.ID, id) {
+		return m
+	}
+	if a.Error != nil && (a.ID == nil || string(a.ID) == "null") {
+		out, _ := json.Marshal(map[string]any{"jsonrpc": a.JSONRPC, "id": id, "error": a.Error})
+		return out
+	}
+	return nil
+}
+
+// events are the messages of an event stream.
+func events(body []byte) (out [][]byte) {
+	var data [][]byte
+	end := func() {
+		if len(data) > 0 {
+			out, data = append(out, bytes.Join(data, []byte("\n"))), nil
+		}
+	}
+	for line := range bytes.SplitSeq(body, []byte("\n")) {
+		line = bytes.TrimSuffix(line, []byte("\r"))
+		if d, ok := bytes.CutPrefix(line, []byte("data:")); ok {
+			data = append(data, bytes.TrimPrefix(d, []byte(" ")))
+		} else if len(line) == 0 {
+			end()
+		}
+	}
+	end()
+	return out
 }

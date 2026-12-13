@@ -112,6 +112,7 @@ func NewTimed(t testing.TB, writeTimeout time.Duration) *World {
 		Audit:    audit.New(db, now, 0),
 		Pause:    func(context.Context, time.Duration) error { return nil },
 		Accounts: map[engine.Account]bool{{Tenant: "T1", User: "U1"}: true, {Tenant: "T2", User: "U2"}: true},
+		Work:     app.NewWork(nil),
 	}
 	w.Runner = &jobs.Runner{
 		Store: store, Owner: "w1", Lease: time.Minute, Retry: time.Second, MaxFailures: 5,

@@ -62,6 +62,10 @@ type instance struct {
 	accounts []engine.Account
 	log      *slog.Logger
 	svc      *app.Service
+	work     *app.Work
+	// telegram keeps the accounts connected until ctx ends. Nil is an engine
+	// without connections.
+	telegram func(ctx context.Context) error
 	hooks    *webhook.Runner
 	alerts   []app.AlertRule
 
@@ -77,7 +81,7 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	inst := &instance{log: log}
+	inst := &instance{log: log, work: app.NewWork(log)}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, inst.close())
@@ -136,6 +140,8 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 			inst.live.Mirror = mirror.New(db)
 		}
 		inst.live.Idle = cfg.Idle()
+		inst.live.Go = inst.work.Go
+		inst.telegram = func(ctx context.Context) error { return inst.live.Run(ctx, inst.accounts) }
 		inst.live.Light = light
 		inst.live.Engine.TrackUsage = func(a engine.Account) bool { return inst.live.Idle > 0 || inst.live.Light[a] }
 		inst.live.Engine.Demand = inst.live.Demand
@@ -170,7 +176,7 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 		OnError: func(j jobs.Job, err error) {
 			log.Error("job step failed", "job", j.ID, "phase", j.Phase, "err", err)
 		},
-		Handler: &app.Worker{Research: eng, Authority: authority, Outbox: outbox.New(db, time.Now, 2*time.Minute), Limits: limits, Now: time.Now},
+		Handler: &app.Worker{Research: eng, Authority: authority, Outbox: outbox.New(db, time.Now, 2*time.Minute), Limits: limits, Now: time.Now, Work: inst.work},
 	}
 	svc := &app.Service{
 		Jobs: store, Accounts: cfg.Accounts(), Limits: limits, Now: time.Now,
@@ -179,7 +185,7 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 		Actions: actions.NewStoreWithRetention(db, time.Now, time.Duration(cfg.ActionDays)*24*time.Hour), Log: log,
 		Files: files.New(db, time.Now), Accesses: authority.All,
 		Audit:     audit.New(db, time.Now, time.Duration(cfg.AuditDays)*24*time.Hour),
-		Authority: authority,
+		Authority: authority, Work: inst.work,
 	}
 	if inst.live != nil {
 		svc.Light = inst.live.Light
@@ -224,7 +230,7 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 		if err != nil {
 			return nil, err
 		}
-		inst.hooks = &webhook.Runner{Feed: feed, Hooks: hooks, Log: log, Client: &http.Client{Timeout: 20 * time.Second}}
+		inst.hooks = &webhook.Runner{Feed: feed, Hooks: hooks, Log: log, Admit: inst.work.Write, Client: &http.Client{Timeout: 20 * time.Second}}
 	}
 	var remote *oauth.Server
 	if len(cfg.OAuthAccesses()) > 0 {
@@ -294,73 +300,70 @@ func webhooks(cfg *config.Config) ([]webhook.Hook, error) {
 	return out, nil
 }
 
-// work runs the job worker and the account connections until ctx ends.
-func (i *instance) work(ctx context.Context) {
-	var wg sync.WaitGroup
-	if i.svc != nil && i.svc.Approvals != nil {
-		// Cards nobody decided in time count as denied.
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(10 * time.Second):
-					_ = recovery.Do(i.log, "approval sweep", func() error {
-						i.svc.SweepApprovals(ctx)
-						return nil
-					})
-				}
+// begin starts what the service does by itself: the job worker, the approvals,
+// the alerts and the webhooks. All of it ends with i.work.
+func (i *instance) begin() error {
+	start := func(name string, when bool, f func(ctx context.Context)) error {
+		if !when {
+			return nil
+		}
+		return i.work.Go(name, f)
+	}
+	return errors.Join(
+		start("approval sweep", i.svc.Approvals != nil, func(ctx context.Context) {
+			// Cards nobody decided in time count as denied.
+			for sleep(ctx, 10*time.Second) {
+				_ = recovery.Do(i.log, "approval sweep", func() error {
+					i.svc.SweepApprovals(ctx)
+					return nil
+				})
 			}
-		}()
-	}
-	if len(i.alerts) > 0 && i.svc != nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			i.svc.RunAlerts(ctx, i.alerts, i.log)
-		}()
-	}
-	if i.hooks != nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			i.hooks.Run(ctx)
-		}()
-	}
-	if i.runner != nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		}),
+		start("alerts", len(i.alerts) > 0, func(ctx context.Context) { i.svc.RunAlerts(ctx, i.alerts, i.log) }),
+		start("webhooks", i.hooks != nil, func(ctx context.Context) { i.hooks.Run(ctx) }),
+		start("job worker", i.runner != nil, func(ctx context.Context) {
 			for ctx.Err() == nil {
 				// Run returns early only when the store fails or on a panic
 				// outside a step.
 				if err := recovery.Do(i.log, "job worker", func() error { return i.runner.Run(ctx) }); err != nil {
 					i.log.Error("worker stopped; restarting", "err", err)
 				}
-				select {
-				case <-ctx.Done():
-				case <-time.After(2 * time.Second):
-				}
+				sleep(ctx, 2*time.Second)
 			}
-		}()
-	}
-	if i.live != nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			err := recovery.Do(i.log, "account connections", func() error { return i.live.Run(ctx, i.accounts) })
-			if err != nil && ctx.Err() == nil {
-				i.log.Error("account connections stopped", "err", err)
-			}
-		}()
-	}
-	wg.Wait()
-	if i.svc != nil {
-		i.svc.Settle()
+		}),
+	)
+}
+
+// sleep waits, and reports whether ctx is still there.
+func sleep(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
 	}
 }
+
+// connect keeps the accounts connected to Telegram until ctx ends.
+func (i *instance) connect(ctx context.Context) {
+	if i.telegram == nil {
+		return
+	}
+	err := recovery.Do(i.log, "account connections", func() error { return i.telegram(ctx) })
+	if err != nil && ctx.Err() == nil {
+		i.log.Error("account connections stopped", "err", err)
+	}
+}
+
+// How long each step of a stop takes at most. Together they stay below the 20 s
+// after which the service manager kills the process.
+var (
+	writesTime     = 10 * time.Second // for changes that had begun
+	answersTime    = 2 * time.Second  // for the last answers to go out
+	disconnectTime = 3 * time.Second  // for Telegram, to save where the updates are
+)
 
 func serve(ctx context.Context, cfg *config.Config, getenv func(string) string, log *slog.Logger, afterListen func(context.Context, string) error) (err error) {
 	// Before anything else: one that comes during an upgrade must not end it.
@@ -371,44 +374,82 @@ func serve(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, inst.close()) }()
+	return inst.run(ctx, cfg, signals, afterListen)
+}
+
+// run serves until ctx ends, and closes the instance.
+func (i *instance) run(ctx context.Context, cfg *config.Config, signals <-chan os.Signal, afterListen func(context.Context, string) error) (err error) {
+	defer func() { err = errors.Join(err, i.close()) }()
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		return err
 	}
+	var requests sync.WaitGroup
 	srv := &http.Server{
-		Handler: inst.handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			defer requests.Done()
+			i.handler.ServeHTTP(w, r)
+		}),
+		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
 		WriteTimeout: time.Minute, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 16 << 10,
 	}
-	srv.RegisterOnShutdown(inst.mcp.Close) // an agent's open stream would keep it waiting
+	srv.RegisterOnShutdown(i.mcp.Close) // an agent's open stream would keep it waiting
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	inst.svc.Stopping = ctx.Done()
-	worked := make(chan struct{})
-	go func() { defer close(worked); inst.work(ctx) }()
-	go inst.reloadOn(ctx, signals)
+	// Telegram stays connected until the last change is made.
+	telegram, disconnect := context.WithCancel(context.Background())
+	defer disconnect()
+	disconnected := make(chan struct{})
+	go func() { defer close(disconnected); i.connect(telegram) }()
+	startupErr := errors.Join(i.begin(), i.work.Go("reload", func(ctx context.Context) { i.reloadOn(ctx, signals) }))
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
-	log.Info("serving", "address", ln.Addr().String(), "engine", cfg.Engine, "accounts", len(inst.accounts))
+	i.log.Info("serving", "address", ln.Addr().String(), "engine", cfg.Engine, "accounts", len(i.accounts))
 
-	var startupErr error
 	if afterListen != nil {
-		startupErr = afterListen(ctx, "http://"+ln.Addr().String())
-		if startupErr != nil {
-			cancel()
-		}
+		startupErr = errors.Join(startupErr, afterListen(ctx, "http://"+ln.Addr().String()))
+	}
+	if startupErr != nil {
+		cancel()
 	}
 	select {
 	case err = <-served:
 	case <-ctx.Done():
-		stop, done := context.WithTimeout(context.Background(), 5*time.Second)
-		err = srv.Shutdown(stop)
-		done()
 	}
-	cancel()
-	<-worked
+
+	// The order matters: nothing new is let in while the server still answers,
+	// then changes end while Telegram is connected, and the database, which
+	// takes the outcome of each, closes last.
+	i.log.Info("stopping")
+	last, done := context.WithTimeout(context.Background(), writesTime)
+	stopped := i.work.Stop(last)
+	done()
+	answers, done := context.WithTimeout(context.Background(), answersTime)
+	if cut := srv.Shutdown(answers); cut != nil {
+		i.log.Warn("stopping: connections were cut", "err", cut)
+		_ = srv.Close()
+	}
+	done()
+	within(time.Second, requests.Wait)
+	disconnect()
+	if !within(disconnectTime, func() { <-disconnected }) {
+		i.log.Warn("stopping: Telegram connections did not end in time; the next start looks for missed updates")
+	}
 	if errors.Is(err, http.ErrServerClosed) {
 		err = nil
 	}
-	return errors.Join(startupErr, err)
+	return errors.Join(startupErr, err, stopped)
+}
+
+// within waits for f, at most for d, and reports whether it returned.
+func within(d time.Duration, f func()) bool {
+	done := make(chan struct{})
+	go func() { defer close(done); f() }()
+	select {
+	case <-done:
+		return true
+	case <-time.After(d):
+		return false
+	}
 }

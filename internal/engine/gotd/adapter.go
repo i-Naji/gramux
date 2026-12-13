@@ -17,6 +17,7 @@ import (
 	"github.com/i-Naji/gramux/internal/chats"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/gotd/state"
+	"github.com/i-Naji/gramux/internal/recovery"
 	"github.com/i-Naji/gramux/internal/usage"
 )
 
@@ -35,6 +36,9 @@ type Client struct {
 	PageSize int
 	// Log receives panics; nil means the default log.
 	Log *slog.Logger
+	// Go starts work that goes on after the call that asked for it, and that
+	// has to end before the service does. Nil starts it without a care.
+	Go Starter
 	// Light makes the account run functions and nothing else: see light.go.
 	Light    bool
 	recentMu sync.RWMutex
@@ -81,6 +85,21 @@ type Client struct {
 	newsMu  sync.Mutex
 	news    map[string]map[chan struct{}]bool
 	anyNews map[chan engine.FoundMessage]bool
+}
+
+// Starter runs f beside the caller until it returns or the context it gets
+// ends. It fails when nothing more is begun.
+type Starter func(name string, f func(ctx context.Context)) error
+
+// run is start, or plain go for a nil starter. A panic in f is logged.
+func (start Starter) run(log *slog.Logger, name string, f func(ctx context.Context)) error {
+	if start != nil {
+		return start(name, f)
+	}
+	go func() {
+		_ = recovery.Do(log, name, func() error { f(context.Background()); return nil })
+	}()
+	return nil
 }
 
 // setHook installs the hook of one update loop.

@@ -97,9 +97,8 @@ func TestAKickIsNotFinishedForAnAccessThatEndedNorByAServiceThatStops(t *testing
 		t.Errorf("revoked: %+v %v, asked %v", res, err, m.ops)
 	}
 	w, _ = kickWorld(t, func(int) error { return errReset })
-	stop := make(chan struct{})
-	w.svc.Stopping = stop
-	time.AfterFunc(20*time.Millisecond, func() { close(stop) })
+	stopped := make(chan error, 1)
+	time.AfterFunc(20*time.Millisecond, func() { stopped <- w.svc.Work.Stop(ctx) })
 	began := time.Now()
 	if res, err := w.svc.Admin(w.as(admin), admin, "U1", kick); err != nil || res.State != "partly_done" || time.Since(began) > 10*time.Second {
 		t.Errorf("stopped: %+v %v after %v", res, err, time.Since(began))

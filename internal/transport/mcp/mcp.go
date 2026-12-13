@@ -117,6 +117,7 @@ func tool[In any](s *toolbox, t *mcp.Tool, call func(ctx context.Context, in In)
 	if !note[In](s, t.Name) {
 		return
 	}
+	s.reading[t.Name] = t.Annotations != nil && t.Annotations.ReadOnlyHint
 	mcp.AddTool(s.Server, t, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
 		sh, shaped := any(in).(shaper)
 		if shaped {
@@ -152,7 +153,7 @@ func server(svc *app.Service, g app.Grant, choice string) *toolbox {
 			selected[name] = true
 		}
 	}
-	s := &toolbox{inputs: map[string]inputInfo{}, selected: selected, accounts: g.Accounts, Server: mcp.NewServer(&mcp.Implementation{Name: version.Name, Version: version.Version}, &mcp.ServerOptions{
+	s := &toolbox{inputs: map[string]inputInfo{}, reading: map[string]bool{"view": true}, selected: selected, accounts: g.Accounts, Server: mcp.NewServer(&mcp.Implementation{Name: version.Name, Version: version.Version}, &mcp.ServerOptions{
 		SchemaCache: schemas,
 		Instructions: "Profiles via ?tools=core,bots,media,manage,compose,research or all. Works through a person's own Telegram account, within what this token allows. " +
 			"Name a chat by its id, such as user:123, from chats or find, or a public @username; me is the person's own Saved Messages. Tools that read reach the chats on this " +
@@ -393,7 +394,8 @@ const sessionIdle = 30 * time.Minute
 // their grants are equal.
 func New(svc *app.Service) *Handler { return newHandler(svc, sessionIdle) }
 
-// Close ends the sessions of /mcp/session, and the streams they hold open.
+// Close ends the sessions of /mcp/session, with what they read or wait for and
+// the streams they hold open.
 func (h *Handler) Close() { h.sessions.close() }
 
 // EndLeftBehind ends the sessions, with their streams, of callers whose access
@@ -455,26 +457,27 @@ func newHandler(svc *app.Service, idle time.Duration) *Handler {
 				if sessions {
 					s.AddReceivingMiddleware(noteOpening)
 				}
+				s.AddReceivingMiddleware(admit(svc, func(tool string) bool { return s.reading[tool] }, &h.sessions))
 				s.AddReceivingMiddleware(contained(svc)) // last, so around all of them
 				return s.Server
 			})
 		}
 	}
-	h.plain = withSessions(mcp.NewStreamableHTTPHandler(factory(false), &mcp.StreamableHTTPOptions{
-		Stateless: true, JSONResponse: true,
+	h.plain = withSessions(withRequest(mcp.NewStreamableHTTPHandler(factory(false), &mcp.StreamableHTTPOptions{
+		Stateless: true, JSONResponse: true, MaxRequestBodyBytes: app.MaxCallBody,
 		// The SDK refuses a request that reaches a loopback listener under
 		// another host name, to stop DNS rebinding from a browser. Here
 		// every request carries a bearer token a web page does not have,
 		// and the service is meant to sit behind a proxy with its own name.
 		DisableLocalhostProtection: true,
-	}))
+	})))
 	// /mcp/session keeps a session per client, so the server can ask the
 	// client something in the middle of a call: an approval, there. The SDK
 	// binds each session to the UserID of the request that opened it, and
 	// answers 403 to any other.
 	bound := auth.RequireBearerToken(tokenInfo, &auth.RequireBearerTokenOptions{AllowMissingExpiration: true})
 	h.session = bound(h.sessions.around(mcp.NewStreamableHTTPHandler(factory(true), &mcp.StreamableHTTPOptions{
-		SessionTimeout: idle, DisableLocalhostProtection: true,
+		SessionTimeout: idle, DisableLocalhostProtection: true, MaxRequestBodyBytes: app.MaxCallBody,
 	})))
 	return h
 }
@@ -540,7 +543,9 @@ func elicitApproval(svc *app.Service, g app.Grant) func(ctx context.Context, req
 		if err != nil {
 			return v
 		}
-		ask, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		waiting, over := svc.Work.Waiting(ctx) // the person can take minutes
+		defer over()
+		ask, cancel := context.WithTimeout(waiting, 5*time.Minute)
 		defer cancel()
 		res, err := req.Session.Elicit(ask, &mcp.ElicitParams{Message: prompt, RequestedSchema: schema})
 		if err != nil || res == nil || res.Action == "cancel" {

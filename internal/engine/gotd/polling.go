@@ -32,7 +32,8 @@ func (c *Client) poll(ctx context.Context, key pollKey, look time.Duration, read
 		run, cancel := context.WithCancel(context.WithoutCancel(ctx))
 		p = &poll{done: make(chan struct{}), cancel: cancel}
 		c.polls[key] = p
-		go func() {
+		if err := c.Go.run(c.Log, "wait for messages", func(ctx context.Context) {
+			defer context.AfterFunc(ctx, cancel)()
 			defer cancel()
 			defer func() {
 				c.pollMu.Lock()
@@ -59,7 +60,12 @@ func (c *Client) poll(ctx context.Context, key pollKey, look time.Duration, read
 				}
 				look = min(5*time.Second, look*2)
 			}
-		}()
+		}); err != nil {
+			cancel()
+			delete(c.polls, key)
+			c.pollMu.Unlock()
+			return nil, key.after, err
+		}
 	}
 	p.users++
 	c.pollMu.Unlock()
@@ -76,7 +82,7 @@ func (c *Client) poll(ctx context.Context, key pollKey, look time.Duration, read
 	}()
 	select {
 	case <-ctx.Done():
-		return nil, key.after, ctx.Err()
+		return nil, key.after, engine.WaitOver(ctx)
 	case <-p.done:
 		newest := key.after
 		if len(p.messages) > 0 {

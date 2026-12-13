@@ -17,6 +17,11 @@ import (
 // that are gone or changed. Other settings count only after a restart. A file
 // that is not valid changes nothing.
 func (i *instance) reload(ctx context.Context) (app.Reloaded, error) {
+	ctx, end, err := i.work.Write(ctx)
+	if err != nil {
+		return app.Reloaded{}, err
+	}
+	defer end()
 	i.reloading.Lock()
 	defer i.reloading.Unlock()
 	next, err := config.Load(i.file)
@@ -35,7 +40,7 @@ func (i *instance) reload(ctx context.Context) (app.Reloaded, error) {
 	}
 	// From here on the old accesses do nothing more. The rest is done whether
 	// the caller waits for it or not.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 40*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
 	var errs []error
 	if o := i.authority.OAuth; o != nil {

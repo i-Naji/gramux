@@ -111,22 +111,27 @@ func (r *Runner) RunOne(ctx context.Context) (bool, error) {
 	if err != nil || c == nil {
 		return false, err
 	}
+	// What a step came to is kept also when ctx ends meanwhile.
+	keep := context.WithoutCancel(ctx)
 	for {
-		asked, err := c.CancelRequested(ctx)
+		if ctx.Err() != nil {
+			// Shutting down: hand the job back so it need not wait for the
+			// lease to expire.
+			return true, lost(c.Wait(keep, r.Store.now(), "worker_stopped"))
+		}
+		asked, err := c.CancelRequested(keep)
 		if err != nil {
 			return true, err
 		}
 		if asked {
-			return true, lost(c.Finish(ctx, Cancelled, "cancelled"))
+			return true, lost(c.Finish(keep, Cancelled, "cancelled"))
 		}
 		out, timedOut, err := r.step(ctx, c)
 		switch {
 		case errors.Is(err, ErrLostLease):
 			return true, nil
 		case err != nil && ctx.Err() != nil:
-			// Shutting down: hand the job back so it need not wait for the
-			// lease to expire. This runs after ctx has ended.
-			return true, lost(c.Wait(context.WithoutCancel(ctx), r.Store.now(), "worker_stopped"))
+			continue // the job is handed back
 		case err != nil:
 			if r.OnError != nil {
 				r.OnError(c.Job, err)
@@ -136,15 +141,15 @@ func (r *Runner) RunOne(ctx context.Context) (bool, error) {
 				reason = "step_timeout"
 			}
 			pause := r.Retry << min(c.Job.Failures, 10)
-			if ferr := c.Fail(ctx, r.Store.now().Add(pause), reason, r.MaxFailures); ferr != nil {
+			if ferr := c.Fail(keep, r.Store.now().Add(pause), reason, r.MaxFailures); ferr != nil {
 				return true, lost(ferr)
 			}
 			return true, nil
 		}
 		if c.Job.Failures > 0 {
 			// A step that worked ends the run of failures.
-			if err := c.Tx(ctx, func(tx *sql.Tx) error {
-				_, err := tx.ExecContext(ctx, `UPDATE job SET failures = 0 WHERE id = ?`, c.Job.ID)
+			if err := c.Tx(keep, func(tx *sql.Tx) error {
+				_, err := tx.ExecContext(keep, `UPDATE job SET failures = 0 WHERE id = ?`, c.Job.ID)
 				return err
 			}); err != nil {
 				return true, lost(err)
@@ -152,11 +157,11 @@ func (r *Runner) RunOne(ctx context.Context) (bool, error) {
 		}
 		switch out.kind {
 		case wait:
-			return true, lost(c.Wait(ctx, out.until, out.reason))
+			return true, lost(c.Wait(keep, out.until, out.reason))
 		case finish:
-			return true, lost(c.Finish(ctx, out.state, out.reason))
+			return true, lost(c.Finish(keep, out.state, out.reason))
 		}
-		if err := c.Reload(ctx); err != nil {
+		if err := c.Reload(keep); err != nil {
 			return true, lost(err)
 		}
 	}

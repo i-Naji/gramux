@@ -108,10 +108,6 @@ type Service struct {
 	atWork sync.Map
 	// posting lets each credential post one approval card at a time.
 	posting turns[string]
-	// asides counts the approvals that are carried out beside the sweep.
-	asides   sync.WaitGroup
-	asidesMu sync.Mutex
-	stopped  bool // no more are begun
 	// saved orders what is done in Saved Messages, where cards are answered.
 	saved turns[int64]
 	// Marks keeps where each caller's catch-up ended.
@@ -127,9 +123,9 @@ type Service struct {
 	BotStore *botstore.Store
 	// Reload reads the configuration again, for ReloadAccesses. It may be nil.
 	Reload func(context.Context) (Reloaded, error)
-	// Stopping is closed when the service stops, for what goes on after its
-	// caller left. It may be nil.
-	Stopping <-chan struct{}
+	// Work lets in what goes on beside or after a call, and ends it when the
+	// service stops. Callers are let in by the entry points. It may be nil.
+	Work *Work
 	// Audit keeps writes and refusals. It may be nil.
 	Audit *audit.Store
 	// aliases holds the chats "me" and "@username" resolved to: see ResolveChat.

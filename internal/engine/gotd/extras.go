@@ -119,7 +119,7 @@ func (e *Engine) WaitAny(ctx context.Context, a engine.Account, keep func(chatID
 	for {
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return out, engine.WaitOver(ctx)
 		case <-end.C:
 			return out, nil
 		case f := <-news:

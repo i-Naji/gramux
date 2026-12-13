@@ -74,6 +74,7 @@ type toolbox struct {
 	// person's decision, asked in their client.
 	elicit   func(ctx context.Context, req *mcp.CallToolRequest, v any) any
 	selected map[string]bool
+	reading  map[string]bool // the tools that change nothing
 	inputs   map[string]inputInfo
 	accounts []string // those a call may name
 }

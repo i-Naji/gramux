@@ -154,3 +154,126 @@ func TestCancellationOvertakesWait(t *testing.T) {
 		t.Fatalf("%s %v", out.String(), err)
 	}
 }
+
+// launch runs the launcher over some lines and returns its answers by id.
+func launch(t *testing.T, url, token string, lines ...string) map[string]map[string]any {
+	t.Helper()
+	var out strings.Builder
+	if err := bridge(t.Context(), strings.NewReader(strings.Join(lines, "\n")+"\n"), &out, url, token); err != nil {
+		t.Fatal(err)
+	}
+	answers := map[string]map[string]any{}
+	for line := range strings.Lines(out.String()) {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Fatalf("not JSON: %.200s", line)
+		}
+		id, _ := json.Marshal(m["id"])
+		answers[string(id)] = m
+	}
+	return answers
+}
+
+func TestTheLauncherSaysWhichProtocolItSpeaks(t *testing.T) {
+	var mu sync.Mutex
+	seen := map[string]http.Header{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var h struct {
+			ID     json.RawMessage
+			Method string
+		}
+		_ = json.Unmarshal(raw, &h)
+		mu.Lock()
+		defer mu.Unlock()
+		seen[h.Method] = r.Header
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"jsonrpc":"2.0","id":`+string(h.ID)+`,"result":{"protocolVersion":"2025-06-18"}}`)
+	}))
+	defer srv.Close()
+	launch(t, srv.URL, "t", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"telegram://access","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}`)
+	for method, want := range map[string][3]string{"initialize": {}, "tools/list": {"2025-06-18"},
+		"tools/call": {"2026-07-28", "tools/call", "read"}, "resources/read": {"2026-07-28", "resources/read", "telegram://access"}} {
+		h := seen[method]
+		if got := [3]string{h.Get("Mcp-Protocol-Version"), h.Get("Mcp-Method"), h.Get("Mcp-Name")}; got != want {
+			t.Errorf("%s: %q, want %q", method, got, want)
+		}
+	}
+}
+
+// A current client through the launcher, against the real handler.
+func TestTheLauncherServesTheNewestProtocol(t *testing.T) {
+	w := transporttest.New(t)
+	meta := `"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"t","version":"0"},"io.modelcontextprotocol/clientCapabilities":{}}`
+	got := launch(t, w.Server.URL+"/mcp?tools=bots", transporttest.TalkerToken,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{`+meta+`}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"bot_read","arguments":{"bot":"@shop_bot"},`+meta+`}}`)
+	for _, id := range []string{"1", "2"} {
+		if got[id]["result"] == nil {
+			t.Errorf("request %s: %v", id, got[id])
+		}
+	}
+}
+
+func TestTheLauncherGivesTheAnswerToItsRequest(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		switch {
+		case strings.Contains(string(raw), `"id":1,`): // a notice goes before the answer
+			w.Header().Set("Content-Type", "text/event-stream")
+			io.WriteString(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{}}\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"it\":true}}\n\n")
+		case strings.Contains(string(raw), `"id":2,`):
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			io.WriteString(w, `{"jsonrpc":"2.0","id":2,"error":{"code":-32022,"message":"Unsupported protocol version","data":{"supported":["2025-06-18"]}}}`)
+		case strings.Contains(string(raw), `"id":3,`):
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			io.WriteString(w, `{"jsonrpc":"2.0","id":null,"error":{"code":-32020,"message":"header mismatch"}}`)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"jsonrpc":"2.0","id":99,"result":{}}`)
+		}
+	}))
+	defer srv.Close()
+	got := launch(t, srv.URL, "t", `{"jsonrpc":"2.0","id":1,"method":"a"}`, `{"jsonrpc":"2.0","id":2,"method":"b"}`,
+		`{"jsonrpc":"2.0","id":3,"method":"c"}`, `{"jsonrpc":"2.0","id":4,"method":"d"}`)
+	if r, _ := got["1"]["result"].(map[string]any); r["it"] != true {
+		t.Errorf("after a notice: %v", got["1"])
+	}
+	for id, code := range map[string]float64{"2": -32022, "3": -32020, "4": -32603} {
+		e, _ := got[id]["error"].(map[string]any)
+		if e["code"] != code || id == "2" && e["data"] == nil {
+			t.Errorf("request %s: %v", id, got[id])
+		}
+	}
+}
+
+func TestALineThatIsTooLongIsAnswered(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		if len(raw) > 100 {
+			t.Errorf("a message of %d bytes was passed on", len(raw))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"jsonrpc":"2.0","id":7,"result":{}}`)
+	}))
+	defer srv.Close()
+	long := strings.Repeat("a", 9<<20)
+	got := launch(t, srv.URL, "t",
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"id":1,"data":"`+long+`"}}`,
+		`{"method":"tools/call","params":{"id":[2,{"id":3}],"data":"\"id\":4`+long+`"},"jsonrpc":"2.0","id":"last \" one"}`,
+		long,
+		`{"jsonrpc":"2.0","id":7,"method":"tools/list"}`)
+	for _, id := range []string{"5", `"last \" one"`, "null"} {
+		if e, _ := got[id]["error"].(map[string]any); e == nil || !strings.Contains(e["message"].(string), "larger than 8 MB") {
+			t.Errorf("request %s: %v", id, got[id])
+		}
+	}
+	if got["7"]["result"] == nil {
+		t.Errorf("the one after them: %v", got["7"])
+	}
+}

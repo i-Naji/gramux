@@ -157,12 +157,9 @@ func (b botIngest) press(ctx context.Context, bot *botState, ents entities, q *t
 		case strings.HasPrefix(p.Data, engine.ApprovalPrefix):
 			// An approval card: decided by the service, never shown to agents.
 			if hook := b.l.OnApprovalPress; hook != nil {
-				go func() {
-					_ = recovery.Do(b.l.log(), "approval press", func() error {
-						hook(context.WithoutCancel(ctx), b.a, p)
-						return nil
-					})
-				}()
+				if err := b.l.Go.run(b.l.log(), "approval press", func(ctx context.Context) { hook(ctx, b.a, p) }); err != nil {
+					b.l.log().Warn("approval press not taken", "account", b.a.String(), "err", err)
+				}
 			}
 		default:
 			if err := b.l.BotStore.KeepPress(ctx, b.a, p); err != nil {
@@ -177,16 +174,14 @@ func (b botIngest) press(ctx context.Context, bot *botState, ents entities, q *t
 	if !ok {
 		answer.SetMessage("Not allowed")
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	// While the service stops, the button just goes on spinning for a while.
+	_ = b.l.Go.run(b.l.log(), "press answer", func(ctx context.Context) {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		if err := recovery.Do(b.l.log(), "press answer", func() error {
-			_, err := bot.api.MessagesSetBotCallbackAnswer(ctx, answer)
-			return err
-		}); err != nil {
+		if _, err := bot.api.MessagesSetBotCallbackAnswer(ctx, answer); err != nil {
 			b.l.log().Warn("button press not answered", "account", b.a.String(), "err", err)
 		}
-	}()
+	})
 }
 
 func memberChange(wasOut, isOut bool) string {

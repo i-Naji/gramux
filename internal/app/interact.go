@@ -257,6 +257,9 @@ func (w *watch) poll(ctx context.Context, left time.Duration, read func() ([]eng
 			return ms, err
 		}
 		passed, err := w.next(ctx, left, nil)
+		if engine.Stopped(ctx) {
+			return ms, nil
+		}
 		if err != nil {
 			return ms, err
 		}
@@ -390,7 +393,7 @@ func notApplied(err error) bool {
 	var input *InputError
 	return errors.As(err, &flood) || errors.As(err, &input) || errors.Is(err, ErrUnsupported) || errors.Is(err, engine.ErrRejected) || errors.Is(err, engine.ErrNotFound) ||
 		errors.Is(err, engine.ErrDenied) || errors.Is(err, engine.ErrNotAuthorized) || errors.Is(err, engine.ErrNotSent) ||
-		errors.Is(err, engine.ErrLimited) || errors.Is(err, engine.ErrReserved) || errors.Is(err, ErrAccessEnded) || errors.Is(err, errWaiting)
+		errors.Is(err, engine.ErrLimited) || errors.Is(err, ErrStopping) || errors.Is(err, engine.ErrReserved) || errors.Is(err, ErrAccessEnded) || errors.Is(err, errWaiting)
 }
 
 func (s *Service) note(what string, err error, attrs ...any) {
@@ -504,7 +507,9 @@ func (s *Service) BotSend(ctx context.Context, g Grant, account, bot string, in 
 		}
 		return changed, deleted
 	}
-	ms, err := w.poll(ctx, time.Duration(wait(in.WaitSeconds, defaultBotWait))*time.Second, look, func(ms []engine.ChatMessage) bool {
+	waiting, over := s.Work.Waiting(ctx)
+	defer over()
+	ms, err := w.poll(waiting, time.Duration(wait(in.WaitSeconds, defaultBotWait))*time.Second, look, func(ms []engine.ChatMessage) bool {
 		changed, deleted := news(ms)
 		return len(changed)+len(deleted) > 0
 	})
@@ -659,9 +664,9 @@ func (s *Service) BotPress(ctx context.Context, g Grant, account, bot string, in
 	late := func(reported string, err error) {
 		s.note("bot press: failed after it was reported "+reported, err, "action", h.ID)
 	}
-	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pressLimit)
 	pressing = true
-	go func() {
+	if err := s.Work.GoWrite(ctx, "bot press", func(ctx context.Context) {
+		pctx, cancel := context.WithTimeout(ctx, pressLimit)
 		defer cancel()
 		defer h.Release()
 		var ans engine.CallbackAnswer
@@ -687,7 +692,10 @@ func (s *Service) BotPress(ctx context.Context, g Grant, account, bot string, in
 		mu.Unlock()
 		answer <- pressed{ans, err}
 		close(told)
-	}()
+	}); err != nil {
+		pressing = false
+		return refuse(err)
+	}
 	leave := func(state string) {
 		mu.Lock()
 		left = state
@@ -706,22 +714,28 @@ func (s *Service) BotPress(ctx context.Context, g Grant, account, bot string, in
 	}
 	timer := time.NewTimer(grace)
 	defer timer.Stop()
+	_, carrying := approvedFrom(ctx)
+	listening := ctx
+	if !carrying { // the owner, who approved it, is told the end of it
+		var over func()
+		listening, over = s.Work.Waiting(ctx)
+		defer over()
+	}
 	var got pressed
 	answered := false
 	select {
 	case got = <-answer:
 		answered = true
 	case <-timer.C:
-	case <-ctx.Done():
+	case <-listening.Done():
 		leave(ActionUncertain)
 		return uncertain()
 	}
-	_, carrying := approvedFrom(ctx)
 	rest := time.Duration(wait(in.WaitSeconds, defaultBotWait)) * time.Second
 	for !answered {
 		// No answer yet. What changes in the chat is worth returning at once,
 		// but it can be anyone's doing: the press is done when Telegram says
-		// so. The owner, who approved it, is told the end of it.
+		// so.
 		if ms, err := around(); err == nil && !carrying {
 			if changed, deleted := diff(was, ms); len(changed)+len(deleted) > 0 {
 				leave(ActionUncertain)
@@ -731,7 +745,7 @@ func (s *Service) BotPress(ctx context.Context, g Grant, account, bot string, in
 				return res, nil
 			}
 		}
-		passed, err := w.next(ctx, lookEvery, told)
+		passed, err := w.next(listening, lookEvery, told)
 		if err != nil {
 			leave(ActionUncertain)
 			return uncertain()
@@ -753,7 +767,7 @@ func (s *Service) BotPress(ctx context.Context, g Grant, account, bot string, in
 	res.Answer = &got.ans
 	// A notice is not the end of it: a bot may answer and then send or
 	// change a message. The wait is the caller's either way.
-	ms, err := w.poll(ctx, rest, around, func(ms []engine.ChatMessage) bool {
+	ms, err := w.poll(listening, rest, around, func(ms []engine.ChatMessage) bool {
 		changed, deleted := diff(was, ms)
 		return len(changed)+len(deleted) > 0
 	})

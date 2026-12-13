@@ -174,7 +174,7 @@ func (l *Live) serveBot(ctx context.Context, a engine.Account, c Conn) error {
 		size = 100
 	}
 	// A bot has no dialog list to keep.
-	client := &Client{Account: a, UserID: me.ID, API: api, Store: l.Store, PageSize: size, Log: l.log()}
+	client := &Client{Account: a, UserID: me.ID, API: api, Store: l.Store, PageSize: size, Log: l.log(), Go: l.Go}
 	if err := client.remember(ctx, index([]tg.UserClass{me}, nil)); err != nil {
 		return err
 	}

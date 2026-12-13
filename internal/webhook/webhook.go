@@ -78,6 +78,9 @@ type Runner struct {
 	Client *http.Client
 	Log    *slog.Logger
 	Now    func() time.Time
+	// Admit lets in one post, which goes on for some time when the service
+	// stops. Nil lets every post in until ctx ends.
+	Admit func(ctx context.Context) (_ context.Context, end func(), err error)
 	// Wait is how long one look at the feed waits; zero means 45 seconds.
 	Wait time.Duration
 	// Backoff is the first pause after a failure; it doubles up to a
@@ -165,6 +168,13 @@ func (r *Runner) post(ctx context.Context, h Hook, d Delivery) error {
 	body, err := json.Marshal(d)
 	if err != nil {
 		return err
+	}
+	if r.Admit != nil {
+		var end func()
+		if ctx, end, err = r.Admit(ctx); err != nil {
+			return err
+		}
+		defer end()
 	}
 	now := time.Now
 	if r.Now != nil {

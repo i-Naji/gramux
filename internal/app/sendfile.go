@@ -25,6 +25,9 @@ import (
 const (
 	// MaxFileData is the most bytes a request carries itself, as base64.
 	MaxFileData = 5 << 20
+	// MaxCallBody is the largest body of a tool call: such a file, and the
+	// other arguments with the protocol's envelope.
+	MaxCallBody = MaxFileData*4/3 + 128<<10
 	// MaxPhoto is the largest image Telegram takes as a photo.
 	MaxPhoto   = 10 << 20
 	maxCaption = 1024 // UTF-16 units

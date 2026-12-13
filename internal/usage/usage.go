@@ -81,6 +81,15 @@ func Begin(ctx context.Context, s *Session) (_ context.Context, end func()) {
 	}
 }
 
+// Again starts another call of the session that the context's call belongs to,
+// for work that can outlast that call.
+func Again(ctx context.Context) (_ context.Context, end func()) {
+	if c, ok := ctx.Value(callKey{}).(*call); ok {
+		return Begin(ctx, c.session)
+	}
+	return Begin(ctx, nil)
+}
+
 // Book is the account of one engine's accounts.
 type Book struct {
 	now     func() time.Time

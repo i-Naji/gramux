@@ -254,7 +254,7 @@ func (s *Store) WaitMessages(ctx context.Context, a engine.Account, chat string,
 		}
 		select {
 		case <-ctx.Done():
-			return nil, 0, ctx.Err()
+			return nil, afterID, engine.WaitOver(ctx)
 		case <-time.After(min(500*time.Millisecond, time.Until(deadline))):
 		}
 	}
@@ -368,7 +368,7 @@ func (s *Store) Presses(ctx context.Context, a engine.Account, chat string, afte
 		}
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return out, engine.WaitOver(ctx)
 		case <-time.After(min(500*time.Millisecond, time.Until(deadline))):
 		}
 	}
@@ -443,7 +443,7 @@ func (s *Store) Events(ctx context.Context, a engine.Account, after int, wait ti
 		}
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return out, engine.WaitOver(ctx)
 		case <-time.After(min(500*time.Millisecond, time.Until(deadline))):
 		}
 	}

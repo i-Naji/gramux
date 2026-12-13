@@ -149,6 +149,8 @@ func (s *Service) AskOwner(ctx context.Context, g Grant, in Ask) (view AskView, 
 		return AskView{State: ActionUncertain}, nil
 	}
 	view = AskView{AskID: asked, State: "waiting"}
+	ctx, done := s.Work.Waiting(ctx)
+	defer done()
 	deadline := time.Now().Add(time.Duration(in.WaitSeconds) * time.Second)
 	for {
 		if found, err := s.answer(ctx, c.a, owner, asked, in.Options, &view); err != nil {
@@ -164,7 +166,7 @@ func (s *Service) AskOwner(ctx context.Context, g Grant, in Ask) (view AskView, 
 		}
 		select {
 		case <-ctx.Done():
-			return view, ctx.Err()
+			return view, engine.WaitOver(ctx)
 		case <-time.After(min(500*time.Millisecond, time.Until(deadline))):
 		}
 	}
@@ -257,7 +259,7 @@ func (s *Service) OwnerWait(ctx context.Context, g Grant, afterID, afterPress, s
 		afterID, afterPress = view.NewestID, view.NextPress
 		select {
 		case <-ctx.Done():
-			return view, ctx.Err()
+			return view, engine.WaitOver(ctx)
 		case <-time.After(min(time.Second, time.Until(deadline))):
 		}
 	}
