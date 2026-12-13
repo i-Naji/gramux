@@ -109,14 +109,14 @@ func TestAPendingJoinRequestSurvivesReopenSoItIsNotSentTwice(t *testing.T) {
 func TestAPeerIsFoundByChannelIDOnceItIsKnown(t *testing.T) {
 	s := open(t, filepath.Join(t.TempDir(), "s.db"))
 	_ = s.SavePeer(ctx, 1, Peer{Name: "C", Ref: "+c", Join: JoinRequested})
-	if err := s.SavePeer(ctx, 1, Peer{Name: "C", Ref: "+c", ChannelID: 1003}); err != nil {
+	if err := s.SavePeer(ctx, 1, Peer{Name: "C", Ref: "+c", ChannelID: 1003, Join: JoinMember}); err != nil {
 		t.Fatal(err)
 	}
 	name, public, found, err := s.PeerName(ctx, 1, 1003)
 	if err != nil || !found || name != "C" || public {
 		t.Fatalf("name=%q public=%v found=%v err=%v", name, public, found, err)
 	}
-	if p, _, _ := s.Peer(ctx, 1, "C"); p.Join != JoinNone {
+	if p, _, _ := s.Peer(ctx, 1, "C"); p.Join != JoinMember {
 		t.Fatal("pending flag kept after approval")
 	}
 }
@@ -236,5 +236,24 @@ func TestAJoinIsClaimedOnce(t *testing.T) {
 	}
 	if found, err := s.SetJoin(ctx, 1, "@nobody", JoinNone); found || err != nil {
 		t.Errorf("a source that is not there: %v %v", found, err)
+	}
+}
+
+// A look that is written down late knows less than what is on record.
+func TestALateRecordTakesNothingAway(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "s.db"))
+	for _, p := range []Peer{{Name: "+c", Ref: "+c", ChannelID: 1003, Public: true, Join: JoinUncertain}, {Name: "+c", Ref: "+c"},
+		{Name: "@c", Ref: "@c", ChannelID: 1003, Public: true}, {Name: "@c", Ref: "@c"}} {
+		if err := s.SavePeer(ctx, 1, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"+c", "@c"} {
+		if p, _, err := s.Peer(ctx, 1, name); err != nil || p.Name != "+c" || p.ChannelID != 1003 || !p.Public || p.Join != JoinUncertain {
+			t.Errorf("%s: %+v %v", name, p, err)
+		}
+	}
+	if ps, err := s.Peers(ctx, 1); err != nil || len(ps) != 1 {
+		t.Errorf("records: %+v %v", ps, err)
 	}
 }

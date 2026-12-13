@@ -2,6 +2,9 @@ package gotd
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -83,6 +86,88 @@ func (e *Engine) DeleteMessages(ctx context.Context, a engine.Account, chatID st
 	return nil
 }
 
+// inChat checks that messages are in a chat before something is done to them by
+// their number: outside channels the number alone says which message it is, and
+// the chat that a request names may not be looked at.
+func (c *Client) inChat(ctx context.Context, in tg.InputPeerClass, chat string, ids ...int) error {
+	if _, channel := in.(*tg.InputPeerChannel); channel {
+		return nil
+	}
+	ns, id, err := ParseChatID(chat)
+	if err != nil {
+		return err
+	}
+	found, err := c.chatMessages(ctx, ns, id, ids)
+	if err != nil {
+		return notSent("look at the messages", err)
+	}
+	for _, msgID := range ids {
+		if _, ok := found[msgID]; !ok {
+			return fmt.Errorf("%w: no message %d in %s", engine.ErrNotFound, msgID, chat)
+		}
+	}
+	return nil
+}
+
+// MessagesByID implements engine.MessageEditor.
+func (e *Engine) MessagesByID(ctx context.Context, a engine.Account, chatID string, ids []int) ([]engine.ChatMessage, error) {
+	c, _, err := e.target(ctx, a, chatID)
+	if err != nil {
+		return nil, err
+	}
+	ns, id, err := ParseChatID(chatID)
+	if err != nil {
+		return nil, err
+	}
+	found, ents, err := c.chatMessagesWith(ctx, ns, id, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]engine.ChatMessage, 0, len(ids))
+	for _, msgID := range ids {
+		m, ok := found[msgID]
+		if !ok {
+			return nil, fmt.Errorf("%w: no message %d in %s", engine.ErrNotFound, msgID, chatID)
+		}
+		cm, _ := ents.render(m)
+		cm.Digest = contentDigest(m)
+		out = append(out, cm)
+	}
+	return out, nil
+}
+
+// contentDigest stands for what a forward of a message carries: its words and
+// how they are formatted, its buttons, and which photo, file or other thing is
+// in it. What changes by itself, such as views, votes and file references, is
+// left out.
+func contentDigest(m *tg.Message) string {
+	sum := sha256.New()
+	enc := json.NewEncoder(sum)
+	_ = enc.Encode([]any{m.Message, m.Entities, m.ReplyMarkup, m.EditDate, mediaKind(m.Media)})
+	switch v := m.Media.(type) {
+	case *tg.MessageMediaPhoto:
+		if p, ok := v.Photo.(*tg.Photo); ok {
+			_ = enc.Encode(p.ID)
+		}
+	case *tg.MessageMediaDocument:
+		if d, ok := v.Document.(*tg.Document); ok {
+			_ = enc.Encode(d.ID)
+		}
+	case *tg.MessageMediaWebPage:
+		if p, ok := v.Webpage.(*tg.WebPage); ok {
+			_ = enc.Encode(p.URL)
+		}
+	case *tg.MessageMediaPoll:
+		_ = enc.Encode([]any{v.Poll.ID, v.Poll.Question, v.Poll.Answers})
+	case *tg.MessageMediaGeoLive:
+		// It moves by itself.
+	case nil:
+	default:
+		_ = enc.Encode(v)
+	}
+	return hex.EncodeToString(sum.Sum(nil))
+}
+
 // Forward implements engine.MessageEditor with messages.forwardMessages.
 func (e *Engine) Forward(ctx context.Context, a engine.Account, fromChat string, ids []int, toChat string, firstID int64) ([]int, error) {
 	c, from, err := e.target(ctx, a, fromChat)
@@ -91,6 +176,9 @@ func (e *Engine) Forward(ctx context.Context, a engine.Account, fromChat string,
 		if terr != nil {
 			err = terr
 		} else {
+			if err := c.inChat(ctx, from, fromChat, ids...); err != nil {
+				return nil, err
+			}
 			randoms := make([]int64, len(ids))
 			for i := range ids {
 				randoms[i] = firstID + int64(i)
@@ -136,6 +224,9 @@ func forwarded(res tg.UpdatesClass, randoms []int64) []int {
 func (e *Engine) React(ctx context.Context, a engine.Account, chatID string, msgID int, emoji string) error {
 	c, in, err := e.target(ctx, a, chatID)
 	if err != nil {
+		return err
+	}
+	if err := c.inChat(ctx, in, chatID, msgID); err != nil {
 		return err
 	}
 	req := &tg.MessagesSendReactionRequest{Peer: in, MsgID: msgID}

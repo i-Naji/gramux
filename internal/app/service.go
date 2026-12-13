@@ -91,6 +91,8 @@ type Service struct {
 	// OAuthTenant is the tenant of the accesses that are offered, whose owner
 	// bot asks, or "" if there are none. It may change with the accesses.
 	OAuthTenant func() string
+	// OAuthDoor lets new remote clients in for a time. It may be nil.
+	OAuthDoor OAuthDoor
 	// ApprovalsByClient says whose own MCP client may ask the person to
 	// approve, where the client can; the card waits as well. Nil is nobody.
 	ApprovalsByClient func(Principal) bool
@@ -104,8 +106,14 @@ type Service struct {
 	BotID      func(a engine.Account) int64
 	// atWork are the approvals that a call is at, by id.
 	atWork sync.Map
+	// posting lets each credential post one approval card at a time.
+	posting turns[string]
+	// asides counts the approvals that are carried out beside the sweep.
+	asides   sync.WaitGroup
+	asidesMu sync.Mutex
+	stopped  bool // no more are begun
 	// saved orders what is done in Saved Messages, where cards are answered.
-	saved turns
+	saved turns[int64]
 	// Marks keeps where each caller's catch-up ended.
 	Marks *marks.Store
 	// Jitter is the most each account waits, at random, before a message.

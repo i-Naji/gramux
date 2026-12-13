@@ -26,6 +26,7 @@ func (i *instance) reload(ctx context.Context) (app.Reloaded, error) {
 	now := i.authority.Config()
 	out := app.Reloaded{File: i.file, Restart: now.NeedsRestart(next)}
 	out.Added, out.Changed, out.Removed = now.AccessChanges(next)
+	out.Lists = now.ListChanges(next)
 	if i.runner == nil && slices.ContainsFunc(next.Tokens, mayResearch) {
 		out.Restart = append(out.Restart, "tokens: research jobs run only after a restart, because no access could start them before")
 	}
@@ -38,7 +39,7 @@ func (i *instance) reload(ctx context.Context) (app.Reloaded, error) {
 	defer cancel()
 	var errs []error
 	if o := i.authority.OAuth; o != nil {
-		if err := o.EndChanged(ctx); err != nil {
+		if out.Clients, err = o.EndLeftBehind(ctx); err != nil {
 			errs = append(errs, fmt.Errorf("remote clients: %w", err))
 		}
 	}
@@ -50,7 +51,7 @@ func (i *instance) reload(ctx context.Context) (app.Reloaded, error) {
 		out.Problem = "the new accesses count, but not all that belongs to the old ones could be ended; it does nothing more, and reloading again ends it"
 		i.log.Error("reload: what belongs to ended accesses could not be ended", "err", err)
 	}
-	i.log.Info("accesses reloaded", "file", i.file, "added", out.Added, "changed", out.Changed, "removed", out.Removed, "sessions_closed", out.Sessions,
+	i.log.Info("accesses reloaded", "file", i.file, "added", out.Added, "changed", out.Changed, "removed", out.Removed, "changed_lists", out.Lists, "remote_clients_ended", out.Clients, "sessions_closed", out.Sessions,
 		"approvals_ended", out.Approvals, "jobs_ended", out.Jobs, "needs_restart", out.Restart)
 	return out, nil
 }

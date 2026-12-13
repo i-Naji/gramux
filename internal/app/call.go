@@ -35,6 +35,10 @@ type call struct {
 	files   []engine.OutFile // what it sends
 	marks   []fileMark       // what the files are, once that was read
 	passed  bool             // the gate let it through
+	entry   entry            // in the journal, for a write that goes there
+	sendAt  time.Time        // when Telegram sends it, for one left for later
+	// onlyTold: the key has its outcome, so there is nothing to do.
+	onlyTold bool
 }
 
 // touched are messages of a chat that a write names or answers.

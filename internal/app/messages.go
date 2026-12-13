@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/i-Naji/gramux/internal/caps"
 	"strings"
@@ -107,7 +108,7 @@ func (s *Service) ChatEdit(ctx context.Context, g Grant, account, chat string, m
 		return Changed{}, err
 	}
 	c.on([]int{msgID}, 0)
-	parked, err := s.gate(ctx, c, editFields{msgID, in}, fmt.Sprintf("message %d becomes:\n%s%s", msgID, messageFacts(ChatSendRequest{Buttons: in.Buttons}), plain))
+	parked, err := s.gate(ctx, c, editFields{msgID, in}, fmt.Sprintf("message %d becomes:\n%s%s", msgID, messageFacts(ChatSendRequest{Buttons: in.Buttons}, linksIn(format.Part{Text: plain, Entities: ents})), textLines(plain)))
 	if err != nil || parked != nil {
 		return parkedChange(c, []int{msgID}, parked), err
 	}
@@ -227,13 +228,29 @@ func (s *Service) ChatForward(ctx context.Context, g Grant, account, to string, 
 	}
 	c.on(nil, 0)
 	c.touched = append(c.touched, touched{in.From, in.IDs, 0})
-	parked, err := s.gate(ctx, c, in, shown(in))
+	request := in
+	request.IdempotencyKey = ""
+	c.entry = entry{"forward", in.IdempotencyKey, request}
+	fields, preview := forwardFields{ForwardRequest: in}, shown(in)
+	if held, err := s.goesByOwner(ctx, c); err != nil {
+		return ActionResult{}, err
+	} else if held {
+		// What is passed on is someone's message, which they can change. The
+		// owner sees it, and it goes only as they saw it.
+		var said string
+		if fields.Messages, said, err = s.sources(ctx, c.a, in.From, in.IDs); err != nil {
+			if _, carrying := approvedFrom(ctx); carrying && errors.Is(err, engine.ErrNotFound) {
+				err = errChanged
+			}
+			return ActionResult{}, err
+		}
+		preview += "\n" + said
+	}
+	parked, err := s.gate(ctx, c, fields, preview)
 	if err != nil || parked != nil {
 		return parkedAction(c, parked), err
 	}
-	fields := in
-	fields.IdempotencyKey = ""
-	return s.journaled(ctx, c, write{kind: "forward", key: in.IdempotencyKey, fields: fields,
+	return s.journaled(ctx, c, write{
 		send: func(ctx context.Context, id int64, _ message) (sent ActionResult, err error) {
 			return sent, s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
 				if in.Copy {

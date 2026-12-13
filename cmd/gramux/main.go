@@ -12,6 +12,8 @@ import (
 	neturl "net/url"
 	"os"
 	"os/signal"
+	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -88,7 +90,9 @@ Runs the service in the foreground until interrupted. It takes the database and
 its session files for itself, so a second service on them does not start. A
 database that an older build wrote is copied first and then upgraded; the log
 names the copy. SIGHUP makes it read the accesses in the configuration again; an
-invalid file changes nothing. Other changes take effect when serve restarts.`,
+invalid file changes nothing. Other changes take effect when serve restarts.
+Closing the terminal does not stop it, because that sends SIGHUP as well: press
+Ctrl-C first, or end the process with kill.`,
 	"migrate": `gramux migrate [--config FILE]
 
 Upgrades an existing database without starting the service. Stop the service
@@ -166,14 +170,24 @@ gramux skill uninstall [--client codex,claude] [--dir DIR] [--force]
 Installs the telegram skill into ~/.claude/skills/telegram (claude) or
 ~/.agents/skills/telegram (codex), or DIR/telegram. Files you have edited are
 kept; a telegram skill that gramux did not install is left alone.`,
-	"oauth": `gramux oauth list [--config FILE]
+	"oauth": `gramux oauth open [--minutes 10] [--config FILE]
+gramux oauth close
+gramux oauth list
 gramux oauth revoke CLIENT_ID
 
 Remote clients, such as claude.ai connectors, connect with OAuth when the
 configuration has "oauth": {"issuer": "https://your.address", "accesses":
 ["claude"]}. Write TENANT/NAME for an access whose name is in two tenants. Each
 asks you on Telegram, through your owner bot, which access it gets, and has to
-ask again when that access changes. list shows them; revoke ends a client's tokens at once.`,
+ask again when that access changes.
+
+New clients are let in only after open, for up to 60 minutes, so that strangers
+who find the address can neither fill the list nor send you messages. Run it
+just before you add the connector. It is not kept: a restart closes it, and so
+does close. Clients that are connected go on meanwhile. open and close need the
+running service and the token file of an owner access.
+
+list shows the clients; revoke ends a client's tokens at once.`,
 	"join": `gramux join reset CHANNEL --account ID [--tenant T] [--config FILE]
 
 Telegram does not say whether a request to join a channel waits for its admins.
@@ -461,7 +475,15 @@ func (c *cli) tokenFrom(file string) (string, error) {
 func (c *cli) notServing(ctx context.Context, cfg *config.Config, file string) error {
 	base := diag.BaseURL(cfg.Listen)
 	if r := diag.Probe(ctx, base, "/healthz", time.Second); r.Status == diag.OK {
-		return fmt.Errorf("a service already answers at %s; stop it first, or check it with gramux status%s", base, c.configArg(file))
+		how := "stop it first"
+		if pid := serverOf(cfg.Database); pid > 0 {
+			kill := "kill " + strconv.Itoa(pid)
+			if runtime.GOOS == "windows" {
+				kill = "taskkill /PID " + strconv.Itoa(pid)
+			}
+			how = fmt.Sprintf("process %d has this configuration's database: stop it first, with Ctrl-C in its terminal or with %s", pid, kill)
+		}
+		return fmt.Errorf("a service already answers at %s; %s, or check it with gramux status%s", base, how, c.configArg(file))
 	}
 	return nil
 }

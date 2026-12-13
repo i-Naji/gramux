@@ -14,16 +14,20 @@ import (
 // Send mutate Telegram.
 type Research interface {
 	// Resolve takes the owner's reference, "@handle" or "+invitehash", and
-	// returns the stable name every other call uses for the peer. Which
+	// returns the name every other call uses for the peer. It is the one that
+	// was asked for, also when the channel is known by another. Which
 	// references an owner may name is decided above the engine.
 	Resolve(ctx context.Context, a Account, ref string) (peer string, err error)
 	Membership(ctx context.Context, a Account, peer string) (Membership, error)
 	// Join asks once. An error that is no refusal means that nobody knows what
 	// came of it; then, and while a request waits, it asks no second time.
 	Join(ctx context.Context, a Account, peer string) (JoinOutcome, error)
-	// ForgetJoin forgets a request to join that waits or had no answer, so that
-	// Join asks again. ref is as for Resolve.
-	ForgetJoin(ctx context.Context, a Account, ref string) error
+	// JoinAgain asks once more although a request waits or had no answer, if
+	// that still is what Membership said. If not, it is as Join.
+	JoinAgain(ctx context.Context, a Account, peer string, was Membership) (JoinOutcome, error)
+	// Record is the one name that all names of a channel have in common. It is
+	// for comparing, and can be a private link that the caller never named.
+	Record(ctx context.Context, a Account, peer string) (string, error)
 	Search(ctx context.Context, a Account, peer, term string) ([]Message, error)
 	History(ctx context.Context, a Account, peer string, c Cursor) (Page, error)
 	// Link asks the engine for the message's link. It is a separate call
@@ -212,10 +216,15 @@ type MessageEditor interface {
 	// any of them is not the account's, or not in the chat, nothing is
 	// deleted.
 	DeleteMessages(ctx context.Context, a Account, chatID string, ids []int) error
+	// MessagesByID returns messages of a chat in the order asked, with their
+	// Links and Digest. ErrNotFound means that one of them is not in the chat,
+	// whichever other chat of the account has that number.
+	MessagesByID(ctx context.Context, a Account, chatID string, ids []int) ([]ChatMessage, error)
 	// Forward forwards messages of one chat to another under the
 	// identifiers firstID, firstID+1, ..., one per message, which the
 	// caller stored first, and returns the new messages' IDs.
-	// ErrDuplicateSend means the identifiers were used before.
+	// ErrDuplicateSend means the identifiers were used before, and ErrNotFound
+	// that one of the messages is not in fromChat.
 	Forward(ctx context.Context, a Account, fromChat string, ids []int, toChat string, firstID int64) (msgIDs []int, err error)
 	// React sets the account's reaction to a message; "" takes it away.
 	React(ctx context.Context, a Account, chatID string, msgID int, emoji string) error

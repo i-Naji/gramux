@@ -110,6 +110,13 @@ func (s *Store) Delete(ctx context.Context, a engine.Account, chat string, ids [
 	return nil
 }
 
+// Seen reports whether a message is on record as one of a chat.
+func (s *Store) Seen(ctx context.Context, a engine.Account, chat string, id int) (seen bool, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM bot_message WHERE tenant = ? AND account = ? AND chat = ? AND msg_id = ? AND deleted = 0)`,
+		a.Tenant, a.User, chat, id).Scan(&seen)
+	return seen, err
+}
+
 // NotSent returns those of ids that are not on record as messages the bot sent
 // to the chat and that are still there.
 func (s *Store) NotSent(ctx context.Context, a engine.Account, chat string, ids []int) ([]int, error) {

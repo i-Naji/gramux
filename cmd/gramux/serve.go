@@ -232,7 +232,7 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 			Ask: func(ctx context.Context, r oauth.Request, choices []app.Choice) error {
 				return svc.AskOAuth(ctx, r.Tenant, r.ClientName, r.RedirectURI, r.Check, choices)
 			}}
-		svc.OAuth, svc.OAuthTenant = remote, authority.OfferedIn
+		svc.OAuth, svc.OAuthTenant, svc.OAuthDoor = remote, authority.OfferedIn, remote
 		authority.OAuth = remote
 	}
 	inst.authority = authority
@@ -357,9 +357,16 @@ func (i *instance) work(ctx context.Context) {
 		}()
 	}
 	wg.Wait()
+	if i.svc != nil {
+		i.svc.Settle()
+	}
 }
 
 func serve(ctx context.Context, cfg *config.Config, getenv func(string) string, log *slog.Logger, afterListen func(context.Context, string) error) (err error) {
+	// Before anything else: one that comes during an upgrade must not end it.
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGHUP)
+	defer signal.Stop(signals)
 	inst, err := build(ctx, cfg, getenv, log)
 	if err != nil {
 		return err
@@ -379,9 +386,6 @@ func serve(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 	inst.svc.Stopping = ctx.Done()
 	worked := make(chan struct{})
 	go func() { defer close(worked); inst.work(ctx) }()
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, syscall.SIGHUP)
-	defer signal.Stop(signals)
 	go inst.reloadOn(ctx, signals)
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()

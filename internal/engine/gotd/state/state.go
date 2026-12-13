@@ -222,6 +222,11 @@ type Peer struct {
 // records turn out to be one.
 const joinRank = `CASE %s WHEN 'member' THEN 4 WHEN 'requested' THEN 3 WHEN 'uncertain' THEN 2 WHEN 'refused' THEN 1 ELSE 0 END`
 
+// moreSaid is the state of a record that is written again. A look at a channel
+// can be answered late, so it takes nothing away from what is known of a request
+// to join: only SetJoin and ClaimJoin do.
+var moreSaid = `CASE WHEN ` + fmt.Sprintf(joinRank, "excluded.join_state") + ` > ` + fmt.Sprintf(joinRank, "join_state") + ` THEN excluded.join_state ELSE join_state END`
+
 // SavePeer stores or replaces a source by name. If the channel has a record
 // already, that one stays and the name becomes an alias of it.
 func (s *Store) SavePeer(ctx context.Context, userID int64, p Peer) error {
@@ -249,10 +254,16 @@ func (s *Store) SavePeer(ctx context.Context, userID int64, p Peer) error {
 		exec(`DELETE FROM peer WHERE user_id = ? AND name = ?`, userID, p.Name)
 		exec(`UPDATE source_alias SET peer = ? WHERE user_id = ? AND peer = ?`, first, userID, p.Name)
 		exec(`INSERT INTO source_alias (user_id, name, peer) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET peer = excluded.peer`, userID, p.Name, first)
+	} else if p.ChannelID == 0 {
+		// Nothing is known of the channel, and perhaps no longer true by now.
+		exec(`INSERT INTO peer (user_id, name, ref, join_state) SELECT ?1, ?2, ?3, ?4
+			WHERE NOT EXISTS (SELECT 1 FROM source_alias WHERE user_id = ?1 AND name = ?2)
+			ON CONFLICT (user_id, name) DO UPDATE SET join_state = `+moreSaid, userID, p.Name, p.Ref, p.Join)
 	} else {
+		exec(`DELETE FROM source_alias WHERE user_id = ? AND name = ?`, userID, p.Name)
 		exec(`INSERT INTO peer (user_id, name, ref, channel_id, public, join_state) VALUES (?,?,?,?,?,?)
 			ON CONFLICT (user_id, name) DO UPDATE SET ref=excluded.ref, channel_id=excluded.channel_id,
-				public=excluded.public, join_state=excluded.join_state`,
+				public=excluded.public, join_state = `+moreSaid,
 			userID, p.Name, p.Ref, p.ChannelID, p.Public, p.Join)
 	}
 	if err != nil {
@@ -281,6 +292,17 @@ func (s *Store) Peer(ctx context.Context, userID int64, name string) (Peer, bool
 // or for a member.
 func (s *Store) ClaimJoin(ctx context.Context, userID int64, name string) (bool, error) {
 	return s.changeJoin(ctx, userID, name, JoinUncertain, ` AND join_state IN ('', 'refused')`)
+}
+
+// ClaimJoinAgain is ClaimJoin for a person who asks again although a request
+// waits or had no answer, if that is still its state.
+func (s *Store) ClaimJoinAgain(ctx context.Context, userID int64, name, was string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE peer SET join_state = ?3 WHERE`+theRecord+` AND join_state = ?4`, userID, name, JoinUncertain, was)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // SetJoin records what is known of a request to join. It reports whether there

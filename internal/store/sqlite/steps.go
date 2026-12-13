@@ -425,7 +425,8 @@ UPDATE approval SET state = 'partly_sent' WHERE state = 'failed' AND reason = 'p
 
 // sourceAliases lets a channel have several names, and says what is known of a
 // request to join it. A request that was on record as out may have had an
-// answer or not, which was not kept apart.
+// answer or not, which was not kept apart. It also adds an index for what the
+// service asks of the approvals every few seconds.
 func sourceAliases(tx *sql.Tx) error {
 	_, err := tx.Exec(`
 CREATE TABLE source_alias (
@@ -435,6 +436,7 @@ CREATE TABLE source_alias (
 ALTER TABLE peer ADD COLUMN join_state TEXT NOT NULL DEFAULT '';
 UPDATE peer SET join_state = 'uncertain' WHERE pending <> 0;
 ALTER TABLE peer DROP COLUMN pending;
+CREATE INDEX approval_state ON approval (state);
 `)
 	return err
 }

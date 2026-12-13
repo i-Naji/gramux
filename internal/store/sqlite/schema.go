@@ -190,6 +190,7 @@ CREATE TABLE approval (
 	card_account TEXT NOT NULL DEFAULT '', card_chat TEXT NOT NULL DEFAULT '', card_msg INTEGER NOT NULL DEFAULT 0,
 	credential TEXT NOT NULL DEFAULT '', grant_digest TEXT NOT NULL DEFAULT '', action_id TEXT NOT NULL DEFAULT ''
 );
+CREATE INDEX approval_state ON approval (state);
 CREATE UNIQUE INDEX approval_waiting ON approval (tenant, credential, payload_hash) WHERE state = 'pending';
 -- What the service sent to a person's own chat, where approval cards are
 -- answered, and how far the answers there were read.

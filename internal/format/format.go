@@ -147,3 +147,11 @@ func cut(runes []rune, start, fit int) int {
 	}
 	return fit
 }
+
+// Slice is a part of a text by its offset and length in UTF-16 units, as
+// entities count. What reaches beyond the text is cut off.
+func Slice(text string, offset, length int) string {
+	units := utf16.Encode([]rune(text))
+	from := min(max(offset, 0), len(units))
+	return string(utf16.Decode(units[from:min(max(from+length, from), len(units))]))
+}

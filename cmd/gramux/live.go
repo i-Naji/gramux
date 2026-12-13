@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/configfile"
 	"github.com/i-Naji/gramux/internal/diag"
+	"github.com/i-Naji/gramux/internal/filelock"
 )
 
 // anyOwner reads the token of an owner's access in the configuration from the
@@ -38,10 +40,11 @@ func anyOwner(path string, tokens []config.Token) string {
 // takeEffect has a running service read its accesses again, with the token of
 // an owner that it knows, and says whether the change counts now.
 func (c *cli) takeEffect(ctx context.Context, file, listen, owner string) {
+	base := diag.BaseURL(listen)
 	if !c.running(listen) {
+		fmt.Fprintf(c.out, "\nNo service answers at %s. It takes the change when it starts. If one is running elsewhere or is busy, the old access still works there until it gets SIGHUP or restarts.\n", base)
 		return
 	}
-	base := diag.BaseURL(listen)
 	r, err := reloadAt(ctx, base, owner)
 	if err == nil && !sameFile(r.File, file) {
 		err = fmt.Errorf("it serves another configuration, %s", r.File)
@@ -51,8 +54,8 @@ func (c *cli) takeEffect(ctx context.Context, file, listen, owner string) {
 		return
 	}
 	fmt.Fprintf(c.out, "\nThe change takes effect now, in the service at %s.\n", base)
-	if r.Sessions+r.Approvals+r.Jobs > 0 {
-		fmt.Fprintf(c.out, "Ended with the old access: %s, %s, %s.\n", counted(r.Sessions, "open session"), counted(r.Approvals, "waiting approval"), counted(r.Jobs, "research job"))
+	if r.Clients+r.Sessions+r.Approvals+r.Jobs > 0 {
+		fmt.Fprintf(c.out, "Ended with the old access: %s, %s, %s, %s.\n", counted(r.Clients, "remote client"), counted(r.Sessions, "open session"), counted(r.Approvals, "waiting approval"), counted(r.Jobs, "research job"))
 	}
 	if r.Problem != "" {
 		fmt.Fprintf(c.out, "Look at its log: %s.\n", r.Problem)
@@ -64,39 +67,77 @@ func (c *cli) takeEffect(ctx context.Context, file, listen, owner string) {
 
 func reloadAt(ctx context.Context, base, owner string) (app.Reloaded, error) {
 	var out app.Reloaded
+	if err := tellService(ctx, base+"/admin/reload", owner, nil, &out); err != nil {
+		return out, err
+	}
+	if out.File == "" {
+		return out, errors.New("its answer is not that of a reload")
+	}
+	return out, nil
+}
+
+// tellService makes an owner's request to the running service.
+func tellService(ctx context.Context, url, owner string, body, answer any) error {
 	if owner == "" {
-		return out, errors.New("there is no token of an owner access here to tell it with")
+		return errors.New("there is no token of an owner access here to tell it with")
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/admin/reload", nil)
+	var rd io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		rd = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, rd)
 	if err != nil {
-		return out, err
+		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+owner)
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, err := client.Do(req)
 	if err != nil {
-		return out, err
+		return err
 	}
 	defer func() { _ = res.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if err != nil {
-		return out, err
+		return err
 	}
 	if res.StatusCode != http.StatusOK {
 		var failed struct {
 			Error struct{ Message string } `json:"error"`
 		}
 		if json.Unmarshal(raw, &failed) != nil || failed.Error.Message == "" {
-			return out, fmt.Errorf("it answered %d", res.StatusCode)
+			return fmt.Errorf("it answered %d", res.StatusCode)
 		}
-		return out, fmt.Errorf("it answered %d: %s", res.StatusCode, failed.Error.Message)
+		return fmt.Errorf("it answered %d: %s", res.StatusCode, failed.Error.Message)
 	}
-	if err := json.Unmarshal(raw, &out); err != nil || out.File == "" {
-		return out, errors.New("its answer is not that of a reload")
+	return json.Unmarshal(raw, answer)
+}
+
+// serverOf is the process that has a database, or 0. It goes by the lock: the
+// number in a lock file that nobody holds can be anyone's by now.
+func serverOf(database string) int {
+	file, err := filelock.Real(database)
+	if err != nil {
+		return 0
 	}
-	return out, nil
+	if _, err := os.Stat(file + ".lock"); err != nil {
+		return 0
+	}
+	release, err := filelock.Take(file + ".lock")
+	if err == nil {
+		release()
+		return 0
+	}
+	var used *filelock.InUse
+	if errors.As(err, &used) {
+		return used.PID
+	}
+	return 0
 }
 
 func sameFile(a, b string) bool {

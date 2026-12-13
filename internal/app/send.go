@@ -77,21 +77,22 @@ func (s *Service) ChatSend(ctx context.Context, g Grant, account, chat string, i
 		}
 		o.SendAs = in.SendAs
 	}
-	preview := messageFacts(in) + strings.Join(func() []string {
+	preview := messageFacts(in, linksIn(parts...)) + textLines(strings.Join(func() []string {
 		var out []string
 		for _, p := range parts {
 			out = append(out, p.Text)
 		}
 		return out
-	}(), "\n\n")
+	}(), "\n\n"))
+	fields := in
+	fields.IdempotencyKey = ""
+	c.entry, c.sendAt = entry{"message", in.IdempotencyKey, fields}, in.SendAt
 	c.on(nil, in.ReplyTo)
 	parked, err := s.gate(ctx, c, in, preview)
 	if err != nil || parked != nil {
 		return parkedAction(c, parked), err
 	}
-	fields := in
-	fields.IdempotencyKey = ""
-	return s.journaled(ctx, c, write{kind: "message", key: in.IdempotencyKey, fields: fields, texts: messages(parts, o, in.Buttons),
+	return s.journaled(ctx, c, write{texts: messages(parts, o, in.Buttons),
 		result: ActionResult{ScheduledFor: in.SendAt}, send: func(ctx context.Context, id int64, m message) (sent ActionResult, err error) {
 			return sent, s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
 				sent.MessageID, err = s.writer(c.a).SendTo(ctx, c.a, chat, id, m.Text, m.Options)
@@ -102,7 +103,7 @@ func (s *Service) ChatSend(ctx context.Context, g Grant, account, chat string, i
 
 // messageFacts says, a line each, what the owner has to know of a message
 // besides its text. They go before the text: a long one is cut off.
-func messageFacts(in ChatSendRequest) string {
+func messageFacts(in ChatSendRequest, links []engine.TextLink) string {
 	facts := ""
 	add := func(format string, args ...any) { facts += "[" + fmt.Sprintf(format, args...) + "]\n" }
 	if in.ReplyTo != 0 {
@@ -111,20 +112,10 @@ func messageFacts(in ChatSendRequest) string {
 	if !in.SendAt.IsZero() {
 		add("to be sent %s", showValue(in.SendAt))
 	}
-	for _, row := range in.Buttons {
-		for _, b := range row {
-			if b.URL != "" {
-				add("the button %q opens %s", cut(b.Text, maxButtonText), cut(b.URL, 200))
-			}
-		}
-	}
 	if in.SendAs != "" {
 		add("as %s", in.SendAs)
 	}
-	if len(in.Buttons) > 0 {
-		add("with buttons")
-	}
-	return facts
+	return facts + linkFacts(links, outButtons(in.Buttons))
 }
 
 // maxParts is how many messages one long text may become.

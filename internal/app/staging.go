@@ -142,6 +142,19 @@ func (s *Service) stage(ctx context.Context, files []engine.OutFile) (marks []fi
 	return marks, st, nil
 }
 
+// stagedBytes is how much the files that wait take.
+func (s *Service) stagedBytes() (total int64) {
+	_ = filepath.WalkDir(s.stagingRoot(), func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			if info, err := d.Info(); err == nil {
+				total += info.Size()
+			}
+		}
+		return nil
+	})
+	return total
+}
+
 func (s *Service) stagingRoot() string { return filepath.Join(s.FilesDir, stagingFolder) }
 
 // privateDir makes a folder that only the service's user can look into, and

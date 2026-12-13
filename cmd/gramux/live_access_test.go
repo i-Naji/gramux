@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -243,4 +244,54 @@ func TestABackupTellsOfUnfinishedOnes(t *testing.T) {
 	if _, err := os.Stat(old); err != nil {
 		t.Errorf("it was deleted: %v", err)
 	}
+}
+
+// A service that does not answer may still run, with the old access.
+func TestAnAccessCommandSaysWhenNoServiceAnswers(t *testing.T) {
+	w := newWorld(t)
+	w.must("setup", "--fixture", "--non-interactive", "--config", w.cfg, "--listen", freePort(t))
+	contains(t, w.must("access", "add", "reader", "--config", w.cfg, "--account", "U1", "--chats", "user:1"), "No service answers at", w.load().Listen)
+	w.daemon(t)
+	contains(t, w.must("access", "add", "other", "--config", w.cfg, "--account", "U1", "--chats", "user:1"), "takes effect now")
+	listen, token := w.load().Listen, w.secret("reader")
+	raw, err := os.ReadFile(w.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(w.cfg, []byte(strings.Replace(string(raw), listen, freePort(t), 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, w.must("access", "revoke", "reader", "--config", w.cfg), "No service answers at", "the old access still works", "SIGHUP")
+	if err := os.WriteFile(w.cfg, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.answers(token); got != 200 {
+		t.Errorf("the service that runs: %d", got)
+	}
+}
+
+// Who has to stop the service first is told how.
+func TestTheRunningServiceIsNamedByItsProcess(t *testing.T) {
+	w := newWorld(t)
+	w.must("setup", "--fixture", "--non-interactive", "--config", w.cfg, "--listen", freePort(t))
+	database := w.load().Database
+	if err := os.MkdirAll(filepath.Dir(database), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if pid := serverOf(database); pid != 0 {
+		t.Errorf("nobody has it, but %d is named", pid)
+	}
+	// What a process that was killed left there names nobody.
+	if err := os.WriteFile(database+".lock", []byte("4242\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if pid := serverOf(database); pid != 0 {
+		t.Errorf("a process that is gone is named: %d", pid)
+	}
+	w.daemon(t)
+	_, err := w.run("serve", "--config", w.cfg)
+	if err == nil || !strings.Contains(err.Error(), "already answers") || !strings.Contains(err.Error(), "kill "+strconv.Itoa(os.Getpid())) {
+		t.Errorf("%v", err)
+	}
+	contains(t, w.must("help", "serve"), "Closing the terminal does not stop it")
 }

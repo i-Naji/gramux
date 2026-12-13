@@ -307,13 +307,15 @@ func (s *Service) ChatSendFile(ctx context.Context, g Grant, account, chat strin
 	c.on(nil, in.ReplyTo)
 	fields := in
 	fields.Data = "" // its digest stands for it
+	request := fields
+	request.IdempotencyKey = ""
+	c.entry, c.sendAt = entry{"file", in.IdempotencyKey, request}, in.SendAt
 	parked, err := s.gate(ctx, c, fields, shown(fields))
 	if err != nil || parked != nil {
 		return parkedAction(c, parked), err
 	}
-	fields.IdempotencyKey = ""
 	ups := s.uploads(c.a, chat, f)
-	return s.journaled(ctx, c, write{kind: "file", key: in.IdempotencyKey, fields: fields, result: ActionResult{ScheduledFor: in.SendAt}, ready: ups.ready,
+	return s.journaled(ctx, c, write{result: ActionResult{ScheduledFor: in.SendAt}, ready: ups.ready,
 		send: func(ctx context.Context, id int64, _ message) (sent ActionResult, err error) {
 			return sent, s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
 				sent.MessageID, err = s.writer(c.a).SendFile(ctx, c.a, chat, id, ups.up[0], in.Caption, o)

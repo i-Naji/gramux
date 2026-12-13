@@ -87,3 +87,16 @@ func (c *Config) AccessChanges(next *Config) (added, changed, removed []string) 
 	slices.Sort(removed)
 	return added, changed, removed
 }
+
+// ListChanges names the lists of accesses that are not the same in next.
+func (c *Config) ListChanges(next *Config) []string {
+	was, is := c.WithAccesses(c), c.WithAccesses(next)
+	var out []string
+	if is.Approvals != nil && !slices.Equal(was.Approvals.Elicit, is.Approvals.Elicit) {
+		out = append(out, "approvals.elicit")
+	}
+	if is.OAuth != nil && !slices.Equal(was.OAuth.Accesses, is.OAuth.Accesses) {
+		out = append(out, "oauth.accesses")
+	}
+	return out
+}

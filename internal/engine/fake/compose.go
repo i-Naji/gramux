@@ -19,7 +19,7 @@ func (e *Engine) put(a engine.Account, kind, chatID string, id int64, o engine.S
 		return 0, err
 	}
 	e.LastOptions = o
-	e.sent[ids[0]] = sentMessage{chatID, kind}
+	e.sent[ids[0]] = sentMessage{chat: chatID, text: kind}
 	return ids[0], nil
 }
 

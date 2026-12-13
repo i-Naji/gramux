@@ -18,11 +18,10 @@ import (
 // goes out, and goes out under the journal's identifier, which Telegram
 // refuses a second time: so a key that is used again, or a try after a lost
 // answer, never sends a second copy.
+//
+// Which request it is stands in the call's entry, since the gate asks the journal
+// about it first.
 type write struct {
-	kind, key string
-	// fields are all that makes this request another one than the next, but
-	// its key. The files that go with it are added to them.
-	fields any
 	// texts are the messages of a text. Any other write is one request, and
 	// has none.
 	texts []message
@@ -35,33 +34,39 @@ type write struct {
 	result ActionResult
 }
 
-// answerKept is how long Telegram is trusted to know an identifier again.
-// After that a second request could make a second message.
-const answerKept = 24 * time.Hour
+// clockSlip is how far ahead of the clock an attempt may be on record. One that
+// is further ahead was made while the clock was wrong, so its age is not known.
+const clockSlip = 5 * time.Minute
 
-// begin takes the action of a request in the journal, for this call alone. An
+// tooOld reports whether a request without an answer is too old to be made
+// again.
+func tooOld(attempted, now time.Time) bool {
+	age := now.Sub(attempted)
+	return age >= actions.AnswerKept || age < -clockSlip
+}
+
+// begin takes the action of a call in the journal, for this call alone. An
 // approved write that is taken up again goes on with the action it had.
-func (s *Service) begin(ctx context.Context, c *call, kind, key string, fields any) (*actions.Held, error) {
+func (s *Service) begin(ctx context.Context, c *call) (*actions.Held, error) {
 	if !c.passed {
 		return nil, fmt.Errorf("%w: %w: %s", engine.ErrNotSent, errOperation, c.what)
 	}
 	if s.Actions == nil {
 		return nil, ErrUnsupported
 	}
-	if len(c.files) > 0 && c.marks == nil {
-		var err error
-		if c.marks, err = markFiles(ctx, c.files); err != nil {
-			return nil, err
-		}
+	request, err := c.request(ctx)
+	if err != nil {
+		return nil, err
 	}
-	request, _ := canonicalAction(c.what, c.a, c.target, struct {
-		Fields any
-		Files  []fileMark
-	}{fields, c.marks})
 	m, _ := approvedFrom(ctx)
-	h, err := s.Actions.Begin(ctx, actions.New{Tenant: c.a.Tenant, Account: c.a.User, Caller: c.g.Name, Key: key,
-		Kind: kind, Bot: c.target, Request: request, ID: m.run.actionID()})
+	h, err := s.Actions.Begin(ctx, actions.New{Tenant: c.a.Tenant, Account: c.a.User, Caller: c.g.Name, Key: c.entry.key,
+		Kind: c.entry.kind, Bot: c.target, Request: request, ID: m.run.actionID()})
 	switch {
+	case err == nil && c.onlyTold && (!h.Again || h.State == actions.Reserved):
+		// The gate let it through for its outcome alone, and that was forgotten
+		// just now.
+		h.Release()
+		return nil, fmt.Errorf("%w: the outcome of this key is not kept any more", engine.ErrNotSent)
 	case err == nil || errors.Is(err, jobs.ErrKeyReused):
 		return h, err
 	case ctx.Err() != nil:
@@ -89,6 +94,9 @@ func before(h *actions.Held, target string) (res ActionResult, ok bool, err erro
 	switch {
 	case h.State == actions.Uncertain:
 		res.State, res.Bot = ActionUncertain, target
+		if len(h.Result) == 0 { // nobody asked within the day
+			res.tell(h.Parts())
+		}
 	case res.State == ActionPartly: // of an older build, which did not keep the rest
 		return res, true, &PartlySent{Sent: res.MessageIDs, Total: res.Parts, Err: errStopped}
 	}
@@ -100,7 +108,7 @@ func before(h *actions.Held, target string) (res ActionResult, ok bool, err erro
 // same key sends the rest. The state is uncertain when no answer said whether
 // something arrived; the same key settles it, for a day.
 func (s *Service) journaled(ctx context.Context, c *call, w write) (ActionResult, error) {
-	h, err := s.begin(ctx, c, w.kind, w.key, w.fields)
+	h, err := s.begin(ctx, c)
 	if err != nil {
 		return ActionResult{}, err
 	}
@@ -118,7 +126,7 @@ func (s *Service) journaled(ctx context.Context, c *call, w write) (ActionResult
 	release := func() {}
 	// unknown is the answer when something may have arrived.
 	unknown := func(cause error) (ActionResult, error) {
-		s.note(w.kind+": outcome unknown", cause, "action", h.ID)
+		s.note(c.entry.kind+": outcome unknown", cause, "action", h.ID)
 		res.State, res.RetryAfter = ActionUncertain, retryAfter(cause)
 		res.tell(h.Parts())
 		return res, nil
@@ -127,7 +135,7 @@ func (s *Service) journaled(ctx context.Context, c *call, w write) (ActionResult
 	stop := func(i int, cause error) (ActionResult, error) {
 		over, err := h.Refuse(context.WithoutCancel(ctx), i)
 		if err != nil {
-			s.note(w.kind+": recording a refusal", err, "action", h.ID)
+			s.note(c.entry.kind+": recording a refusal", err, "action", h.ID)
 		}
 		if over {
 			release() // nothing went out
@@ -144,7 +152,7 @@ func (s *Service) journaled(ctx context.Context, c *call, w write) (ActionResult
 
 	next := len(parts)
 	for i, p := range parts {
-		if p.State == actions.Attempted && s.Now().Sub(p.Attempted) >= answerKept {
+		if p.State == actions.Attempted && tooOld(p.Attempted, s.Now()) {
 			res.State = ActionUncertain
 			res.tell(parts)
 			s.finish(ctx, h, actions.Uncertain, res)
@@ -201,7 +209,7 @@ func (s *Service) journaled(ctx context.Context, c *call, w write) (ActionResult
 			switch {
 			case err == nil || errors.Is(err, engine.ErrDuplicateSend): // arrived now, or before
 				if err := h.PartDone(context.WithoutCancel(ctx), i, got.MessageID); err != nil {
-					s.note(w.kind+": recording a receipt", err, "action", h.ID)
+					s.note(c.entry.kind+": recording a receipt", err, "action", h.ID)
 				}
 			case notApplied(err):
 				return stop(i, err)

@@ -50,6 +50,9 @@ func (e *Engine) Pin(ctx context.Context, a engine.Account, chatID string, msgID
 	if err != nil {
 		return err
 	}
+	if err := c.inChat(ctx, in, chatID, msgID); err != nil {
+		return err
+	}
 	_, err = c.API.MessagesUpdatePinnedMessage(ctx, &tg.MessagesUpdatePinnedMessageRequest{Peer: in, ID: msgID, Unpin: unpin})
 	return classify(err)
 }
@@ -282,6 +285,9 @@ func (e *Engine) Organize(ctx context.Context, a engine.Account, chatID, op stri
 func (e *Engine) Transcribe(ctx context.Context, a engine.Account, chatID string, msgID int) (string, bool, error) {
 	c, in, err := e.target(ctx, a, chatID)
 	if err != nil {
+		return "", false, err
+	}
+	if err := c.inChat(ctx, in, chatID, msgID); err != nil {
 		return "", false, err
 	}
 	res, err := c.API.MessagesTranscribeAudio(ctx, &tg.MessagesTranscribeAudioRequest{Peer: in, MsgID: msgID})

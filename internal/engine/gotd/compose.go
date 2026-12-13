@@ -341,10 +341,23 @@ func inlineResult(rc tg.BotInlineResultClass) engine.InlineResult {
 	if v, ok := rc.(*tg.BotInlineResult); ok {
 		out.URL = v.URL
 	}
-	if m, ok := rc.GetSendMessage().(interface{ GetMessage() string }); ok {
+	out.Digest = digestOf(rc, out)
+	msg := rc.GetSendMessage()
+	if m, ok := msg.(interface{ GetMessage() string }); ok {
 		out.Text = m.GetMessage()
 	}
-	out.Digest = digestOf(rc, out)
+	if m, ok := msg.(interface {
+		GetEntities() ([]tg.MessageEntityClass, bool)
+	}); ok {
+		ents, _ := m.GetEntities()
+		out.Links = linksOf(out.Text, ents)
+	}
+	if m, ok := msg.(interface {
+		GetReplyMarkup() (tg.ReplyMarkupClass, bool)
+	}); ok {
+		markup, _ := m.GetReplyMarkup()
+		out.Buttons = chatMessage(&tg.Message{ReplyMarkup: markup}).Buttons
+	}
 	return out
 }
 
@@ -438,6 +451,9 @@ func (e *Engine) LinkPreview(ctx context.Context, a engine.Account, url string) 
 func (e *Engine) Translate(ctx context.Context, a engine.Account, chatID string, msgIDs []int, to string) ([]string, error) {
 	c, in, err := e.target(ctx, a, chatID)
 	if err != nil {
+		return nil, err
+	}
+	if err := c.inChat(ctx, in, chatID, msgIDs...); err != nil {
 		return nil, err
 	}
 	req := &tg.MessagesTranslateTextRequest{ToLang: to}

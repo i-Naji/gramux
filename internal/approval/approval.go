@@ -204,9 +204,13 @@ func (s *Store) Get(ctx context.Context, id string) (Request, error) {
 // Approve approves a request whose time is not over and returns it, with the
 // payload that is to be carried out.
 func (s *Store) Approve(ctx context.Context, id string) (Request, bool, error) {
-	now := s.now().Unix()
+	return s.ApproveAt(ctx, id, s.now())
+}
+
+// ApproveAt is Approve for an answer that was given at a time and is read now.
+func (s *Store) ApproveAt(ctx context.Context, id string, at time.Time) (Request, bool, error) {
 	r, err := scan(s.db.WriteRowContext(ctx, `UPDATE approval SET state = 'approved', decided = ?
-		WHERE id = ? AND state = 'pending' AND expires > ? RETURNING `+columns, now, id, now))
+		WHERE id = ? AND state = 'pending' AND expires > ? RETURNING `+columns, s.now().Unix(), id, at.Unix()))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Request{}, false, nil
 	}
@@ -214,10 +218,12 @@ func (s *Store) Approve(ctx context.Context, id string) (Request, bool, error) {
 }
 
 // Deny drops a request whose time is not over.
-func (s *Store) Deny(ctx context.Context, id string) (bool, error) {
-	now := s.now().Unix()
+func (s *Store) Deny(ctx context.Context, id string) (bool, error) { return s.DenyAt(ctx, id, s.now()) }
+
+// DenyAt is Deny for an answer that was given at a time and is read now.
+func (s *Store) DenyAt(ctx context.Context, id string, at time.Time) (bool, error) {
 	return s.change(ctx, `UPDATE approval SET state = 'denied', reason = 'the owner denied it', decided = ?, payload = ''
-		WHERE id = ? AND state = 'pending' AND expires > ?`, now, id, now)
+		WHERE id = ? AND state = 'pending' AND expires > ?`, s.now().Unix(), id, at.Unix())
 }
 
 const tooLate = "no decision in time"
@@ -236,6 +242,12 @@ func (s *Store) Drop(ctx context.Context, id string) (bool, error) { return s.En
 func (s *Store) End(ctx context.Context, id, reason string) (bool, error) {
 	return s.change(ctx, `UPDATE approval SET state = 'failed', reason = ?, decided = ?, payload = ''
 		WHERE id = ? AND state = 'pending'`, reason, s.now().Unix(), id)
+}
+
+// CountWaiting is how many requests of a credential wait for an answer.
+func (s *Store) CountWaiting(ctx context.Context, credential string) (n int, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT count(*) FROM approval WHERE state = 'pending' AND credential = ? AND expires > ?`, credential, s.now().Unix()).Scan(&n)
+	return n, err
 }
 
 // Waiting returns the requests that wait for an answer.

@@ -345,6 +345,8 @@ func (w *Worker) openOne(ctx context.Context, j jobs.Job, a engine.Account, req 
 			return miss("denied", "denied")
 		case err != nil && !notApplied(err) && ctx.Err() == nil:
 			return miss("join_uncertain", "uncertain")
+		case errors.Is(err, engine.ErrNotFound), errors.Is(err, engine.ErrRejected):
+			return miss("denied", "refused")
 		case err != nil:
 			return err
 		case out == engine.Requested:
@@ -470,6 +472,59 @@ func records(ctx context.Context, db *sqlite.DB, jobID string, srcs []source) ([
 	return out, rows.Err()
 }
 
+// ownNames gives each channel one name among the records of a job: the first of
+// the job's own sources that names it. Two sources can be one channel, and the
+// engine tells where a forward came from by the name of its record, which can be
+// the private link of someone else.
+func (w *Worker) ownNames(ctx context.Context, a engine.Account, srcs []source, recs []record) error {
+	own := map[string]source{} // by the name of the record
+	same := map[string]string{}
+	record := func(peer string) (string, error) {
+		if name, ok := same[peer]; ok {
+			return name, nil
+		}
+		name, err := w.Research.Record(ctx, a, peer)
+		if errors.Is(err, engine.ErrNotFound) {
+			name, err = peer, nil
+		}
+		if err == nil {
+			same[peer] = name
+		}
+		return name, err
+	}
+	for _, s := range srcs {
+		if s.peer == "" {
+			continue
+		}
+		name, err := record(s.peer)
+		if err != nil {
+			return err
+		}
+		if _, ok := own[name]; !ok {
+			own[name] = s
+		}
+	}
+	for i := range recs {
+		r := &recs[i]
+		name, err := record(r.msg.Ref.Peer)
+		if err != nil {
+			return err
+		}
+		if s, ok := own[name]; ok {
+			r.msg.Ref.Peer, r.source = s.peer, s.ref
+		}
+		if f := r.msg.Forward; f != nil {
+			if name, err = record(f.Peer); err != nil {
+				return err
+			}
+			if s, ok := own[name]; ok {
+				r.msg.Forward = &engine.MsgRef{Peer: s.peer, ID: f.ID}
+			}
+		}
+	}
+	return nil
+}
+
 func partKey(jobID string, n int) string { return fmt.Sprintf("job/%s/%d", jobID, n) }
 
 // report chooses the findings, asks the engine for the link of each one,
@@ -481,6 +536,12 @@ func (w *Worker) report(ctx context.Context, c *jobs.Claim, a engine.Account, re
 	}
 	recs, err := records(ctx, c.Store().DB(), c.Job.ID, srcs)
 	if err != nil {
+		return jobs.Outcome{}, err
+	}
+	if err := w.ownNames(ctx, a, srcs, recs); err != nil {
+		if out, ok := w.pause(c, err, true); ok {
+			return out, nil
+		}
 		return jobs.Outcome{}, err
 	}
 	linked := map[string]record{}

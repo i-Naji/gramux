@@ -1,6 +1,10 @@
 package app
 
-import "github.com/i-Naji/gramux/internal/engine"
+import (
+	"time"
+
+	"github.com/i-Naji/gramux/internal/engine"
+)
 
 // AlertMatchForTest says why a message matches a rule, or "".
 func AlertMatchForTest(r AlertRule, chat string, m engine.ChatMessage) string {
@@ -38,3 +42,31 @@ func WritesForTest() []string {
 }
 
 func EffectsForTest() []string { return effects }
+
+// LinkFactsForTest is what a card says of links and buttons.
+func LinkFactsForTest(links []engine.TextLink, buttons [][]engine.OutButton) string {
+	return linkFacts(links, outButtons(buttons))
+}
+
+// TimeForTest is how long an approved file of a size may take, or a write
+// without one when size is negative.
+func TimeForTest(size int64) time.Duration {
+	if size < 0 {
+		return timeFor(heldWrite{})
+	}
+	return timeFor(heldWrite{Files: []fileMark{{Size: size}}})
+}
+
+// SetBesideTime changes how long the sweep waits for an approved write.
+func SetBesideTime(d time.Duration) (restore func()) {
+	old := besideTime
+	besideTime = d
+	return func() { besideTime = old }
+}
+
+// SetClientTime changes how long a client's call waits for what it approved.
+func SetClientTime(d time.Duration) (restore func()) {
+	old := clientTime
+	clientTime = d
+	return func() { clientTime = old }
+}

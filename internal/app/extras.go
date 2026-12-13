@@ -144,6 +144,9 @@ func (s *Service) WaitAll(ctx context.Context, g Grant, account string, q WaitAl
 	}
 	seconds := size(q.WaitSeconds, DefaultChatWait, MaxChatWait)
 	found, err := s.Chats.WaitAny(ctx, a, g.readable, time.Duration(seconds)*time.Second)
+	if err == nil {
+		err = s.stillAsked(ctx)
+	}
 	if err != nil {
 		return WaitAllView{}, err
 	}
@@ -201,14 +204,19 @@ func (s *Service) PollSend(ctx context.Context, g Grant, account, chat string, i
 		return ActionResult{}, err
 	}
 	c.on(nil, 0)
-	parked, err := s.gate(ctx, c, in, shown(in))
+	request := in
+	request.IdempotencyKey = ""
+	c.entry, c.sendAt = entry{"poll", in.IdempotencyKey, request}, in.SendAt
+	preview := shown(in)
+	if in.Quiz {
+		preview = fmt.Sprintf("the correct answer: %s\n%s", oneLine(in.Options[in.Correct], maxOption), preview)
+	}
+	parked, err := s.gate(ctx, c, in, preview)
 	if err != nil || parked != nil {
 		return parkedAction(c, parked), err
 	}
 	p := engine.OutPoll{Question: in.Question, Options: in.Options, Multiple: in.Multiple, Quiz: in.Quiz, Correct: in.Correct, Public: in.Public}
-	request := in
-	request.IdempotencyKey = ""
-	return s.journaled(ctx, c, write{kind: "poll", key: in.IdempotencyKey, fields: request, result: ActionResult{ScheduledFor: in.SendAt},
+	return s.journaled(ctx, c, write{result: ActionResult{ScheduledFor: in.SendAt},
 		send: func(ctx context.Context, id int64, _ message) (sent ActionResult, err error) {
 			return sent, s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
 				sent.MessageID, err = s.writer(a).SendPoll(ctx, a, chat, id, p, o)
@@ -410,13 +418,15 @@ func (s *Service) AlbumSend(ctx context.Context, g Grant, account, chat string, 
 	}
 	facts := fields
 	facts.Files = nil // each is shown with its digest
+	request := fields
+	request.IdempotencyKey = ""
+	c.entry, c.sendAt = entry{"album", in.IdempotencyKey, request}, in.SendAt
 	parked, err := s.gate(ctx, c, fields, shown(facts))
 	if err != nil || parked != nil {
 		return parkedAction(c, parked), err
 	}
-	fields.IdempotencyKey = ""
 	ups := s.uploads(a, chat, files...)
-	return s.journaled(ctx, c, write{kind: "album", key: in.IdempotencyKey, fields: fields, result: ActionResult{ScheduledFor: in.SendAt}, ready: ups.ready,
+	return s.journaled(ctx, c, write{result: ActionResult{ScheduledFor: in.SendAt}, ready: ups.ready,
 		send: func(ctx context.Context, id int64, _ message) (sent ActionResult, err error) {
 			return sent, s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
 				sent.MessageIDs, err = s.Chats.SendAlbum(ctx, a, chat, id, ups.up, in.Caption, o)

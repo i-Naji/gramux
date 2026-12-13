@@ -12,6 +12,7 @@ import (
 
 	"github.com/gotd/td/telegram/uploader"
 	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
 
 	"github.com/i-Naji/gramux/internal/chats"
 	"github.com/i-Naji/gramux/internal/engine"
@@ -30,6 +31,9 @@ func (e *Engine) Copy(ctx context.Context, a engine.Account, fromChat string, id
 	}
 	_, to, err := e.target(ctx, a, toChat)
 	if err != nil {
+		return nil, err
+	}
+	if err := c.inChat(ctx, from, fromChat, ids...); err != nil {
 		return nil, err
 	}
 	randoms := make([]int64, len(ids))
@@ -519,6 +523,18 @@ func (e *Engine) chatAdmin(ctx context.Context, c *Client, in tg.InputPeerClass,
 		if err != nil {
 			return engine.AdminResult{}, err
 		}
+		if op.OwnBan {
+			if !isChannel {
+				return done(engine.NoBans, nil)
+			}
+			stands, in, err := c.ownBan(ctx, channel, u)
+			if err != nil || !stands {
+				if in {
+					return done(engine.StillMember, err)
+				}
+				return done(op.Op, err)
+			}
+		}
 		if !isChannel {
 			if op.Op == "unban" {
 				return engine.AdminResult{}, fmt.Errorf("%w: a basic group has no ban list", engine.ErrRejected)
@@ -680,6 +696,26 @@ func (e *Engine) chatAdmin(ctx context.Context, c *Client, in tg.InputPeerClass,
 		return done(op.Op, err)
 	}
 	return engine.AdminResult{}, fmt.Errorf("%w: no operation %q", engine.ErrRejected, op.Op)
+}
+
+// ownBan looks at a person in a channel: whether a ban by the account itself
+// stands, and if not whether they are in.
+func (c *Client) ownBan(ctx context.Context, ch *tg.InputChannel, u *tg.InputUser) (stands, in bool, err error) {
+	res, err := c.API.ChannelsGetParticipant(ctx, &tg.ChannelsGetParticipantRequest{Channel: ch, Participant: &tg.InputPeerUser{UserID: u.UserID, AccessHash: u.AccessHash}})
+	if tgerr.Is(err, "USER_NOT_PARTICIPANT") {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	switch p := res.Participant.(type) {
+	case *tg.ChannelParticipantBanned:
+		out := p.BannedRights.ViewMessages
+		return out && p.KickedBy == c.UserID, !out && !p.Left, nil
+	case *tg.ChannelParticipantLeft:
+		return false, false, nil
+	}
+	return false, true, nil
 }
 
 // privacyKeys are the settings privacy reads and changes, by name.

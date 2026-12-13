@@ -72,7 +72,8 @@ func (s *Service) sendOwner(ctx context.Context, c *call, owner string, kind str
 		Text, Format string
 		Buttons      [][]engine.OutButton `json:",omitempty"`
 	}{in.Text, in.Format, in.Buttons}
-	return s.journaled(ctx, c, write{kind: kind, key: in.IdempotencyKey, fields: fields, texts: messages(parts, engine.SendOptions{}, in.Buttons),
+	c.entry = entry{kind, in.IdempotencyKey, fields}
+	return s.journaled(ctx, c, write{texts: messages(parts, engine.SendOptions{}, in.Buttons),
 		send: func(ctx context.Context, id int64, m message) (ActionResult, error) {
 			msgID, err := s.BotWriter.SendTo(ctx, c.a, owner, id, m.Text, m.Options)
 			return ActionResult{MessageID: msgID}, err
@@ -150,8 +151,13 @@ func (s *Service) AskOwner(ctx context.Context, g Grant, in Ask) (view AskView, 
 	view = AskView{AskID: asked, State: "waiting"}
 	deadline := time.Now().Add(time.Duration(in.WaitSeconds) * time.Second)
 	for {
-		if found, err := s.answer(ctx, c.a, owner, asked, in.Options, &view); err != nil || found {
+		if found, err := s.answer(ctx, c.a, owner, asked, in.Options, &view); err != nil {
 			return view, err
+		} else if found {
+			if err := s.stillAsked(ctx); err != nil {
+				return AskView{AskID: asked, State: "waiting"}, err
+			}
+			return view, nil
 		}
 		if !time.Now().Before(deadline) {
 			return view, nil
@@ -243,6 +249,9 @@ func (s *Service) OwnerWait(ctx context.Context, g Grant, afterID, afterPress, s
 			}
 		}
 		if len(view.Messages) > 0 || len(view.Presses) > 0 || !time.Now().Before(deadline) {
+			if err := s.stillAsked(ctx); err != nil {
+				return OwnerWaitView{}, err
+			}
 			return view, nil
 		}
 		afterID, afterPress = view.NewestID, view.NextPress
@@ -324,6 +333,9 @@ func (s *Service) OwnerStatus(ctx context.Context, g Grant, in StatusRequest) (v
 		if err == nil || strings.Contains(err.Error(), "MESSAGE_NOT_MODIFIED") {
 			view.MessageID, view.State = msgID, "edited"
 			return view, s.BotStore.SetStatus(ctx, g.Tenant, g.Name, in.Key, msgID)
+		}
+		if !errors.Is(err, engine.ErrNotFound) && !errors.Is(err, engine.ErrRejected) {
+			return StatusView{}, err // it may stand, changed or not
 		}
 		// The message is gone or too old to edit: a new one takes its place.
 	}

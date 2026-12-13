@@ -69,13 +69,14 @@ func (s *Service) TablesSend(ctx context.Context, g Grant, account, chat string,
 		return ActionResult{}, err
 	}
 	c.on(nil, in.ReplyTo)
+	request := in
+	request.IdempotencyKey = ""
+	c.entry, c.sendAt = entry{"table", in.IdempotencyKey, request}, in.SendAt
 	parked, err := s.gate(ctx, c, in, shown(in))
 	if err != nil || parked != nil {
 		return parkedAction(c, parked), err
 	}
-	request := in
-	request.IdempotencyKey = ""
-	return s.journaled(ctx, c, write{kind: "table", key: in.IdempotencyKey, fields: request, result: ActionResult{ScheduledFor: in.SendAt},
+	return s.journaled(ctx, c, write{result: ActionResult{ScheduledFor: in.SendAt},
 		send: func(ctx context.Context, id int64, _ message) (sent ActionResult, err error) {
 			return sent, s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
 				sent.MessageID, err = s.Chats.SendTables(ctx, c.a, chat, id, in.Tables, o)

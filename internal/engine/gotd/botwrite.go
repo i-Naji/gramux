@@ -130,6 +130,38 @@ func (l *Live) EditMessage(ctx context.Context, a engine.Account, chatID string,
 	return l.BotEdit(ctx, a, chatID, msgID, text, nil, nil)
 }
 
+// inBotChat checks that a message is in a chat of the bot before something is
+// done to it: outside channels its number alone says which one it is. What is on
+// record as seen there is, and Telegram is asked about any other.
+func (l *Live) inBotChat(ctx context.Context, a engine.Account, b *botState, peer tg.InputPeerClass, chat string, msgID int) error {
+	if _, channel := peer.(*tg.InputPeerChannel); channel {
+		return nil
+	}
+	if l.BotStore != nil {
+		if seen, err := l.BotStore.Seen(ctx, a, chat, msgID); err != nil {
+			return fmt.Errorf("%w: %w", engine.ErrNotSent, err)
+		} else if seen {
+			return nil
+		}
+	}
+	res, err := b.api.MessagesGetMessages(ctx, []tg.InputMessageClass{&tg.InputMessageID{ID: msgID}})
+	if err != nil {
+		return notSent("look at the message", err)
+	}
+	list, err := messages(res)
+	if err != nil {
+		return notSent("look at the message", err)
+	}
+	for _, mc := range list {
+		if m, ok := mc.(*tg.Message); ok && m.ID == msgID {
+			if kind, id := space(m.PeerID); chatID(kind, id) == chat {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("%w: no message %d in %s", engine.ErrNotFound, msgID, chat)
+}
+
 // BotEdit changes the text of the bot's message. Telegram drops a message's
 // buttons on an edit that leaves them out, so buttons must be given again
 // to keep them; nil or an empty list removes them.
@@ -140,6 +172,9 @@ func (l *Live) BotEdit(ctx context.Context, a engine.Account, chatID string, msg
 	}
 	peer, err := l.botPeer(ctx, b, chatID)
 	if err != nil {
+		return err
+	}
+	if err := l.inBotChat(ctx, a, b, peer, chatID, msgID); err != nil {
 		return err
 	}
 	req := &tg.MessagesEditMessageRequest{Peer: peer, ID: msgID}
@@ -211,6 +246,9 @@ func (l *Live) React(ctx context.Context, a engine.Account, chatID string, msgID
 	}
 	peer, err := l.botPeer(ctx, b, chatID)
 	if err != nil {
+		return err
+	}
+	if err := l.inBotChat(ctx, a, b, peer, chatID, msgID); err != nil {
 		return err
 	}
 	req := &tg.MessagesSendReactionRequest{Peer: peer, MsgID: msgID}

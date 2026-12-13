@@ -17,6 +17,7 @@ import (
 	"github.com/i-Naji/gramux/internal/chats"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/gotd/state"
+	"github.com/i-Naji/gramux/internal/format"
 )
 
 var _ engine.BotChat = (*Engine)(nil)
@@ -118,6 +119,17 @@ func button(b tg.KeyboardInlineButton) (out engine.Button, data []byte) {
 	return out, data
 }
 
+// linksOf are the links of a text whose address it does not show.
+func linksOf(text string, ents []tg.MessageEntityClass) []engine.TextLink {
+	var out []engine.TextLink
+	for _, e := range ents {
+		if l, ok := e.(*tg.MessageEntityTextURL); ok {
+			out = append(out, engine.TextLink{Text: format.Slice(text, l.Offset, l.Length), URL: l.URL})
+		}
+	}
+	return out
+}
+
 func chatMessage(m *tg.Message) engine.ChatMessage {
 	out := engine.ChatMessage{ID: m.ID, Date: time.Unix(int64(m.Date), 0).UTC(), Out: m.Out, Text: m.Message, MentionsMe: m.Mentioned}
 	if m.EditDate != 0 {
@@ -128,6 +140,12 @@ func chatMessage(m *tg.Message) engine.ChatMessage {
 	}
 	if p, ok := m.Media.(*tg.MessageMediaPoll); ok {
 		out.Poll = pollOf(p)
+	}
+	out.Links = linksOf(m.Message, m.Entities)
+	if w, ok := m.Media.(*tg.MessageMediaWebPage); ok {
+		if page, ok := w.Webpage.(*tg.WebPage); ok && !strings.Contains(m.Message, page.URL) && !strings.Contains(m.Message, page.DisplayURL) {
+			out.Links = append(out.Links, engine.TextLink{URL: page.URL})
+		}
 	}
 	switch markup := m.ReplyMarkup.(type) {
 	case *tg.ReplyInlineMarkup:

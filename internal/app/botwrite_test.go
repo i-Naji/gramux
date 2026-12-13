@@ -30,6 +30,8 @@ type fakeBotWriter struct {
 	after    func() // runs after each message
 	// fail, when set, is asked what comes of the n-th message.
 	fail func(n int, id int64, text string) error
+	// editErr is what each edit answers.
+	editErr error
 }
 
 func (f *fakeBotWriter) SendTo(_ context.Context, a engine.Account, chat string, id int64, text string, o engine.SendOptions) (int, error) {
@@ -62,7 +64,7 @@ func (f *fakeBotWriter) BotEdit(_ context.Context, _ engine.Account, _ string, _
 	defer f.mu.Unlock()
 	f.edited, f.editText = b, text
 	f.edits = append(f.edits, text)
-	return nil
+	return f.editErr
 }
 func (f *fakeBotWriter) DeleteMessages(_ context.Context, _ engine.Account, _ string, ids []int) error {
 	f.mu.Lock()

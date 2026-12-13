@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,7 +32,7 @@ func (m *managed) Admin(_ context.Context, _ engine.Account, op engine.AdminOp) 
 func TestACreationWithoutAnAnswerIsUncertain(t *testing.T) {
 	for _, op := range []engine.AdminOp{{Op: "group_create", Kind: "supergroup", Title: "x"}, {Op: "topic_create", Chat: "chat:601", Title: "x"},
 		{Op: "folder_create", Title: "x", Chats: []string{"user:501"}}, {Op: "invite_create", Chat: "chat:601"}, {Op: "sticker_send", Chat: "chat:601", Set: "s"},
-		{Op: "story_post", Data: "eA==", Name: "a.jpg"}, {Op: "kick", Chat: "chat:601", User: "user:502"}} {
+		{Op: "story_post", Data: "eA==", Name: "a.jpg"}} {
 		w := sendWorld(t)
 		m := &managed{Engine: w.eng, do: func(int, engine.AdminOp) (engine.AdminResult, error) { return engine.AdminResult{}, errReset }}
 		w.svc.Chats = m
@@ -202,5 +203,120 @@ func TestTheCardOfAJoinWithoutAnAnswerIsUncertain(t *testing.T) {
 	w.svc.HandlePress(ctx, cardBot, cardPress(t, f, true))
 	if r, _ := w.svc.Approvals.Get(ctx, res.ApprovalID); r.State != approval.Uncertain || strings.Contains(f.editText, "and done") {
 		t.Errorf("%s, the card %q", r.State, f.editText)
+	}
+}
+
+// A ban whose answer was lost may stand. Its end is tried all the same, and
+// what is told speaks of it.
+func TestAKickWhoseBanHadNoAnswerIsFinished(t *testing.T) {
+	for name, c := range map[string]struct {
+		unban engine.AdminResult
+		err   error
+		state string
+		note  string
+	}{
+		"the ban stood, and was ended":  {engine.AdminResult{Done: "unban"}, nil, "done", "ban"},
+		"they are still in":             {engine.AdminResult{Done: engine.StillMember}, nil, "", "still in the chat"},
+		"its end has no answer, either": {engine.AdminResult{}, errReset, "uncertain", "may be banned"},
+	} {
+		w := sendWorld(t)
+		m := &managed{Engine: w.eng}
+		m.do = func(_ int, op engine.AdminOp) (engine.AdminResult, error) {
+			if op.Op == "kick" {
+				return engine.AdminResult{}, errReset
+			}
+			if !op.OwnBan {
+				t.Error("it would end anyone's ban")
+			}
+			return c.unban, c.err
+		}
+		w.svc.Chats = m
+		w.svc.Pause = func(context.Context, time.Duration) error { return nil }
+		res, err := w.svc.Admin(w.as(admin), admin, "U1", kick)
+		told := res.Note
+		if err != nil {
+			told = err.Error()
+		}
+		if res.State != c.state || !strings.Contains(told, c.note) || len(m.ops) < 2 {
+			t.Errorf("%s: %+v %v, asked %v", name, res, err, m.ops)
+		}
+	}
+}
+
+// Two that ask again at once send one more request, not two.
+func TestAskingToJoinAgainTwiceSendsOneMore(t *testing.T) {
+	w := newWorld(t)
+	w.svc.Research = w.eng
+	w.eng.LoseNextJoin()
+	if res, err := w.svc.Join(w.as(joiner), joiner, "U1", "+invC", false); err != nil || res.State != "uncertain" {
+		t.Fatal(res, err)
+	}
+	// Both have looked before either asks.
+	var looked, all sync.WaitGroup
+	looked.Add(2)
+	w.svc.Research = lookedFirst{w.eng, &looked}
+	caller := w.as(joiner)
+	for range 2 {
+		all.Go(func() {
+			if res, err := w.svc.Join(caller, joiner, "U1", "+invC", true); err != nil || res.State != "requested" {
+				t.Errorf("%+v %v", res, err)
+			}
+		})
+	}
+	all.Wait()
+	if n := w.eng.Calls["join_request:C"]; n != 1 {
+		t.Errorf("%d requests beside the lost one", n)
+	}
+}
+
+type lookedFirst struct {
+	*fake.Engine
+	looked *sync.WaitGroup
+}
+
+func (l lookedFirst) Membership(ctx context.Context, a engine.Account, peer string) (engine.Membership, error) {
+	m, err := l.Engine.Membership(ctx, a, peer)
+	l.looked.Done()
+	l.looked.Wait()
+	return m, err
+}
+
+// A refusal of Telegram's is the end of it for a job.
+func TestAJobReportsASourceItMayNotJoin(t *testing.T) {
+	for _, kind := range []error{engine.ErrNotFound, engine.ErrRejected, engine.ErrDenied} {
+		w := newWorld(t)
+		w.eng.FailOnce("join", &engine.Refusal{Kind: kind, Reason: "INVITE_HASH_INVALID"})
+		req := w.base()
+		req.Sources = []string{"+invC", "+invB"}
+		job := w.start(owner, req)
+		w.drain()
+		if got := w.status(owner, job.ID); got.State != "done" || got.Sources[0].Reason != "denied" || got.Sources[1].State != "complete" {
+			t.Errorf("%v: %s, %+v", kind, got.State, got.Sources)
+		}
+	}
+}
+
+// One status message stands, also when an edit has no answer.
+func TestAStatusIsSentAnewOnlyWhenItsMessageIsGone(t *testing.T) {
+	for name, c := range map[string]struct {
+		err   error
+		sends int
+		code  string
+	}{
+		"no answer":     {errReset, 1, "internal"},
+		"a flood wait":  {engine.FloodWait{Wait: time.Second}, 1, "flood_wait"},
+		"it is gone":    {&engine.Refusal{Kind: engine.ErrNotFound, Reason: "MESSAGE_ID_INVALID"}, 2, "ok"},
+		"it is too old": {&engine.Refusal{Kind: engine.ErrRejected, Reason: "MESSAGE_EDIT_TIME_EXPIRED"}, 2, "ok"},
+		"the same text": {&engine.Refusal{Kind: engine.ErrRejected, Reason: "MESSAGE_NOT_MODIFIED"}, 1, "ok"},
+	} {
+		w, f := ownerWorld(t)
+		in := app.StatusRequest{Key: "job", Text: "working"}
+		if _, err := w.svc.OwnerStatus(w.as(agentWithOwner), agentWithOwner, in); err != nil {
+			t.Fatal(err)
+		}
+		f.editErr = c.err
+		if _, err := w.svc.OwnerStatus(w.as(agentWithOwner), agentWithOwner, in); app.Code(err) != c.code || f.sends != c.sends {
+			t.Errorf("%s: %v, %d messages", name, err, f.sends)
+		}
 	}
 }

@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -17,6 +20,7 @@ import (
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/approval"
 	"github.com/i-Naji/gramux/internal/config"
+	"github.com/i-Naji/gramux/internal/configfile"
 	"github.com/i-Naji/gramux/internal/jobs"
 	"github.com/i-Naji/gramux/internal/oauth"
 )
@@ -343,4 +347,155 @@ func TestAHangUpSignalReloads(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+func TestAReloadSaysWhatBecameOfRemoteClientsAndLists(t *testing.T) {
+	all := ownerAccess + "," + readerOne + "," + readerTwo
+	s := serving(t, settings{tokens: all, offered: `"one","two"`})
+	one, _ := s.inst.svc.Authority.Authenticate("gmx_one")
+	if _, err := s.inst.db.Exec(`INSERT INTO oauth_token (hash, kind, client, access, expires, family, access_credential, grant_digest)
+		VALUES ('a', 'access', 'c', 'one', ?1, 'f', ?2, ?3), ('r', 'refresh', 'c', 'one', ?1, 'f', ?2, ?3)`, time.Now().Add(time.Hour).Unix(), one.Credential, app.GrantDigest(one.Grant)); err != nil {
+		t.Fatal(err)
+	}
+	s.write(t, settings{tokens: all, offered: `"two"`, elicit: `"one"`})
+	if status, r, raw := s.reload(t, "gmx_owner"); status != 200 || r.Clients != 1 || !slices.Equal(r.Lists, []string{"approvals.elicit", "oauth.accesses"}) || len(r.Changed) != 0 {
+		t.Errorf("%d %s", status, raw)
+	}
+	if _, r, raw := s.reload(t, "gmx_owner"); r.Clients != 0 || len(r.Lists) != 0 {
+		t.Errorf("the same file again: %s", raw)
+	}
+}
+
+// The owner of one tenant is not told the names of another's accesses.
+func TestAReloadNamesOnlyTheAccessesOfTheCallersTenant(t *testing.T) {
+	for tenant, want := range map[string]int{"A": 0, "B": 1} {
+		svc := &app.Service{Reload: func(context.Context) (app.Reloaded, error) {
+			return app.Reloaded{Added: []string{"A/x"}, Changed: []string{"A/y"}, Removed: []string{"A/z", "B/w"}}, nil
+		}}
+		r, err := svc.ReloadAccesses(t.Context(), app.Grant{Tenant: tenant, Scopes: []string{app.ScopeAccounts}})
+		raw, _ := json.Marshal(r)
+		other := map[string]string{"A": "B/", "B": "A/"}[tenant]
+		if err != nil || strings.Contains(string(raw), other) || r.Elsewhere != 1+2*want {
+			t.Errorf("%s is told %s %v", tenant, raw, err)
+		}
+	}
+}
+
+func TestTheOwnerLetsRemoteClientsIn(t *testing.T) {
+	s := serving(t, settings{tokens: ownerAccess + "," + readerOne, offered: `"one"`})
+	register := func() int {
+		t.Helper()
+		res, err := http.Post(s.srv.URL+"/oauth/register", "application/json", strings.NewReader(`{"redirect_uris":["https://claude.ai/cb"]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		return res.StatusCode
+	}
+	if got := register(); got != 403 {
+		t.Errorf("a service that was just started: %d", got)
+	}
+	for _, c := range []struct {
+		token, path, body string
+		want, register    int
+	}{
+		{"gmx_one", "/admin/oauth/open", `{}`, 403, 403}, {"gmx_nobody", "/admin/oauth/open", `{}`, 401, 403},
+		{"gmx_owner", "/admin/oauth/open", `{"minutes":61}`, 400, 403}, {"gmx_owner", "/admin/oauth/open", `{"minutes":-1}`, 400, 403},
+		{"gmx_owner", "/admin/oauth/open", `{}`, 200, 201}, {"gmx_one", "/admin/oauth/close", ``, 403, 201}, {"gmx_owner", "/admin/oauth/close", ``, 200, 403},
+		{"gmx_owner", "/admin/oauth/open", `{"minutes":60}`, 200, 201},
+	} {
+		res := s.post(t, c.token, c.path, "", c.body)
+		raw, _ := io.ReadAll(res.Body)
+		if res.StatusCode != c.want || register() != c.register {
+			t.Errorf("%s with %s%s: %d %s, then registering %d", c.token, c.path, c.body, res.StatusCode, raw, register())
+		}
+	}
+
+	// The command, with the owner's token file beside the configuration.
+	raw, err := os.ReadFile(s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.path, []byte(strings.Replace(string(raw), "127.0.0.1:0", strings.TrimPrefix(s.srv.URL, "http://"), 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) (string, error) {
+		var out strings.Builder
+		err := run(t.Context(), append(args, "--config", s.path), &out, func(string) string { return "" })
+		return out.String(), err
+	}
+	if out, err := run("oauth", "open"); err == nil || !strings.Contains(err.Error(), "owner") {
+		t.Errorf("without the owner's token: %s %v", out, err)
+	}
+	file, err := configfile.TokenPath(s.path, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o700), os.WriteFile(file, []byte("gmx_owner\n"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run("oauth", "close"); err != nil || register() != 403 {
+		t.Errorf("close: %s %v", out, err)
+	}
+	if out, err := run("oauth", "open", "--minutes", "5"); err != nil || !strings.Contains(out, "until") || register() != 201 {
+		t.Errorf("open: %s %v", out, err)
+	}
+	for _, args := range [][]string{{"oauth", "open", "--minutes", "0"}, {"oauth", "open", "--minutes", "61"}} {
+		if out, err := run(args...); err == nil {
+			t.Errorf("%v: %s", args, out)
+		}
+	}
+}
+
+// The owner of another tenant than the one that offers accesses does not open.
+func TestOnlyTheTenantThatOffersLetsClientsIn(t *testing.T) {
+	gate := &door{}
+	svc := &app.Service{OAuthDoor: gate, OAuthTenant: func() string { return "A" }}
+	owner := app.Grant{Name: "owner", Tenant: "B", Scopes: []string{app.ScopeAccounts}}
+	if _, err := svc.OpenOAuth(t.Context(), owner, 10); !errors.Is(err, app.ErrForbidden) || gate.opened != 0 {
+		t.Errorf("%v", err)
+	}
+	owner.Tenant = "A"
+	if _, err := svc.OpenOAuth(t.Context(), owner, 0); err != nil || gate.opened != 10*time.Minute {
+		t.Errorf("%v %v", err, gate.opened)
+	}
+	if _, err := (&app.Service{}).OpenOAuth(t.Context(), owner, 10); !errors.Is(err, app.ErrUnsupported) {
+		t.Errorf("without the oauth block: %v", err)
+	}
+}
+
+type door struct{ opened time.Duration }
+
+func (d *door) Open(t time.Duration) time.Time { d.opened = t; return time.Time{} }
+func (d *door) Shut()                          { d.opened = 0 }
+
+// A terminal that is closed during the start, or during an upgrade, sends the
+// signal before anything is served. It must not end the process.
+func TestAHangUpDuringTheStartIsSurvived(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("there is no such signal")
+	}
+	path, _ := writeConfig(t, config.EngineGotd)
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := false
+	err = serve(t.Context(), cfg, func(string) string { // asked for the credentials, early in the start
+		if !asked {
+			asked = true
+			me, err := os.FindProcess(os.Getpid())
+			if err == nil {
+				err = me.Signal(syscall.SIGHUP)
+			}
+			if err != nil {
+				t.Error(err)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		return ""
+	}, slog.New(slog.DiscardHandler), nil)
+	if !asked || err == nil || !strings.Contains(err.Error(), "TELEGRAM_API_ID") {
+		t.Errorf("asked %v: %v", asked, err)
+	}
 }

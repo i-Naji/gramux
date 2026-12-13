@@ -174,23 +174,23 @@ func (s *Service) savedCards(ctx context.Context) (map[int64][]approval.Request,
 	return cards, nil
 }
 
-// turns lets one at a time work in a person's Saved Messages. The service goes
-// by Telegram user here as well.
-type turns struct {
+// turns lets one at a time work for a key: in a person's Saved Messages, by
+// their Telegram user, or at the cards of an access, by its credential.
+type turns[K comparable] struct {
 	mu   sync.Mutex
-	held map[int64]chan struct{}
+	held map[K]chan struct{}
 }
 
-// take waits for the person's turn until ctx ends, and returns what ends it.
-func (t *turns) take(ctx context.Context, user int64) (release func(), err error) {
+// take waits for the key's turn until ctx ends, and returns what ends it.
+func (t *turns[K]) take(ctx context.Context, key K) (release func(), err error) {
 	t.mu.Lock()
 	if t.held == nil {
-		t.held = map[int64]chan struct{}{}
+		t.held = map[K]chan struct{}{}
 	}
-	turn := t.held[user]
+	turn := t.held[key]
 	if turn == nil {
 		turn = make(chan struct{}, 1)
-		t.held[user] = turn
+		t.held[key] = turn
 	}
 	t.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -270,21 +270,24 @@ func sentNow(at time.Time, ids ...int) []int {
 const answersPage = 100
 
 // readAnswers looks in Saved Messages for the owner's answers to the cards that
-// wait there.
-func (s *Service) readAnswers(ctx context.Context) {
+// wait there. all is false when some may be unread.
+func (s *Service) readAnswers(ctx context.Context) (all bool) {
 	cards, err := s.savedCards(ctx)
 	if err != nil {
 		s.logWarn("approval cards not read", "err", err)
-		return
+		return false
 	}
+	all = true
 	for _, user := range slices.Sorted(maps.Keys(cards)) {
 		for more := true; more; {
 			if more, err = s.readPage(ctx, user); err != nil {
 				s.logWarn("approval replies not read", "account", cards[user][0].CardAccount, "err", err)
+				all = false
 				break
 			}
 		}
 	}
+	return all
 }
 
 // answer is the owner's reply to a card.
@@ -292,6 +295,7 @@ type answer struct {
 	request approval.Request
 	message int
 	yes     bool
+	at      time.Time // when they wrote it
 }
 
 // readPage acts on the answers among the next messages of a person, and moves
@@ -305,9 +309,11 @@ func (s *Service) readPage(ctx context.Context, user int64) (more bool, err erro
 	}
 	// Outside of the turn: what is approved may go to the same chat.
 	for _, x := range answers {
-		if err := s.decide(ctx, x.request, x.yes); err != nil {
+		carry, err := s.decide(ctx, x.request, x.yes, x.at)
+		if err != nil {
 			return false, err
 		}
+		s.beside(carry)
 		if err := s.Approvals.SetAnswersRead(ctx, user, x.message); err != nil {
 			return false, err
 		}
@@ -381,7 +387,7 @@ func (s *Service) nextAnswers(ctx context.Context, user int64) (answers []answer
 			s.logWarn("a reply to an approval card is the service's own and does not count", "approval", r.ID, "message", m.ID)
 			continue
 		}
-		answers = append(answers, answer{r, m.ID, yesWords[word]})
+		answers = append(answers, answer{r, m.ID, yesWords[word], m.Date})
 	}
 	return answers, last, len(page) >= answersPage, nil
 }

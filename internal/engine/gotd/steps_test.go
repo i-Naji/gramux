@@ -1,6 +1,7 @@
 package gotd_test
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"slices"
@@ -8,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/gotd/td/bin"
 	"github.com/gotd/td/tg"
 
 	"github.com/i-Naji/gramux/internal/engine"
@@ -267,15 +269,13 @@ func TestAnUncertainJoinWaitsForAPerson(t *testing.T) {
 				t.Errorf("%s: again %v %v, %d requests", ref, o, err, requests())
 			}
 		}
-		if err := l.Engine.ForgetJoin(ctx, t1, ref); err != nil {
-			t.Fatal(err)
+		// What it was when the person looked has to be what it is.
+		if o, err := l.Engine.JoinAgain(ctx, t1, peer, engine.Pending); err != nil || o != engine.Unanswered || requests() != 1 {
+			t.Errorf("%s: after another state: %v %v, %d requests", ref, o, err, requests())
 		}
-		if m, err := l.Engine.Membership(ctx, t1, peer); err != nil || m != engine.NotMember {
-			t.Errorf("%s: after a reset: %v %v", ref, m, err)
-		}
-		p, _, _ := l.Store.Peer(ctx, l.UserIDs[t1], ref)
-		if p.Join != state.JoinNone {
-			t.Errorf("%s is still %q", ref, p.Join)
+		_, _ = l.Engine.JoinAgain(ctx, t1, peer, engine.JoinUnknown)
+		if requests() != 2 {
+			t.Errorf("%s: asked again by a person: %d requests", ref, requests())
 		}
 	}
 }
@@ -306,5 +306,136 @@ func TestAJoinKeepsItsStateOnRecord(t *testing.T) {
 	}
 	if !strings.HasPrefix(peer, "+") {
 		t.Error(peer)
+	}
+}
+
+// lateInvite holds the first answer to a look at an invite link back.
+type lateInvite struct {
+	next             tg.Invoker
+	once             sync.Once
+	entered, release chan struct{}
+}
+
+func (h *lateInvite) Invoke(ctx context.Context, in bin.Encoder, out bin.Decoder) error {
+	err := h.next.Invoke(ctx, in, out)
+	if _, ok := in.(*tg.MessagesCheckChatInviteRequest); ok {
+		h.once.Do(func() { close(h.entered); <-h.release })
+	}
+	return err
+}
+
+// Two can name a channel that nobody named before. The look of the one that is
+// answered late says nothing of the request that the other one sent.
+func TestALateLookDoesNotForgetAJoin(t *testing.T) {
+	l, srv := joinLane(t)
+	h := &lateInvite{next: l.Client(t1).API.Invoker(), entered: make(chan struct{}), release: make(chan struct{})}
+	slow := gotd.New(&gotd.Client{Account: t1, UserID: l.UserIDs[t1], API: tg.NewClient(h), Store: l.Store, PageSize: 100})
+	done := make(chan error, 1)
+	go func() { _, err := slow.Resolve(ctx, t1, "+invC"); done <- err }()
+	<-h.entered
+	if o, err := l.Engine.Join(ctx, t1, resolve(t, l, "+invC")); err != nil || o != engine.Requested {
+		t.Fatal(o, err)
+	}
+	close(h.release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if m, err := l.Engine.Membership(ctx, t1, "+invC"); err != nil || m != engine.Pending {
+		t.Errorf("membership: %v %v", m, err)
+	}
+	if o, err := l.Engine.Join(ctx, t1, "+invC"); err != nil || o != engine.Requested || srv.Calls()["join_request:C"] != 1 {
+		t.Errorf("%v %v, %d requests", o, err, srv.Calls()["join_request:C"])
+	}
+}
+
+// aliased is a channel that one access named by a private link first, and
+// another one by its handle. The account is not in it.
+func aliased(t *testing.T) (*script.Lane, *script.Server) {
+	t.Helper()
+	l, srv := joinLane(t)
+	resolve(t, l, "@a_channel")
+	p, _, _ := l.Store.Peer(ctx, l.UserIDs[t1], "@a_channel")
+	hash, _, _ := l.Store.GetChannelAccessHash(ctx, l.UserIDs[t1], p.ChannelID)
+	if _, err := l.DB.Exec(`DELETE FROM peer`); err != nil {
+		t.Fatal(err)
+	}
+	script.Answer(srv, func(*tg.MessagesCheckChatInviteRequest) (*tg.ChatInviteAlready, error) {
+		return &tg.ChatInviteAlready{Chat: &tg.Channel{ID: p.ChannelID, AccessHash: hash, Title: "A", Photo: &tg.ChatPhotoEmpty{}}}, nil
+	})
+	if got := resolve(t, l, "+linkOfAnotherAccess"); got != "+linkOfAnotherAccess" {
+		t.Fatal(got)
+	}
+	if _, err := l.Store.SetJoin(ctx, l.UserIDs[t1], "+linkOfAnotherAccess", state.JoinNone); err != nil {
+		t.Fatal(err)
+	}
+	return l, srv
+}
+
+// An invite link lets anyone in. Who named the channel by another name is not
+// told it, and joins by the name that was given.
+func TestAChannelIsCalledAndJoinedByTheNameThatWasAsked(t *testing.T) {
+	l, srv := aliased(t)
+	if got := resolve(t, l, "@a_channel"); got != "@a_channel" {
+		t.Errorf("who asked for @a_channel is told %s", got)
+	}
+	if got := resolve(t, l, "+myLink"); got != "+myLink" {
+		t.Errorf("who asked for +myLink is told %s", got)
+	}
+	if _, err := l.Store.SetJoin(ctx, l.UserIDs[t1], "@a_channel", state.JoinNone); err != nil {
+		t.Fatal(err)
+	}
+	// A forward in another source is found under the name that the record has:
+	// which of the caller's own names that is can be asked.
+	one, err := l.Engine.Record(ctx, t1, "@a_channel")
+	two, err2 := l.Engine.Record(ctx, t1, "+linkOfAnotherAccess")
+	if err != nil || err2 != nil || one != two {
+		t.Errorf("not one channel: %s %v, %s %v", one, err, two, err2)
+	}
+	var links []string
+	script.Answer(srv, func(req *tg.MessagesImportChatInviteRequest) (*tg.MessagesChatInviteJoinResultOk, error) {
+		links = append(links, req.Hash)
+		return nil, script.Refusal(400, "INVITE_HASH_EXPIRED")
+	})
+	if _, err := l.Engine.Join(ctx, t1, "+myLink"); err == nil || !slices.Equal(links, []string{"myLink"}) {
+		t.Errorf("by a link of one's own: %v, asked with %v", err, links)
+	}
+	if o, err := l.Engine.Join(ctx, t1, "@a_channel"); err != nil || o != engine.Joined || len(links) != 1 {
+		t.Errorf("by its handle: %v %v, asked with %v", o, err, links)
+	}
+}
+
+// The end of a kick is the end of its own ban. One that an admin set meanwhile
+// stands.
+func TestAKickEndsOnlyItsOwnBan(t *testing.T) {
+	rights := tg.ChatBannedRights{ViewMessages: true}
+	for name, c := range map[string]struct {
+		who  func(me int64) (tg.ChannelParticipantClass, error)
+		ends bool
+		done string
+		fail bool
+	}{
+		"its own ban": {func(me int64) (tg.ChannelParticipantClass, error) {
+			return &tg.ChannelParticipantBanned{Peer: &tg.PeerUser{UserID: 502}, KickedBy: me, BannedRights: rights}, nil
+		}, true, "unban", false},
+		"an admin's ban": {func(int64) (tg.ChannelParticipantClass, error) {
+			return &tg.ChannelParticipantBanned{Peer: &tg.PeerUser{UserID: 502}, KickedBy: 77, BannedRights: rights}, nil
+		}, false, "unban", false},
+		"no ban and not in it": {func(int64) (tg.ChannelParticipantClass, error) {
+			return nil, script.Refusal(400, "USER_NOT_PARTICIPANT")
+		}, false, "unban", false},
+		"still in it":     {func(int64) (tg.ChannelParticipantClass, error) { return &tg.ChannelParticipant{UserID: 502}, nil }, false, engine.StillMember, false},
+		"nobody can tell": {func(int64) (tg.ChannelParticipantClass, error) { return nil, errCut }, false, "", true},
+	} {
+		l, srv := listedLane(t)
+		unbans := 0
+		script.Answer(srv, func(*tg.ChannelsEditBannedRequest) (*tg.Updates, error) { unbans++; return &tg.Updates{}, nil })
+		script.Answer(srv, func(*tg.ChannelsGetParticipantRequest) (*tg.ChannelsChannelParticipant, error) {
+			p, err := c.who(l.UserIDs[t1])
+			return &tg.ChannelsChannelParticipant{Participant: p}, err
+		})
+		res, err := l.Engine.Admin(ctx, t1, engine.AdminOp{Op: "unban", OwnBan: true, Chat: "channel:701", User: "user:502"})
+		if (err != nil) != c.fail || !c.fail && res.Done != c.done || (unbans == 1) != c.ends {
+			t.Errorf("%s: %+v %v, %d unbans", name, res, err, unbans)
+		}
 	}
 }

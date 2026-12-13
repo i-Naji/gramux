@@ -67,6 +67,7 @@ func newWorld(t *testing.T) *world {
 			w.choices[r.ID] = choices
 			return nil
 		}}
+	w.srv.Open(100 * 365 * 24 * time.Hour) // new clients are let in, unless a test is about that
 	w.http = httptest.NewServer(w.srv.Handler())
 	t.Cleanup(w.http.Close)
 	return w

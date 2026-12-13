@@ -170,6 +170,15 @@ func New(svc *app.Service, auth app.Authority, mcp http.Handler, store Pinger) h
 		}
 		return svc.ReloadAccesses(r.Context(), g)
 	})
+	// Letting new remote clients in.
+	post(rt, "/admin/oauth/open", func(r *http.Request, g app.Grant, b struct {
+		Minutes int `json:"minutes"`
+	}) (any, error) {
+		return svc.OpenOAuth(r.Context(), g, b.Minutes)
+	})
+	post(rt, "/admin/oauth/close", func(r *http.Request, g app.Grant, _ none) (any, error) {
+		return svc.CloseOAuth(r.Context(), g)
+	})
 	for _, path := range []string{"/admin/accounts", "/admin/accounts/{account}", "/admin/stats"} {
 		rt.mux.HandleFunc("GET "+path, rt.with(func(w http.ResponseWriter, r *http.Request, g app.Grant) {
 			if !g.Can(app.ScopeAccounts) {

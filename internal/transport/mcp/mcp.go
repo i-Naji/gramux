@@ -4,6 +4,7 @@ package mcpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -397,9 +398,10 @@ func (h *Handler) Close() { h.sessions.close() }
 
 // EndLeftBehind ends the sessions, with their streams, of callers whose access
 // is gone or changed, and returns how many. Run it after the accesses were
-// replaced.
+// replaced. One whose access cannot be looked up stays: each of its requests is
+// checked by itself.
 func (h *Handler) EndLeftBehind(ctx context.Context) int {
-	return h.sessions.closeWhere(func(p app.Principal) bool { return h.stands(ctx, p) != nil })
+	return h.sessions.closeWhere(func(p app.Principal) bool { return errors.Is(h.stands(ctx, p), app.ErrAccessEnded) })
 }
 
 func newHandler(svc *app.Service, idle time.Duration) *Handler {

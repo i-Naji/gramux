@@ -91,6 +91,9 @@ func (s *Service) InlineSend(ctx context.Context, g Grant, account, chat string,
 	}
 	c.on(nil, in.ReplyTo)
 	in.Bot = c.bot
+	request := in
+	request.IdempotencyKey = ""
+	c.entry, c.sendAt = entry{"inline", in.IdempotencyKey, request}, in.SendAt
 	fields, text, err := s.inlineChoice(ctx, c, in)
 	if err != nil {
 		return ActionResult{}, err
@@ -99,9 +102,7 @@ func (s *Service) InlineSend(ctx context.Context, g Grant, account, chat string,
 	if err != nil || parked != nil {
 		return parkedAction(c, parked), err
 	}
-	request := in
-	request.IdempotencyKey = ""
-	return s.journaled(ctx, c, write{kind: "inline", key: in.IdempotencyKey, fields: request, result: ActionResult{ScheduledFor: in.SendAt},
+	return s.journaled(ctx, c, write{result: ActionResult{ScheduledFor: in.SendAt},
 		send: func(ctx context.Context, id int64, _ message) (sent ActionResult, err error) {
 			return sent, s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
 				sent.MessageID, err = s.Chats.SendInline(ctx, c.a, chat, id, c.bot, in.Query, in.ResultID, in.Title, fields.Content, o)
@@ -115,9 +116,7 @@ func (s *Service) InlineSend(ctx context.Context, g Grant, account, chat string,
 // something else under the same name by then.
 func (s *Service) inlineChoice(ctx context.Context, c *call, in InlineSendRequest) (inlineFields, string, error) {
 	fields := inlineFields{InlineSendRequest: in}
-	_, carrying := approvedFrom(ctx)
-	bot, err := s.untouchable(ctx, c)
-	if err != nil || !carrying && !s.waits(c, bot) {
+	if held, err := s.goesByOwner(ctx, c); err != nil || !held {
 		return fields, "", err
 	}
 	page, err := s.Chats.InlineQuery(ctx, c.a, c.target, c.bot, in.Query, "")
@@ -130,7 +129,7 @@ func (s *Service) inlineChoice(ctx context.Context, c *call, in InlineSendReques
 	for _, r := range page.Results {
 		if r.ID == in.ResultID && r.Title == in.Title {
 			fields.Content = r.Digest
-			return fields, "\n" + shown(r), nil
+			return fields, "\nwhat the bot offers:\n" + linkFacts(r.Links, r.Buttons) + shown(r), nil
 		}
 	}
 	return fields, "", fmt.Errorf("%w: %s does not offer the result %q titled %q", engine.ErrNotSent, c.bot, in.ResultID, in.Title)

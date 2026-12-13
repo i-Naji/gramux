@@ -79,6 +79,10 @@ func (p Part) Over() bool { return p.State == Sent || p.State == NoReceipt }
 // good: its key must not be new again.
 const Kept = 30 * 24 * time.Hour
 
+// AnswerKept is how long Telegram is trusted to know an identifier again. After
+// that a second request could make a second message, so there is none.
+const AnswerKept = 24 * time.Hour
+
 // Store keeps actions in the service database. One process has the database,
 // and one Store of it the journal.
 type Store struct {
@@ -153,8 +157,20 @@ func (s *Store) prune(ctx context.Context) error {
 		return nil
 	}
 	return s.inTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM bot_action WHERE created_at < ? AND (state IN (?, ?) OR attempted_at = 0)`,
+		if _, err := tx.ExecContext(ctx, `DELETE FROM bot_action WHERE max(created_at, finished_at) < ? AND (state IN (?, ?) OR attempted_at = 0)`,
 			now.Add(-s.retention).Unix(), Done, Refused); err != nil {
+			return err
+		}
+		// A request without an answer is not sent again after AnswerKept, so
+		// what it would have sent is not needed any more. What stopped between
+		// two messages can still go on.
+		if _, err := tx.ExecContext(ctx, `UPDATE bot_action SET state = ?1, finished_at = ?2 WHERE state = ?3 AND attempted_at <> 0
+			AND (EXISTS (SELECT 1 FROM action_part p WHERE p.action_id = id AND p.state = ?4 AND p.attempted_at < ?5)
+				OR attempted_at < ?5 AND NOT EXISTS (SELECT 1 FROM action_part p WHERE p.action_id = id))`,
+			Uncertain, now.Unix(), Reserved, Attempted, now.Add(-AnswerKept).Unix()); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE action_part SET body = '' WHERE body <> '' AND action_id IN (SELECT id FROM bot_action WHERE state = ?)`, Uncertain); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `DELETE FROM action_part WHERE NOT EXISTS (SELECT 1 FROM bot_action a WHERE a.id = action_id)`)
@@ -180,6 +196,42 @@ func (s *Store) Known(ctx context.Context, tenant, account, caller, key string) 
 	err = s.db.QueryRowContext(ctx, `SELECT count(*) > 0 FROM bot_action
 		WHERE tenant = ? AND account = ? AND caller = ? AND idem_key <> '' AND idem_key = ? AND state <> ?`, tenant, account, caller, key, Refused).Scan(&known)
 	return known, err
+}
+
+// Over reports whether the key of a request has its outcome: the action is done,
+// or nobody will know any more. request gives the canonical request, and is
+// asked only if the key was used. A key that names a different request answers
+// jobs.ErrKeyReused.
+func (s *Store) Over(ctx context.Context, n New, request func() ([]byte, error)) (bool, error) {
+	a, bot, stored, _, err := find(ctx, s.db, `tenant = ? AND account = ? AND caller = ? AND idem_key <> '' AND idem_key = ?`, n.Tenant, n.Account, n.Caller, n.Key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if n.Request, err = request(); err != nil {
+		return false, err
+	}
+	if !n.names(a, bot, stored) {
+		return false, jobs.ErrKeyReused
+	}
+	return a.State == Done || a.State == Uncertain, nil
+}
+
+// hash is the digest of a request as it is stored.
+func (n New) hash() string {
+	sum := sha256.Sum256(append([]byte(n.Kind+"\x00"+n.Bot+"\x00"), n.Request...))
+	return "v2:" + hex.EncodeToString(sum[:])
+}
+
+// names reports whether a stored action is of this request. Of one from before
+// database version 8 it can tell only the kind and the target.
+func (n New) names(a Action, bot, stored string) bool {
+	if strings.HasPrefix(stored, oldForm) {
+		return a.Kind == n.Kind && bot == n.Bot
+	}
+	return stored == n.hash()
 }
 
 // querier is a database or a transaction.
@@ -282,8 +334,7 @@ func (s *Store) Begin(ctx context.Context, n New) (_ *Held, err error) {
 	}
 	id := hex.EncodeToString(raw[:16])
 	random := int64(binary.BigEndian.Uint64(raw[16:]) >> 1)
-	sum := sha256.Sum256(append([]byte(n.Kind+"\x00"+n.Bot+"\x00"), n.Request...))
-	hash := "v2:" + hex.EncodeToString(sum[:])
+	hash := n.hash()
 	release, err := s.lock(ctx, n)
 	if err != nil {
 		return nil, err
@@ -309,9 +360,7 @@ func (s *Store) Begin(ctx context.Context, n New) (_ *Held, err error) {
 			return err
 		case err != nil:
 			return err
-		case strings.HasPrefix(stored, oldForm) && a.Kind == n.Kind && bot == n.Bot:
-			// Whether it is the same request cannot be told any more.
-		case stored != hash:
+		case !n.names(a, bot, stored):
 			return jobs.ErrKeyReused
 		}
 		if a.State != Refused {

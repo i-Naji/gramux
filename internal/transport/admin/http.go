@@ -62,6 +62,8 @@ var statuses = map[string]int{
 	"limited":               http.StatusTooManyRequests,
 	"unsupported":           http.StatusNotImplemented,
 	"partly_sent":           http.StatusConflict,
+	"too_many_waiting":      http.StatusTooManyRequests,
+	"cap_reached":           http.StatusTooManyRequests,
 	"not_sent":              http.StatusServiceUnavailable,
 	"unavailable":           http.StatusServiceUnavailable,
 	"loading":               http.StatusServiceUnavailable,

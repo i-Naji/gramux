@@ -33,7 +33,7 @@ const (
 	AlreadyMember
 	Requested // sent, approval pending
 	// Unanswered: an earlier request had no answer, so none was sent now. See
-	// Research.ForgetJoin.
+	// Research.JoinAgain.
 	Unanswered
 )
 
@@ -154,6 +154,17 @@ type ChatMessage struct {
 	ReplyPreview string `json:"reply_preview,omitempty"`
 	// Poll is the poll a message carries, with its results so far.
 	Poll *Poll `json:"poll,omitempty"`
+	// Links are where parts of the text lead that do not say so.
+	Links []TextLink `json:"-"`
+	// Digest, from MessagesByID, stands for all that a forward would carry.
+	Digest string `json:"-"`
+}
+
+// TextLink is a part of a text that opens an address when it is touched. Text
+// is empty for a preview that is shown under the message.
+type TextLink struct {
+	Text string
+	URL  string
 }
 
 // Poll is a poll and how it stands.
@@ -626,6 +637,9 @@ type InlineResult struct {
 	Description string `json:"description,omitempty"`
 	URL         string `json:"url,omitempty"`
 	Text        string `json:"text,omitempty"` // of the message it would send
+	// Links and Buttons are those of that message.
+	Links   []TextLink `json:"-"`
+	Buttons [][]Button `json:"-"`
 	// Digest stands for all that it would send.
 	Digest string `json:"-"`
 }
@@ -741,6 +755,9 @@ type AdminOp struct {
 	Data string   `json:"data,omitempty"`
 	Name string   `json:"name,omitempty"`
 	File *OutFile `json:"-"`
+	// OwnBan makes unban end only a ban by the account itself, and look first.
+	// It is for the end of a kick, and not for a caller to say.
+	OwnBan bool `json:"-"`
 }
 
 // AdminItem is one entry of what an admin operation lists.
@@ -752,6 +769,14 @@ type AdminItem struct {
 	Date     time.Time `json:"date,omitzero"`
 	Detail   string    `json:"detail,omitempty"`
 }
+
+// StillMember is what an unban with OwnBan answers when there is no ban, and the
+// person is in the chat.
+const StillMember = "still a member"
+
+// NoBans is what it answers in a basic group, which has none: whether the
+// person was removed is not known by it.
+const NoBans = "no bans here"
 
 // AdminResult is what an admin operation did or found.
 type AdminResult struct {

@@ -1020,3 +1020,90 @@ func TestAnApprovedSendWithoutAKeyGoesOnAfterARestart(t *testing.T) {
 		t.Errorf("%s, arrived %s", r.State, h.arrived())
 	}
 }
+
+// A text is kept for a time after it was finished, however long that took.
+func TestAKeyThatWasFinishedLateIsRemembered(t *testing.T) {
+	w := sendWorld(t)
+	h := step(w, func(n int, next func() (int, error)) (int, error) {
+		if n == 2 {
+			return 0, engine.FloodWait{Wait: time.Minute}
+		}
+		return next()
+	})
+	if _, err := sendLetters(w, 2); app.Code(err) != "partly_sent" {
+		t.Fatal(err)
+	}
+	w.clk.Add(31 * 24 * time.Hour)
+	if res, err := sendLetters(w, 2); err != nil || res.State != app.ActionDone {
+		t.Fatal(res, err)
+	}
+	w.clk.Add(61 * time.Minute)
+	if res, err := sendLetters(w, 2); err != nil || !res.Repeated || h.arrived() != "AB" {
+		t.Errorf("an hour later: %+v %v, arrived %s", res, err, h.arrived())
+	}
+	w.clk.Add(31 * 24 * time.Hour)
+	if res, err := sendLetters(w, 2); err != nil || res.Repeated {
+		t.Errorf("long after its end: %+v %v", res, err)
+	}
+}
+
+// A clock that was ahead makes an old request look new, or not made yet.
+func TestAClockThatWasAheadDoesNotMakeAnOldRequestNew(t *testing.T) {
+	for name, c := range map[string]struct {
+		ahead, then time.Duration
+		asks        bool
+	}{
+		"a month ahead, ten days later": {30 * 24 * time.Hour, 10 * 24 * time.Hour, false},
+		"a minute ahead, at once":       {time.Minute, 0, true},
+	} {
+		w := sendWorld(t)
+		h := step(w, func(int, func() (int, error)) (int, error) { return 0, errReset })
+		w.clk.Add(c.ahead)
+		if res, _ := sendLetters(w, 1); res.State != app.ActionUncertain {
+			t.Fatal(res)
+		}
+		before := h.n
+		w.clk.Add(c.then - c.ahead)
+		if res, err := sendLetters(w, 1); err != nil || res.State != app.ActionUncertain || (h.n > before) != c.asks {
+			t.Errorf("%s: %+v %v, %d more requests", name, res, err, h.n-before)
+		}
+	}
+}
+
+// What nobody asks about again does not keep its text for ever.
+func TestTheTextOfAnUnansweredSendGoesAfterADay(t *testing.T) {
+	w := sendWorld(t)
+	h := step(w, func(n int, next func() (int, error)) (int, error) {
+		if n == 2 || n == 3 {
+			return 0, errReset
+		}
+		return next()
+	})
+	if res, _ := sendLetters(w, 3); res.State != app.ActionUncertain {
+		t.Fatal(res)
+	}
+	partly := app.ChatSendRequest{Text: letters(2), IdempotencyKey: "partly"}
+	h.send = func(_ int, next func() (int, error)) (int, error) {
+		if h.n == 5 {
+			return 0, engine.FloodWait{Wait: time.Second}
+		}
+		return next()
+	}
+	if _, err := w.svc.ChatSend(w.as(sender), sender, "U1", "user:502", partly); app.Code(err) != "partly_sent" {
+		t.Fatal(err)
+	}
+	w.clk.Add(25 * time.Hour)
+	if _, err := w.svc.ChatSend(w.as(sender), sender, "U1", "user:502", app.ChatSendRequest{Text: "x", IdempotencyKey: "other"}); err != nil {
+		t.Fatal(err)
+	}
+	if n := rows(t, w, `SELECT count(*) FROM action_part p JOIN bot_action a ON a.id = p.action_id WHERE a.idem_key = 'k' AND body <> ''`); n != 0 {
+		t.Errorf("%d messages are kept", n)
+	}
+	// It still says how far it came, and the partly sent one can still go on.
+	if res, err := sendLetters(w, 3); err != nil || res.State != app.ActionUncertain || len(res.MessageIDs) != 1 || res.Parts != 3 {
+		t.Errorf("%+v %v", res, err)
+	}
+	if res, err := w.svc.ChatSend(w.as(sender), sender, "U1", "user:502", partly); err != nil || res.State != app.ActionDone {
+		t.Errorf("the partly sent one: %+v %v", res, err)
+	}
+}

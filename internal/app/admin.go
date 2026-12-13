@@ -78,7 +78,7 @@ func (s *Service) Admin(ctx context.Context, g Grant, account string, op engine.
 		// It would be shown to the owner, and looked at by nobody.
 		return AdminResult{}, bad("chat", "does not go with %s, which is about the account", op.Op)
 	}
-	if err := checkAdmin(g, op, info); err != nil {
+	if err := checkAdmin(ctx, g, op, info); err != nil {
 		return AdminResult{}, err
 	}
 	admin, ok := s.Chats.(engine.Admin)
@@ -110,7 +110,11 @@ func (s *Service) Admin(ctx context.Context, g Grant, account string, op engine.
 	if op.User != "" {
 		c.touched = append(c.touched, touched{op.User, nil, 0})
 	}
-	parked, err := s.gate(ctx, c, fields, shown(fields))
+	preview := shown(fields)
+	if op.Op == "slow_mode" && op.Seconds == 0 {
+		preview += "\nseconds: 0, which turns slow mode off"
+	}
+	parked, err := s.gate(ctx, c, fields, preview)
 	if err != nil {
 		return AdminResult{}, err
 	}
@@ -135,40 +139,70 @@ func (s *Service) Admin(ctx context.Context, g Grant, account string, op engine.
 		return nil, err
 	})
 	var part *engine.PartlyDone
-	if errors.As(err, &part) && op.Op == "kick" {
-		// Removed, not banned: that they stay banned is nobody's wish.
-		if out, part = s.unban(ctx, c, admin, op, part); part == nil {
-			err = nil
-		}
+	unsure := !errors.As(err, &part) && err != nil && !notApplied(err)
+	if op.Op == "kick" && (part != nil || unsure) {
+		return s.finishKick(ctx, c, admin, op, part, err)
 	}
 	switch {
 	case err == nil:
 		return AdminResult{AdminResult: out, State: "done"}, nil
 	case part != nil:
-		s.note(c.what+": stopped half way", part)
-		out = engine.AdminResult{Chat: op.Chat, Steps: part.Done,
-			Note: strings.Join(part.Done, ", ") + ", " + part.Left + ", because " + why(part.Err) + ". Do not repeat the whole operation: do what is left"}
-		return AdminResult{AdminResult: out, State: AdminPartly}, nil
-	case notApplied(err):
+		return s.partly(c, op, part), nil
+	case !unsure:
 		release()
 		return AdminResult{}, err
 	case !creates[op.Op]:
 		return AdminResult{}, err
 	}
 	// Once more could make a second one.
-	s.note(c.what+": outcome unknown", err)
-	return AdminResult{AdminResult: engine.AdminResult{Chat: op.Chat, Note: "Telegram did not say whether it was done: look before you ask for it again, since it would be there twice"}, State: ActionUncertain}, nil
+	return s.unsure(c, op, err, "Telegram did not say whether it was done: look before you ask for it again, since it would be there twice"), nil
+}
+
+func (s *Service) partly(c *call, op engine.AdminOp, part *engine.PartlyDone) AdminResult {
+	s.note(c.what+": stopped half way", part)
+	return AdminResult{State: AdminPartly, AdminResult: engine.AdminResult{Chat: op.Chat, Steps: part.Done,
+		Note: strings.Join(part.Done, ", ") + ", " + part.Left + ", because " + why(part.Err) + ". Do not repeat the whole operation: do what is left"}}
+}
+
+func (s *Service) unsure(c *call, op engine.AdminOp, cause error, note string) AdminResult {
+	s.note(c.what+": outcome unknown", cause)
+	return AdminResult{AdminResult: engine.AdminResult{Chat: op.Chat, Note: note}, State: ActionUncertain}
+}
+
+// finishKick ends the ban that a kick leaves when its second step failed, and
+// the one that it may have left when nobody answered the first. Removed, not
+// banned: that they stay banned is nobody's wish.
+func (s *Service) finishKick(ctx context.Context, c *call, admin engine.Admin, op engine.AdminOp, part *engine.PartlyDone, cause error) (AdminResult, error) {
+	answered := part != nil
+	if !answered {
+		part = &engine.PartlyDone{Err: cause}
+	}
+	out, left := s.unban(ctx, c, admin, op, part)
+	switch {
+	case left != nil && answered:
+		return s.partly(c, op, left), nil
+	case left != nil:
+		return s.unsure(c, op, left.Err, "Telegram did not answer, so they may be banned, and not unbanned. Look at the members, and use unban if they should be able to come back"), nil
+	case out.Done == engine.StillMember:
+		return AdminResult{}, fmt.Errorf("%w: the kick did not arrive, and they are still in the chat", engine.ErrNotSent)
+	case out.Done == engine.NoBans:
+		return s.unsure(c, op, cause, "Telegram did not say whether they were removed: look at the members before you ask again"), nil
+	case !answered:
+		out.Note = "Telegram did not answer the first step. Their ban is ended, if there was one: look at the members to be sure that they are out"
+	}
+	out.Done = op.Op
+	return AdminResult{AdminResult: out, State: "done"}, nil
 }
 
 // AdminPartly is the state of an operation of several steps that stopped after
 // the first ones.
 const AdminPartly = "partly_done"
 
-// creates are the operations that make something each time they are asked for,
-// and the one whose repeat does not mend it. Without an answer they are
-// uncertain; any other can simply be made again after a look.
+// creates are the operations that make something each time they are asked for.
+// Without an answer they are uncertain; any other can be made again after a
+// look.
 var creates = map[string]bool{"group_create": true, "topic_create": true, "folder_create": true, "invite_create": true,
-	"sticker_send": true, "story_post": true, "kick": true}
+	"sticker_send": true, "story_post": true}
 
 // unbanTime is how long a kick tries to end its ban.
 const unbanTime = time.Minute
@@ -203,12 +237,14 @@ func (s *Service) unban(ctx context.Context, c *call, admin engine.Admin, op eng
 		if err := s.stillAsked(ctx); err != nil {
 			return stop(err)
 		}
-		err := s.perform(ctx, c, func(ctx context.Context) ([]int, error) {
-			_, err := admin.Admin(ctx, c.a, engine.AdminOp{Op: "unban", Chat: op.Chat, User: op.User})
+		var out engine.AdminResult
+		err := s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
+			// Not a ban that an admin set meanwhile.
+			out, err = admin.Admin(ctx, c.a, engine.AdminOp{Op: "unban", Chat: op.Chat, User: op.User, OwnBan: true})
 			return nil, err
 		})
 		if err == nil {
-			return engine.AdminResult{Done: op.Op, Chat: op.Chat}, nil
+			return engine.AdminResult{Done: out.Done, Chat: op.Chat}, nil
 		}
 		last = err
 		pause = min(2*pause, 15*time.Second)
@@ -216,7 +252,7 @@ func (s *Service) unban(ctx context.Context, c *call, admin engine.Admin, op eng
 }
 
 // checkAdmin checks an operation's arguments before anything is asked.
-func checkAdmin(g Grant, op engine.AdminOp, info adminOp) error {
+func checkAdmin(ctx context.Context, g Grant, op engine.AdminOp, info adminOp) error {
 	isPerson := func(id string) bool { return strings.HasPrefix(id, "user:") && chatID.MatchString(id) }
 	switch {
 	case info.chat && !info.person && isPerson(op.Chat):
@@ -251,7 +287,7 @@ func checkAdmin(g Grant, op engine.AdminOp, info adminOp) error {
 		return bad("session", "is an id from sessions")
 	case op.Op == "sticker_send" && strings.TrimSpace(op.Set) == "":
 		return bad("set", "is a sticker set's short name, from stickers")
-	case op.Op == "story_post" && (op.Path == "") == (op.Data == ""):
+	case op.Op == "story_post" && (op.Path == "") == (op.Data == "") && !isCarrying(ctx): // then its copy waited with it
 		return bad("path", "names a photo or video of the files folder, or data carries one")
 	case op.Op == "story_post" && op.Value != "" && op.Value != "everybody" && op.Value != "contacts" && op.Value != "close_friends":
 		return bad("value", "is everybody, contacts or close_friends")

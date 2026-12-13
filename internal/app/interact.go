@@ -372,6 +372,9 @@ func (s *Service) BotRead(ctx context.Context, g Grant, account, bot string, o B
 	ms, err := w.poll(ctx, time.Duration(wait(o.WaitSeconds, 0))*time.Second,
 		func() ([]engine.ChatMessage, error) { return s.Chats.BotMessages(ctx, a, name, o.AfterID, limit) },
 		func(ms []engine.ChatMessage) bool { return len(ms) > 0 })
+	if err == nil {
+		err = s.stillAsked(ctx)
+	}
 	if err != nil {
 		return BotView{}, err
 	}
@@ -387,7 +390,7 @@ func notApplied(err error) bool {
 	var input *InputError
 	return errors.As(err, &flood) || errors.As(err, &input) || errors.Is(err, ErrUnsupported) || errors.Is(err, engine.ErrRejected) || errors.Is(err, engine.ErrNotFound) ||
 		errors.Is(err, engine.ErrDenied) || errors.Is(err, engine.ErrNotAuthorized) || errors.Is(err, engine.ErrNotSent) ||
-		errors.Is(err, engine.ErrLimited) || errors.Is(err, engine.ErrReserved) || errors.Is(err, ErrAccessEnded)
+		errors.Is(err, engine.ErrLimited) || errors.Is(err, engine.ErrReserved) || errors.Is(err, ErrAccessEnded) || errors.Is(err, errWaiting)
 }
 
 func (s *Service) note(what string, err error, attrs ...any) {
@@ -429,6 +432,9 @@ func (s *Service) BotSend(ctx context.Context, g Grant, account, bot string, in 
 	}
 	fields := in
 	fields.WaitSeconds = 0 // how long the caller listens is no part of it
+	request := fields
+	request.IdempotencyKey = ""
+	c.entry = entry{"send", in.IdempotencyKey, request}
 	parked, err := s.gate(ctx, c, fields, shown(fields))
 	if err != nil || parked != nil {
 		return parkedAction(c, parked), err
@@ -443,8 +449,7 @@ func (s *Service) BotSend(ctx context.Context, g Grant, account, bot string, in 
 			w.stop()
 		}
 	}()
-	fields.IdempotencyKey = ""
-	res, err = s.journaled(ctx, c, write{kind: "send", key: in.IdempotencyKey, fields: fields,
+	res, err = s.journaled(ctx, c, write{
 		ready: func(ctx context.Context) (err error) {
 			if w, err = s.watchBot(ctx, a, name); err != nil {
 				return err
@@ -525,9 +530,7 @@ func (s *Service) BotSend(ctx context.Context, g Grant, account, bot string, in 
 func (s *Service) buttonChoice(ctx context.Context, c *call, in BotPress) (pressFields, string, error) {
 	in.WaitSeconds = 0 // how long the caller listens is no part of it
 	fields := pressFields{BotPress: in}
-	_, carrying := approvedFrom(ctx)
-	bot, err := s.untouchable(ctx, c)
-	if err != nil || !carrying && !s.waits(c, bot) {
+	if held, err := s.goesByOwner(ctx, c); err != nil || !held {
 		return fields, "", err
 	}
 	b, err := s.Chats.FindButton(ctx, c.a, c.target, in.MessageID, in.Row, in.Column, in.Expect)
@@ -572,6 +575,9 @@ func (s *Service) BotPress(ctx context.Context, g Grant, account, bot string, in
 	if err := checkKey(in.IdempotencyKey); err != nil {
 		return ActionResult{}, err
 	}
+	request := in
+	request.IdempotencyKey, request.WaitSeconds = "", 0
+	c.entry = entry{"press", in.IdempotencyKey, request}
 	fields, text, err := s.buttonChoice(ctx, c, in)
 	if err != nil {
 		return ActionResult{}, err
@@ -580,9 +586,7 @@ func (s *Service) BotPress(ctx context.Context, g Grant, account, bot string, in
 	if err != nil || parked != nil {
 		return parkedAction(c, parked), err
 	}
-	request := in
-	request.IdempotencyKey, request.WaitSeconds = "", 0
-	h, err := s.begin(ctx, c, "press", in.IdempotencyKey, request)
+	h, err := s.begin(ctx, c)
 	if err != nil {
 		return ActionResult{}, err
 	}

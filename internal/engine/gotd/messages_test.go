@@ -6,6 +6,9 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
+
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/gotd/script"
 )
@@ -158,5 +161,123 @@ func TestEverythingInSavedMessagesCanBeDeleted(t *testing.T) {
 	var refusal *engine.Refusal
 	if !errors.Is(err, engine.ErrDenied) || !errors.As(err, &refusal) || refusal.Reason != "PREMIUM_ACCOUNT_REQUIRED" {
 		t.Errorf("a reaction in Saved Messages without Premium: %v", err)
+	}
+}
+
+// Outside channels the number alone says which message it is. A request that
+// names another chat than the message is in is refused before Telegram gets it.
+func TestAMessageIsNotTakenFromAnotherChatThanTheOneNamed(t *testing.T) {
+	l, srv := listedLane(t)
+	secret, here := srv.Say(502, "for Bob's chat only"), srv.Say(501, "hello")
+	before := srv.Calls()
+	for name, do := range map[string]func(id int) error{
+		"forward": func(id int) error {
+			_, err := l.Engine.Forward(ctx, t1, "user:501", []int{id}, "chat:601", 500+int64(id))
+			return err
+		},
+		"copy": func(id int) error {
+			_, err := l.Engine.Copy(ctx, t1, "user:501", []int{id}, "chat:601", 600+int64(id))
+			return err
+		},
+		"pin":   func(id int) error { return l.Engine.Pin(ctx, t1, "user:501", id, false) },
+		"unpin": func(id int) error { return l.Engine.Pin(ctx, t1, "user:501", id, true) },
+		"react": func(id int) error { return l.Engine.React(ctx, t1, "user:501", id, "👍") },
+		"read":  func(id int) error { _, err := l.Engine.MessagesByID(ctx, t1, "user:501", []int{id}); return err },
+	} {
+		if err := do(secret); !errors.Is(err, engine.ErrNotFound) {
+			t.Errorf("%s of a message in another chat: %v", name, err)
+		}
+		if err := do(9999); !errors.Is(err, engine.ErrNotFound) {
+			t.Errorf("%s of one that is not there: %v", name, err)
+		}
+		if err := do(here); err != nil {
+			t.Errorf("%s of one that is there: %v", name, err)
+		}
+	}
+	if n := srv.Calls()["forward:chat:601"] - before["forward:chat:601"]; n != 2 || srv.Reaction(secret) != "" {
+		t.Errorf("%d forwards went out, want 2; the other chat's message has %q", n, srv.Reaction(secret))
+	}
+	// Telegram itself takes any number the account has, whichever chat is named.
+	// So the request must not go out at all.
+	reached := 0
+	script.Answer(srv, func(*tg.MessagesForwardMessagesRequest) (*tg.Updates, error) { reached++; return &tg.Updates{}, nil })
+	script.Answer(srv, func(*tg.MessagesUpdatePinnedMessageRequest) (*tg.Updates, error) {
+		reached++
+		return &tg.Updates{}, nil
+	})
+	script.Answer(srv, func(*tg.MessagesSendReactionRequest) (*tg.Updates, error) { reached++; return &tg.Updates{}, nil })
+	for name, do := range map[string]func() error{
+		"forward": func() error {
+			_, err := l.Engine.Forward(ctx, t1, "user:501", []int{secret}, "chat:601", 800)
+			return err
+		},
+		"copy":  func() error { _, err := l.Engine.Copy(ctx, t1, "user:501", []int{secret}, "chat:601", 801); return err },
+		"pin":   func() error { return l.Engine.Pin(ctx, t1, "user:501", secret, false) },
+		"react": func() error { return l.Engine.React(ctx, t1, "user:501", secret, "👍") },
+	} {
+		if err := do(); !errors.Is(err, engine.ErrNotFound) || reached != 0 {
+			t.Errorf("%s reached Telegram %d times: %v", name, reached, err)
+		}
+	}
+	// Their words are not told under another chat's name, either.
+	if texts, err := l.Engine.Translate(ctx, t1, "user:501", []int{here, secret}, "en"); !errors.Is(err, engine.ErrNotFound) {
+		t.Errorf("a translation: %q %v", texts, err)
+	}
+	if text, _, err := l.Engine.Transcribe(ctx, t1, "user:501", secret); !errors.Is(err, engine.ErrNotFound) {
+		t.Errorf("a transcript: %q %v", text, err)
+	}
+	// All of several, or none.
+	if _, err := l.Engine.Forward(ctx, t1, "user:501", []int{here, secret}, "chat:601", 700); !errors.Is(err, engine.ErrNotFound) {
+		t.Errorf("one of two: %v", err)
+	}
+	// When Telegram cannot be asked, nothing is done.
+	srv.Fault(tg.MessagesGetMessagesRequestTypeID, tgerr.New(400, "SOMETHING"), 1)
+	if err := l.Engine.Pin(ctx, t1, "user:501", here, false); !errors.Is(err, engine.ErrNotSent) {
+		t.Errorf("unchecked: %v", err)
+	}
+}
+
+// What a forward carries has one digest, and any change of it another.
+func TestAMessageIsReadWithAllThatAForwardCarries(t *testing.T) {
+	l, srv := listedLane(t)
+	read := func(change func(m *tg.Message)) engine.ChatMessage {
+		t.Helper()
+		script.Answer(srv, func(*tg.MessagesGetMessagesRequest) (*tg.MessagesMessages, error) {
+			m := &tg.Message{ID: 5, PeerID: &tg.PeerUser{UserID: 501}, Message: "👋 pay here", Date: 1, EditDate: 2, Views: 3,
+				Entities:    []tg.MessageEntityClass{&tg.MessageEntityTextURL{Offset: 3, Length: 3, URL: "https://one.example/"}},
+				Media:       &tg.MessageMediaPhoto{Photo: &tg.Photo{ID: 7, FileReference: []byte("a")}},
+				ReplyMarkup: &tg.ReplyInlineMarkup{Rows: []tg.KeyboardInlineButtonRow{{Buttons: []tg.KeyboardInlineButton{{Text: "Go", Type: &tg.InlineButtonTypeURL{URL: "https://two.example/"}}}}}}}
+			if change != nil {
+				change(m)
+			}
+			return &tg.MessagesMessages{Messages: []tg.MessageClass{m}}, nil
+		})
+		ms, err := l.Engine.MessagesByID(ctx, t1, "user:501", []int{5})
+		if err != nil || len(ms) != 1 {
+			t.Fatal(ms, err)
+		}
+		return ms[0]
+	}
+	m := read(nil)
+	if m.Digest == "" || len(m.Links) != 1 || m.Links[0] != (engine.TextLink{Text: "pay", URL: "https://one.example/"}) || m.Buttons[0][0].URL != "https://two.example/" || m.Media != "photo" || m.FromID != "user:501" {
+		t.Errorf("%+v", m)
+	}
+	for name, change := range map[string]func(m *tg.Message){
+		"text": func(m *tg.Message) { m.Message = "👋 pay there" },
+		"link": func(m *tg.Message) {
+			m.Entities = []tg.MessageEntityClass{&tg.MessageEntityTextURL{Offset: 3, Length: 3, URL: "https://evil.example/"}}
+		},
+		"photo":  func(m *tg.Message) { m.Media = &tg.MessageMediaPhoto{Photo: &tg.Photo{ID: 8}} },
+		"button": func(m *tg.Message) { m.ReplyMarkup = nil },
+		"edit":   func(m *tg.Message) { m.EditDate = 9 },
+	} {
+		if read(change).Digest == m.Digest {
+			t.Errorf("another %s has the same digest", name)
+		}
+	}
+	if read(func(m *tg.Message) {
+		m.Views, m.Media = 99, &tg.MessageMediaPhoto{Photo: &tg.Photo{ID: 7, FileReference: []byte("b")}}
+	}).Digest != m.Digest {
+		t.Error("views and file references change the digest")
 	}
 }

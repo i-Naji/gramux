@@ -33,9 +33,10 @@
 ## Errors
 
 - `forbidden`: outside the token's access. Say so and don't retry.
-- `not_found`: the id or message doesn't exist for this account.
+- `not_found`: the id or message doesn't exist for this account, or the message is not in the chat you named.
 - `flood_wait` with `retry_after_seconds`: Telegram asked for a pause. Respect it.
 - `key_reused`: the same `idempotency_key` was used with different arguments. Use a new key for a new action.
+- `too_many_waiting`: too many of your requests, or too many files, wait for the owner's approval. Nothing was sent. Wait until some are decided.
 - `account_not_connected`: the account isn't logged in or connected. The owner has to run `gramux login`, or start or restart the service. Tell the user. You can't fix it with tools.
 - `partly_sent`: a long message stopped in the middle, for example because Telegram asked to wait. The error counts the messages that went out. Wait `retry_after_seconds`, then make the same request with the same `idempotency_key`: it sends only the rest. Never send the text under a new key.
 - `other_user`: someone else's Telegram login is under this account's name. Only the owner can settle that. Tell the user.

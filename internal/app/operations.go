@@ -141,8 +141,8 @@ func init() {
 		"inline send": class(onChat(ScopeSend, sendList, false), classSend, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, in inlineFields) (any, error) {
 			return s.InlineSend(ctx, g, r.Account, r.Chat, in.InlineSendRequest)
 		})),
-		"chat forward": class(onChat(ScopeSend, sendList, false), classSend, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, in ForwardRequest) (any, error) {
-			return s.ChatForward(ctx, g, r.Account, r.Chat, in)
+		"chat forward": class(onChat(ScopeSend, sendList, false), classSend, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, in forwardFields) (any, error) {
+			return s.ChatForward(ctx, g, r.Account, r.Chat, in.ForwardRequest)
 		})),
 		"scheduled send now": class(onChat(ScopeSend, sendList, false), classSend, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, in scheduledFields) (any, error) {
 			return s.ScheduledChange(ctx, g, r.Account, r.Chat, in.ScheduledRequest)
@@ -253,6 +253,10 @@ type (
 		InlineSendRequest
 		Content string // the digest of the result
 	}
+	forwardFields struct {
+		ForwardRequest
+		Messages []sourceMessage `json:",omitempty"` // as they were when the owner was asked
+	}
 	scheduledFields struct {
 		ScheduledRequest
 		Messages []scheduledMessage // as they were when the owner was asked
@@ -260,8 +264,9 @@ type (
 	scheduledMessage struct {
 		ID      int
 		Text    string
-		Media   string `json:",omitempty"`
-		ReplyTo int    `json:",omitempty"`
+		Media   string            `json:",omitempty"`
+		ReplyTo int               `json:",omitempty"`
+		Links   []engine.TextLink `json:",omitempty"`
 	}
 	joinFields struct {
 		Source string
@@ -279,7 +284,10 @@ func carryBotSend(s *Service, ctx context.Context, g Grant, r approval.Request, 
 }
 
 // events are what the audit log has besides the writes of callers.
-var events = map[string]bool{"approval requested": true, "approval approved": true, "approval denied": true, "approval expired": true}
+var events = map[string]bool{"approval requested": true, "approval approved": true, "approval denied": true, "approval expired": true,
+	// They change nothing, but hand words of the caller to a bot, or an address to
+	// Telegram's servers, which fetch it.
+	"inline query": true, "link preview": true}
 
 // Audited reports whether every call of a use case is audited.
 func Audited(what string) bool { return operations[what].write() || events[what] }

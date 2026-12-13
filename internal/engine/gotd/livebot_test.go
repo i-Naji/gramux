@@ -575,3 +575,49 @@ func TestABotsIDIsKnownFromItsToken(t *testing.T) {
 		t.Errorf("a bot without its token is %d", got)
 	}
 }
+
+// A bot changes and reacts to a message only in the chat that it is in.
+func TestABotChangesAMessageOnlyInItsChat(t *testing.T) {
+	r := serveBot(t, &botConn{})
+	r.live.BotStore = botstore.New(r.lane.DB, r.at, 0)
+	testkit.Eventually(t, "the bot connected", func() bool { return r.live.BotUsername(t1) != "" })
+	if err := r.lane.Store.SetBotOwner(ctx, t1, state.Owner{ID: 501, PairedAt: r.at()}); err != nil {
+		t.Fatal(err)
+	}
+	alice := &tg.User{ID: 501, FirstName: "Alice"}
+	alice.SetAccessHash(501*7 + 3)
+	if err := gotd.KeepBotUpdateForTest(ctx, r.live, t1, &tg.Updates{Users: []tg.UserClass{alice}, Chats: []tg.ChatClass{&tg.Chat{ID: 601, Title: "Family"}}, Updates: []tg.UpdateClass{
+		&tg.UpdateNewMessage{Message: &tg.Message{ID: 20, FromID: &tg.PeerUser{UserID: 501}, PeerID: &tg.PeerUser{UserID: 501}, Message: "hi", Date: int(r.at().Unix())}},
+		&tg.UpdateNewMessage{Message: &tg.Message{ID: 21, FromID: &tg.PeerUser{UserID: 501}, PeerID: &tg.PeerChat{ChatID: 601}, Message: "/menu", Date: int(r.at().Unix())}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	card, err := r.live.SendTo(ctx, t1, "user:501", 70, "card", engine.SendOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// What is not on record is asked about.
+	asked := 0
+	script.Answer(r.conn.srv, func(req *tg.MessagesGetMessagesRequest) (*tg.MessagesMessages, error) {
+		asked++
+		id := req.ID[0].(*tg.InputMessageID).ID
+		if id == card || id == 88 {
+			return &tg.MessagesMessages{Messages: []tg.MessageClass{&tg.Message{ID: id, PeerID: &tg.PeerUser{UserID: 501}}}}, nil
+		}
+		return &tg.MessagesMessages{Messages: []tg.MessageClass{&tg.MessageEmpty{ID: id}}}, nil
+	})
+	if err := r.live.BotEdit(ctx, t1, "chat:601", card, "changed", nil, nil); !errors.Is(err, engine.ErrNotFound) {
+		t.Errorf("the owner's card by the name of another chat: %v", err)
+	}
+	if err := r.live.React(ctx, t1, "chat:601", 20, "👍"); !errors.Is(err, engine.ErrNotFound) || asked != 2 {
+		t.Errorf("a reaction by the name of another chat: %v, asked %d times", err, asked)
+	}
+	if err := r.live.BotEdit(ctx, t1, "user:501", card, "changed", nil, nil); err != nil || asked != 2 {
+		t.Errorf("in its chat: %v, asked %d times", err, asked)
+	}
+	// One from before the records began passes the check. This server never had
+	// it, so it is the edit itself that fails.
+	if err := r.live.BotEdit(ctx, t1, "user:501", 88, "changed", nil, nil); err == nil || !strings.Contains(err.Error(), "MESSAGE_ID_INVALID") || asked != 3 {
+		t.Errorf("an old one: %v, asked %d times", err, asked)
+	}
+}

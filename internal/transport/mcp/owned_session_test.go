@@ -2,6 +2,7 @@ package mcpapi_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -284,4 +285,29 @@ func TestASessionOpenedWhileItsAccessEndsIsClosed(t *testing.T) {
 			t.Fatalf("it is still open: %d", code)
 		}
 	}
+}
+
+// That an access cannot be looked up now is no reason to end its session.
+func TestASessionOutlivesAFaultOfTheLookUp(t *testing.T) {
+	w, h := sessionWorld(t, time.Minute)
+	stand := w.Service.Authority
+	w.Service.Authority = unsure{w.Grants}
+	code, id := ask(t, t.Context(), w, OwnerToken, http.MethodPost, "", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}`)
+	if code != http.StatusOK {
+		t.Fatal(code)
+	}
+	if n := h.EndLeftBehind(t.Context()); n != 0 {
+		t.Errorf("%d sessions ended", n)
+	}
+	w.Service.Authority = stand
+	if code, _ = ask(t, t.Context(), w, OwnerToken, http.MethodPost, id, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`); code != http.StatusOK {
+		t.Errorf("afterwards: %d", code)
+	}
+}
+
+// unsure cannot say what a credential may do now.
+type unsure struct{ Grants }
+
+func (unsure) Current(context.Context, string, string) (app.Grant, error) {
+	return app.Grant{}, errors.New("disk I/O error")
 }

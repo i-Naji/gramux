@@ -4,14 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
+	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/format"
 )
 
 // sentMessage is a message the account sent to a chat of the list.
-type sentMessage struct{ chat, text string }
+type sentMessage struct {
+	chat, text string
+	edits      int
+}
 
 // SendTo implements engine.ChatSender for the chats of the fixture's list.
 func (e *Engine) SendTo(_ context.Context, a engine.Account, chatID string, id int64, text string, o engine.SendOptions) (int, error) {
@@ -35,7 +40,7 @@ func (e *Engine) SendTo(_ context.Context, a engine.Account, chatID string, id i
 		return 0, engine.ErrDuplicateSend
 	}
 	e.chatSink[id] = 7000 + len(e.chatSink)
-	e.sent[e.chatSink[id]] = sentMessage{chatID, text}
+	e.sent[e.chatSink[id]] = sentMessage{chat: chatID, text: text}
 	e.LastReply, e.LastOptions = o.ReplyTo, o
 	e.Calls["send_to:"+chatID]++
 	if e.loseSend > 0 {
@@ -72,7 +77,7 @@ func (e *Engine) EditMessage(_ context.Context, a engine.Account, chatID string,
 	if !e.own(chatID, msgID) {
 		return fmt.Errorf("%w: not the account's message", engine.ErrRejected)
 	}
-	e.sent[msgID] = sentMessage{chatID, text}
+	e.sent[msgID] = sentMessage{chatID, text, e.sent[msgID].edits + 1}
 	return nil
 }
 
@@ -91,6 +96,41 @@ func (e *Engine) DeleteMessages(_ context.Context, a engine.Account, chatID stri
 		delete(e.sent, id)
 	}
 	return nil
+}
+
+// MessagesByID implements engine.MessageEditor for what the account sent, the
+// chat with Alice, and ChatMessages.
+func (e *Engine) MessagesByID(_ context.Context, a engine.Account, chatID string, ids []int) ([]engine.ChatMessage, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.inList(a, "messages_by_id", chatID); err != nil {
+		return nil, err
+	}
+	all := e.ChatMessages[chatID]
+	if len(all) == 0 && chatID == "user:501" {
+		all = e.alice()
+	}
+	var out []engine.ChatMessage
+	for _, id := range ids {
+		i := slices.IndexFunc(all, func(m engine.ChatMessage) bool { return m.ID == id })
+		m := engine.ChatMessage{}
+		switch sent, ok := e.sent[id]; {
+		case i >= 0:
+			m = all[i]
+		case ok && sent.chat == chatID:
+			m = engine.ChatMessage{ID: id, Out: true, Text: sent.text, Date: e.f.Now}
+			if sent.edits > 0 {
+				m.Edited = e.f.Now.Add(time.Duration(sent.edits) * time.Minute)
+			}
+		default:
+			return nil, fmt.Errorf("%w: no message %d in %s", engine.ErrNotFound, id, chatID)
+		}
+		if m.Digest == "" {
+			m.Digest = fmt.Sprint(m.Text, m.Media, m.Links, m.Buttons)
+		}
+		out = append(out, m)
+	}
+	return out, nil
 }
 
 // Forward implements engine.MessageEditor between chats of the list.
@@ -116,7 +156,7 @@ func (e *Engine) Forward(_ context.Context, a engine.Account, fromChat string, i
 	for i, id := range ids {
 		out[i] = 7000 + len(e.chatSink)
 		e.chatSink[firstID+int64(i)] = out[i]
-		e.sent[out[i]] = sentMessage{toChat, "forwarded " + strconv.Itoa(id)}
+		e.sent[out[i]] = sentMessage{chat: toChat, text: "forwarded " + strconv.Itoa(id)}
 	}
 	e.Calls["forward:"+toChat]++
 	if e.loseSend > 0 {
@@ -201,7 +241,7 @@ func (e *Engine) SendPoll(_ context.Context, a engine.Account, chatID string, id
 		return 0, engine.ErrDuplicateSend
 	}
 	e.chatSink[id] = 7000 + len(e.chatSink)
-	e.sent[e.chatSink[id]] = sentMessage{chatID, p.Question}
+	e.sent[e.chatSink[id]] = sentMessage{chat: chatID, text: p.Question}
 	e.LastPoll, e.LastOptions = p, o
 	e.Calls["poll:"+chatID]++
 	return e.chatSink[id], nil

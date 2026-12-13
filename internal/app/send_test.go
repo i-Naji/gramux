@@ -173,10 +173,10 @@ func TestWhatGoesWithAMessageIsAskedAboutBeforeItsText(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, card := f.sent(); !strings.Contains(card, "[as channel:9]\n"+long[:500]) {
+	if _, card := f.sent(); !strings.Contains(card, "[as channel:9]\n│ "+long[:500]) {
 		t.Errorf("the card: %q", card)
 	}
-	if asked, err := w.svc.ApprovalPrompt(w.as(g), g, res.ApprovalID); err != nil || !strings.Contains(asked, "[as channel:9]\n"+long[:500]) {
+	if asked, err := w.svc.ApprovalPrompt(w.as(g), g, res.ApprovalID); err != nil || !strings.Contains(asked, "[as channel:9]\n│ "+long[:500]) {
 		t.Errorf("the client asks: %q %v", asked, err)
 	}
 
@@ -187,10 +187,10 @@ func TestWhatGoesWithAMessageIsAskedAboutBeforeItsText(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, card := f.sent(); !strings.Contains(card, "[with buttons]\n"+long[:500]) {
+	if _, card := f.sent(); !strings.Contains(card, "[a button \"Go\"]\n│ "+long[:500]) {
 		t.Errorf("the card: %q", card)
 	}
-	if asked, err := w.svc.ApprovalPrompt(w.as(g), g, res.ApprovalID); err != nil || !strings.Contains(asked, "[with buttons]\n"+long[:500]) {
+	if asked, err := w.svc.ApprovalPrompt(w.as(g), g, res.ApprovalID); err != nil || !strings.Contains(asked, "[a button \"Go\"]\n│ "+long[:500]) {
 		t.Errorf("the client asks: %q %v", asked, err)
 	}
 }

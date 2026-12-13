@@ -29,6 +29,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -89,6 +90,38 @@ type Server struct {
 	Now      func() time.Time
 
 	limit limiter
+
+	doorMu sync.Mutex
+	open   time.Time // until when new clients are let in
+}
+
+// Open lets new clients register and ask for consent for a time, and returns
+// until when. Before the first call, and after the time, nobody can: whoever
+// finds the address could otherwise fill the places for clients and requests,
+// and send the owner messages. It is not kept, so a restart closes the door.
+// Clients that are connected need none of this.
+func (s *Server) Open(d time.Duration) (until time.Time) {
+	s.doorMu.Lock()
+	defer s.doorMu.Unlock()
+	s.open = s.now().Add(d)
+	return s.open
+}
+
+// Shut ends what Open began. A request that the owner was asked about already
+// can still be answered.
+func (s *Server) Shut() {
+	s.doorMu.Lock()
+	defer s.doorMu.Unlock()
+	s.open = time.Time{}
+}
+
+// howToOpen is what a person is told who meets a closed door.
+const howToOpen = "new clients are let in only while the owner allows it: on the host of the service run gramux oauth open, then try again"
+
+func (s *Server) closed() bool {
+	s.doorMu.Lock()
+	defer s.doorMu.Unlock()
+	return !s.now().Before(s.open)
 }
 
 func (s *Server) now() time.Time {
@@ -191,30 +224,39 @@ func endIn(ctx context.Context, tx *sql.Tx, family string) error {
 // idle while the configuration is another one would come back with the old
 // one. It fails when it cannot look at all of them.
 func (s *Server) EndChanged(ctx context.Context) error {
+	_, err := s.EndLeftBehind(ctx)
+	return err
+}
+
+// EndLeftBehind is EndChanged that also says how many clients it ended.
+func (s *Server) EndLeftBehind(ctx context.Context) (ended int, err error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT family, access_credential, grant_digest FROM oauth_token WHERE revoked = 0 AND expires > ? AND family <> ''
 		UNION SELECT family, access_credential, grant_digest FROM oauth_request WHERE status IN ('approved', 'coded') AND family <> ''`, s.now().Unix())
 	if err != nil {
-		return err
+		return ended, err
 	}
 	defer rows.Close()
 	var all []binding
 	for rows.Next() {
 		var b binding
 		if err := rows.Scan(&b.family, &b.credential, &b.digest); err != nil {
-			return err
+			return ended, err
 		}
 		all = append(all, b)
 	}
 	if err := rows.Err(); err != nil {
-		return err
+		return ended, err
 	}
 	for _, b := range all {
 		var expired *app.ExpiredError
-		if _, err := s.holder(ctx, b); err != nil && !errors.Is(err, app.ErrUnknownToken) && !errors.As(err, &expired) {
-			return err
+		switch _, err := s.holder(ctx, b); {
+		case errors.Is(err, errGone):
+			ended++
+		case err != nil && !errors.Is(err, app.ErrUnknownToken) && !errors.As(err, &expired):
+			return ended, err
 		}
 	}
-	return nil
+	return ended, nil
 }
 
 // Authenticate says who holds a token issued here. Its errors are those of
@@ -353,6 +395,10 @@ func tooMany(w http.ResponseWriter, after time.Duration, why string) {
 var errFull = errors.New("oauth: too many clients")
 
 func (s *Server) register(w http.ResponseWriter, r *http.Request) {
+	if s.closed() { // before anything is counted, stored or sent
+		oauthError(w, http.StatusForbidden, "access_denied", howToOpen)
+		return
+	}
 	if !s.limit.allow(r, s.now()) {
 		tooMany(w, time.Minute, "too many requests; try again in a minute")
 		return
@@ -379,9 +425,11 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	uris, _ := json.Marshal(in.RedirectURIs)
 	now := s.now()
 	err := s.inTx(r.Context(), func(tx *sql.Tx) error {
-		// Clients that never got anywhere make room.
+		// Clients that never got anywhere make room. One that had a token stays
+		// as long as its last one would have lasted, whatever ended it: it has
+		// to ask again, and knows no other id than this.
 		if _, err := tx.ExecContext(r.Context(), `DELETE FROM oauth_client WHERE created < ?
-			AND NOT EXISTS (SELECT 1 FROM oauth_token t WHERE t.client = oauth_client.id AND t.revoked = 0 AND t.expires > ?)
+			AND NOT EXISTS (SELECT 1 FROM oauth_token t WHERE t.client = oauth_client.id AND t.expires > ?)
 			AND NOT EXISTS (SELECT 1 FROM oauth_request q WHERE q.client = oauth_client.id AND q.status IN ('waiting', 'approved', 'coded') AND q.expires > ?)`,
 			now.Add(-unusedLife).Unix(), now.Unix(), now.Unix()); err != nil {
 			return err
@@ -440,6 +488,10 @@ look();
 </script>`))
 
 func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
+	if s.closed() {
+		http.Error(w, "Not connected: "+howToOpen+".", http.StatusForbidden)
+		return
+	}
 	if !s.limit.allow(r, s.now()) {
 		w.Header().Set("Retry-After", "60")
 		http.Error(w, "too many requests; try again in a minute", http.StatusTooManyRequests)
@@ -535,7 +587,8 @@ func (s *Server) drop(ctx context.Context, id string) {
 // store keeps a request with a choice for each access that is offered, and one
 // to deny. A choice is a button. Its id is random, so it stands for nothing but
 // what is stored here: the access as it is now, which is what the owner sees.
-// If the very same request waits already it returns that one, without choices.
+// If the very same request is there already, waiting or approved and not yet
+// collected, it returns that one, without choices.
 func (s *Server) store(ctx context.Context, r Request, offers []app.Principal) (waiting Request, choices []app.Choice, err error) {
 	waiting = r
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
@@ -550,7 +603,7 @@ func (s *Server) store(ctx context.Context, r Request, offers []app.Principal) (
 			}
 		}
 		err := tx.QueryRowContext(ctx, `SELECT id, shown_code FROM oauth_request WHERE client = ? AND challenge = ? AND redirect_uri = ? AND state = ?
-			AND status = 'waiting' AND expires > ?`, r.ClientID, r.Challenge, r.RedirectURI, r.State, now.Unix()).Scan(&waiting.ID, &waiting.Check)
+			AND status IN ('waiting', 'approved') AND expires > ?`, r.ClientID, r.Challenge, r.RedirectURI, r.State, now.Unix()).Scan(&waiting.ID, &waiting.Check)
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}

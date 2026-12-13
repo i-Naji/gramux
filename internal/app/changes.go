@@ -68,6 +68,9 @@ func (s *Service) Changes(ctx context.Context, g Grant, account string, q Change
 		return ChangesView{}, bad("limit", "must not be negative")
 	}
 	page, err := feed.Changes(ctx, a, q.Cursor, g.readable, time.Duration(q.WaitSeconds)*time.Second, size(q.Limit, DefaultChanges, MaxChanges))
+	if err == nil {
+		err = s.stillAsked(ctx)
+	}
 	if err != nil {
 		return ChangesView{}, err
 	}

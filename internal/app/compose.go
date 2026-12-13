@@ -129,13 +129,14 @@ func (s *Service) CardSend(ctx context.Context, g Grant, account, chat string, i
 		return ActionResult{}, err
 	}
 	c.on(nil, in.ReplyTo)
+	request := in
+	request.IdempotencyKey = ""
+	c.entry, c.sendAt = entry{"card", in.IdempotencyKey, request}, in.SendAt
 	parked, err := s.gate(ctx, c, in, shown(in))
 	if err != nil || parked != nil {
 		return parkedAction(c, parked), err
 	}
-	request := in
-	request.IdempotencyKey = ""
-	return s.journaled(ctx, c, write{kind: "card", key: in.IdempotencyKey, fields: request, result: ActionResult{ScheduledFor: in.SendAt},
+	return s.journaled(ctx, c, write{result: ActionResult{ScheduledFor: in.SendAt},
 		send: func(ctx context.Context, id int64, _ message) (sent ActionResult, err error) {
 			return sent, s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
 				sent.MessageID, sent.Value, err = s.Chats.SendCard(ctx, c.a, chat, id, in.Card, o)
@@ -204,12 +205,15 @@ func (s *Service) ScheduledChange(ctx context.Context, g Grant, account, chat st
 			return Changed{}, fmt.Errorf("%w: no message %d is waiting to be sent to %s", engine.ErrNotFound, id, chat)
 		}
 		m := waiting[i]
-		fields.Messages = append(fields.Messages, scheduledMessage{m.ID, m.Text, m.Media, m.ReplyTo})
+		fields.Messages = append(fields.Messages, scheduledMessage{m.ID, m.Text, m.Media, m.ReplyTo, m.Links})
 		preview += fmt.Sprintf("message %d, due %s", m.ID, showValue(m.Date))
 		if m.ReplyTo != 0 {
 			preview += fmt.Sprintf(", answers message %d", m.ReplyTo)
 		}
-		preview += ": " + cut(strings.TrimSpace("["+m.Media+"] "+m.Text), maxField) + "\n"
+		if m.Media != "" {
+			preview += ", with " + m.Media
+		}
+		preview += "\n" + linkFacts(m.Links, m.Buttons) + textLines(cut(m.Text, maxField)) + "\n"
 		if in.Do == "send_now" {
 			c.on(nil, m.ReplyTo)
 		}

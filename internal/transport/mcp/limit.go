@@ -2,6 +2,7 @@ package mcpapi
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"net/http"
 	"strconv"
@@ -76,7 +77,7 @@ func (l *sessionLimit) around(next http.Handler) http.Handler {
 			// it the sessions that were open then.
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 			defer cancel()
-			if l.stands(ctx, p) != nil {
+			if errors.Is(l.stands(ctx, p), app.ErrAccessEnded) {
 				go func() { _ = s.Close() }()
 			}
 			go func() {

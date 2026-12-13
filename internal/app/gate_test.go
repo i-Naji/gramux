@@ -48,6 +48,10 @@ var bySort = map[string]map[string]write{
 		return err
 	}},
 	"admin": {"block": inBotChat["block"], "rename": inBotChat["contact rename"], "sticker": inBotChat["sticker"],
+		"story": func(w *world, ctx context.Context, g app.Grant, _ target) error {
+			_, err := w.svc.Admin(ctx, g, "U1", engine.AdminOp{Op: "story_post", Data: "eA==", Name: "a.jpg"})
+			return err
+		},
 		"group": func(w *world, ctx context.Context, g app.Grant, _ target) error {
 			_, err := w.svc.Admin(ctx, g, "U1", engine.AdminOp{Op: "group_create", Kind: "group", Title: "x"})
 			return err

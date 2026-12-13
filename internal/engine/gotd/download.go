@@ -82,14 +82,20 @@ func (c *Client) chatMessage(ctx context.Context, ns string, id int64, msgID int
 // message IDs of private chats and basic groups are the account's, shared
 // across chats. A message that is not there is missing from the result.
 func (c *Client) chatMessages(ctx context.Context, ns string, id int64, msgIDs []int) (map[int]*tg.Message, error) {
+	found, _, err := c.chatMessagesWith(ctx, ns, id, msgIDs)
+	return found, err
+}
+
+// chatMessagesWith is chatMessages with the people and chats they speak of.
+func (c *Client) chatMessagesWith(ctx context.Context, ns string, id int64, msgIDs []int) (map[int]*tg.Message, entities, error) {
 	kind := kindOf(ns)
 	in, ok, err := c.chatInput(ctx, kind, id)
 	if err != nil {
-		return nil, err
+		return nil, entities{}, err
 	}
 	found := map[int]*tg.Message{}
 	if !ok {
-		return found, nil
+		return found, entities{}, nil
 	}
 	ids := make([]tg.InputMessageClass, 0, len(msgIDs))
 	for _, m := range msgIDs {
@@ -104,9 +110,10 @@ func (c *Client) chatMessages(ctx context.Context, ns string, id int64, msgIDs [
 		res, err = c.API.MessagesGetMessages(ctx, ids)
 	}
 	if err != nil {
-		return nil, classify(err)
+		return nil, entities{}, classify(err)
 	}
 	msgs, _ := messages(res)
+	_, ents := rendered(res)
 	want := map[int]bool{}
 	for _, m := range msgIDs {
 		want[m] = true
@@ -121,7 +128,7 @@ func (c *Client) chatMessages(ctx context.Context, ns string, id int64, msgIDs [
 			found[m.ID] = m
 		}
 	}
-	return found, nil
+	return found, ents, nil
 }
 
 // photoFile returns where the largest size of a photo is and what it is.

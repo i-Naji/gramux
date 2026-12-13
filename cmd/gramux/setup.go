@@ -992,7 +992,7 @@ func (c *cli) finishSetup(ctx context.Context, s *setup, p *prompter, changed bo
 				return fmt.Errorf("sign-in failed: %w. To retry, run gramux serve%s and then gramux login --account %s%s in a second terminal", err, c.configArg(s.file), s.newAccount.ID, c.configArg(s.file))
 			}
 		}
-		fmt.Fprintln(c.out, "Gramux is running. Keep this terminal open. Press Ctrl-C to stop.")
+		fmt.Fprintln(c.out, "Gramux is running. Press Ctrl-C here to stop it. Closing the terminal does not stop it.")
 		fmt.Fprintln(c.out, s.firstPrompt())
 		return nil
 	})

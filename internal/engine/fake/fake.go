@@ -366,17 +366,17 @@ func (e *Engine) LoseNextJoin() {
 	e.loseJoin = true
 }
 
-func (e *Engine) ForgetJoin(_ context.Context, a engine.Account, ref string) error {
+func (e *Engine) JoinAgain(ctx context.Context, a engine.Account, peer string, was engine.Membership) (engine.JoinOutcome, error) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	peer, ok := e.label(a, ref)
-	if !ok {
-		return engine.ErrNotFound
-	}
-	if key := a.String() + "/" + peer; e.member[key] != engine.Member {
+	if key := a.String() + "/" + peer; e.member[key] == was && was != engine.Member {
 		delete(e.member, key)
 	}
-	return nil
+	e.mu.Unlock()
+	return e.Join(ctx, a, peer)
+}
+
+func (e *Engine) Record(_ context.Context, _ engine.Account, peer string) (string, error) {
+	return peer, nil
 }
 
 func (e *Engine) Join(_ context.Context, a engine.Account, peer string) (engine.JoinOutcome, error) {

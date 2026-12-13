@@ -1,19 +1,20 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 	"unicode/utf16"
 
+	"github.com/i-Naji/gramux/internal/actions"
 	"github.com/i-Naji/gramux/internal/approval"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/jobs"
 )
 
 type approvedKey struct{}
@@ -22,7 +23,7 @@ type approvedKey struct{}
 // be exactly what was approved.
 type approved struct {
 	approval.Request
-	held held
+	held heldWrite
 	run  *run
 }
 
@@ -72,8 +73,13 @@ func approvedFrom(ctx context.Context) (approved, bool) {
 	return m, ok
 }
 
-// held is what an approval keeps of a write.
-type held struct {
+func isCarrying(ctx context.Context) bool {
+	_, carrying := approvedFrom(ctx)
+	return carrying
+}
+
+// heldWrite is what an approval keeps of a write.
+type heldWrite struct {
 	// Fields and Files are compared when it is carried out. Shown is what the
 	// owner was shown.
 	Fields json.RawMessage `json:"fields"`
@@ -81,9 +87,9 @@ type held struct {
 	Shown  string          `json:"shown"`
 }
 
-func heldOf(r approval.Request) (h held, err error) {
+func heldOf(r approval.Request) (h heldWrite, err error) {
 	if json.Unmarshal([]byte(r.Payload), &h) != nil || len(h.Fields) == 0 {
-		return held{}, errChanged // kept by a build that had another form
+		return heldWrite{}, errChanged // kept by a build that had another form
 	}
 	return h, nil
 }
@@ -113,7 +119,11 @@ func (s *Service) gate(ctx context.Context, c *call, payload any, preview string
 		return nil, err
 	}
 	m, carrying := approvedFrom(ctx)
-	if carrying || s.waits(c, bot) {
+	held, err := s.held(ctx, c, bot)
+	if err != nil {
+		return nil, err
+	}
+	if held {
 		parked, err := s.hold(ctx, c, payload, preview, m, carrying)
 		if err != nil || parked != nil {
 			return parked, err
@@ -124,6 +134,63 @@ func (s *Service) gate(ctx context.Context, c *call, payload any, preview string
 	}
 	c.passed = true
 	return nil, nil
+}
+
+// entry is how the journal knows a write: by the caller's key, and by all that
+// makes it another request than the next. The files that go with it are added.
+type entry struct {
+	kind, key string
+	fields    any
+}
+
+// held reports whether a write goes by the owner: it waits for them, or it is
+// being carried out for them. A request whose key has its outcome in the
+// journal does not: the journal answers it, and nothing is done again.
+func (s *Service) held(ctx context.Context, c *call, bot string) (bool, error) {
+	if _, carrying := approvedFrom(ctx); carrying {
+		return true, nil
+	}
+	if !s.waits(c, bot) {
+		return false, nil
+	}
+	if c.entry.key == "" || s.Actions == nil {
+		return true, nil
+	}
+	over, err := s.Actions.Over(ctx, actions.New{Tenant: c.a.Tenant, Account: c.a.User, Caller: c.g.Name, Key: c.entry.key,
+		Kind: c.entry.kind, Bot: c.target}, func() ([]byte, error) { return c.request(ctx) })
+	switch {
+	case errors.Is(err, jobs.ErrKeyReused):
+		return false, err // before the owner is asked for it
+	case err != nil:
+		return false, fmt.Errorf("%w: %w", engine.ErrNotSent, err)
+	}
+	c.onlyTold = over
+	return !over, nil
+}
+
+// goesByOwner is held for a write that looks something up for the owner first.
+func (s *Service) goesByOwner(ctx context.Context, c *call) (bool, error) {
+	bot, err := s.untouchable(ctx, c)
+	if err != nil {
+		return false, err
+	}
+	return s.held(ctx, c, bot)
+}
+
+// request is a write in the one form that the journal compares.
+func (c *call) request(ctx context.Context) ([]byte, error) {
+	if len(c.files) > 0 && c.marks == nil {
+		marks, err := markFiles(ctx, c.files)
+		if err != nil {
+			return nil, err
+		}
+		c.marks = marks
+	}
+	raw, _ := canonicalAction(c.what, c.a, c.target, struct {
+		Fields any
+		Files  []fileMark
+	}{c.entry.fields, c.marks})
+	return raw, nil
 }
 
 // untouchable refuses a call that touches the approval channel. It returns the
@@ -215,20 +282,7 @@ func (s *Service) hold(ctx context.Context, c *call, payload any, preview string
 	if err != nil {
 		return nil, err
 	}
-	marks, stage, err := s.stage(ctx, c.files)
-	if err != nil {
-		return nil, err
-	}
-	defer stage.drop() // unless the request kept it
 	fields, err := json.Marshal(payload)
-	if err != nil {
-		return nil, err
-	}
-	raw, err := json.Marshal(held{Fields: fields, Files: marks, Shown: preview + showFiles(marks)})
-	if err != nil {
-		return nil, err
-	}
-	grant, err := json.Marshal(p.narrowed(c.a))
 	if err != nil {
 		return nil, err
 	}
@@ -236,9 +290,56 @@ func (s *Service) hold(ctx context.Context, c *call, payload any, preview string
 	if window <= 0 {
 		window = 10 * time.Minute
 	}
+	expires := s.Now().Add(window)
+	if !c.sendAt.IsZero() {
+		// Approved at the last moment, it still has to be in time.
+		if last := c.sendAt.Add(-minAhead); last.Before(expires) {
+			expires = last
+		}
+		if expires.Sub(s.Now()) < leastWindow {
+			return nil, bad("send_at", "is too soon: the owner has to approve it a minute before. Give at least two minutes")
+		}
+	}
+	// Nothing is copied for a request that cannot wait.
+	if parked, err := s.room(ctx, c, p.Credential, fields, digest); err != nil || parked != nil {
+		return parked, err
+	}
+	marks, stage, err := s.stage(ctx, c.files)
+	if err != nil {
+		return nil, err
+	}
+	defer stage.drop() // unless the request kept it
+	// The owner may know what the access may not read: the question that goes
+	// to its own client leaves that out.
+	around, told := s.surroundings(ctx, c), ""
+	if c.readsAll() {
+		told = around
+	}
+	// One access posts one card at a time, so that the cards of another do not
+	// stand behind many of it.
+	release, err := s.posting.take(ctx, p.Credential)
+	if err != nil {
+		return nil, fmt.Errorf("%w: the access's other requests are still being put to the owner: %w", engine.ErrNotSent, err)
+	}
+	defer release()
+	raw, err := json.Marshal(heldWrite{Fields: fields, Files: marks, Shown: told + preview + showFiles(marks)})
+	if err != nil {
+		return nil, err
+	}
+	grant, err := json.Marshal(p.narrowed(c.a))
+	if err != nil {
+		return nil, err
+	}
+	if n, err := s.Approvals.CountWaiting(ctx, p.Credential); err != nil {
+		return nil, fmt.Errorf("%w: %w", engine.ErrNotSent, err)
+	} else if n >= MaxWaiting {
+		if parked, err := s.room(ctx, c, p.Credential, fields, digest); err != nil || parked != nil {
+			return parked, err
+		}
+	}
 	// The same write asked again while it waits waits for the same card.
 	r, made, ended, err := s.Approvals.Ask(ctx, approval.Request{Tenant: c.a.Tenant, Account: c.a.User, Caller: c.g.Name, Action: c.what, Chat: c.target,
-		Payload: string(raw), PayloadHash: digest(marks), Grant: string(grant), Expires: s.Now().Add(window).UTC().Truncate(time.Second),
+		Payload: string(raw), PayloadHash: digest(marks), Grant: string(grant), Expires: expires.UTC().Truncate(time.Second),
 		Credential: p.Credential, GrantDigest: GrantDigest(p.Grant)})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", engine.ErrNotSent, err)
@@ -255,12 +356,64 @@ func (s *Service) hold(ctx context.Context, c *call, payload any, preview string
 		}
 		return nil, fmt.Errorf("%w: %w", engine.ErrNotSent, err)
 	}
-	if err := s.postCard(ctx, r, card, owner, approvalCard(r, preview+showFiles(marks))); err != nil {
+	if err := s.postCard(ctx, r, card, owner, approvalCard(r, around+preview+showFiles(marks))); err != nil {
 		s.unstage(r.ID)
 		return nil, err
 	}
 	s.audit("approval requested", c.g, c.a, nil, "chat", c.target, "action", r.ID)
 	return &Parked{ID: r.ID, Expires: r.Expires}, nil
+}
+
+// MaxWaiting is how many requests of one access can wait for the owner. More
+// would bury what matters, and keep the files of all of them.
+const MaxWaiting = 20
+
+// maxStaged is how many bytes of files can wait at a time, for all accesses: one
+// file of the largest size that Telegram takes, and some.
+const maxStaged = 6 << 30
+
+// leastWindow is the least time that the owner is given to answer.
+const leastWindow = 30 * time.Second
+
+// errWaiting means that a request cannot wait beside those that do.
+var errWaiting = errors.New("app: too much waits for the owner")
+
+// room refuses a request if too many of its access wait, or too many files,
+// unless it is one that waits already, which it returns. Nothing was copied.
+func (s *Service) room(ctx context.Context, c *call, credential string, fields []byte, digest func([]fileMark) string) (*Parked, error) {
+	n, err := s.Approvals.CountWaiting(ctx, credential)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", engine.ErrNotSent, err)
+	}
+	var size int64
+	for _, f := range c.files {
+		size += f.Size
+	}
+	full := size > 0 && s.stagedBytes()+size > maxStaged
+	if n < MaxWaiting && !full {
+		return nil, nil
+	}
+	waiting, err := s.Approvals.Waiting(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", engine.ErrNotSent, err)
+	}
+	for _, r := range waiting {
+		h, err := heldOf(r)
+		if err != nil || r.Credential != credential || r.Action != c.what || r.Chat != c.target || !bytes.Equal(h.Fields, fields) || !s.Now().Before(r.Expires) {
+			continue
+		}
+		marks, err := markFiles(ctx, c.files)
+		if err != nil {
+			return nil, err
+		}
+		if digest(marks) == r.PayloadHash {
+			return &Parked{ID: r.ID, Expires: r.Expires}, nil
+		}
+	}
+	if full {
+		return nil, fmt.Errorf("%w: the files that wait for the owner's approval take %d MB, and no more than %d MB can wait", errWaiting, s.stagedBytes()>>20, int64(maxStaged)>>20)
+	}
+	return nil, fmt.Errorf("%w: %d requests of this access wait for the owner's approval already, the most there can be", errWaiting, n)
 }
 
 // narrowed is the whole access with only this account, which is all that a
@@ -340,57 +493,6 @@ func approvalCard(r approval.Request, preview string) string {
 	}
 	return fmt.Sprintf("🔐 Approval needed\nAccess: %s · account %s\nAction: %s%s\n\n%s\n\nExpires %s UTC · id %s",
 		r.Caller, r.Account, r.Action, where, cut(preview, maxShown), r.Expires.UTC().Format("15:04"), r.ID)
-}
-
-// shown lists every field of a request that is set, one a line: the short ones
-// first, so that a long one cannot push them off the card.
-func shown(v any) string {
-	var short, long []string
-	var walk func(v reflect.Value)
-	walk = func(v reflect.Value) {
-		for i := range v.NumField() {
-			f, field := v.Type().Field(i), v.Field(i)
-			name, opts, _ := strings.Cut(f.Tag.Get("json"), ",")
-			_ = opts
-			if !f.IsExported() && !f.Anonymous || name == "-" || field.IsZero() {
-				continue
-			}
-			if f.Anonymous && field.Kind() == reflect.Struct {
-				walk(field)
-				continue
-			}
-			if name == "" {
-				name = strings.ToLower(f.Name)
-			}
-			text := showValue(field.Interface())
-			if text == "" {
-				continue
-			}
-			if units(text) > 200 {
-				long = append(long, name+": "+cut(text, maxField))
-			} else {
-				short = append(short, name+": "+text)
-			}
-		}
-	}
-	walk(reflect.ValueOf(v))
-	return strings.Join(append(short, long...), "\n")
-}
-
-func showValue(v any) string {
-	switch v := v.(type) {
-	case string:
-		return v
-	case time.Time:
-		return v.UTC().Format("2006-01-02 15:04 UTC")
-	case []string:
-		return strings.Join(v, ", ")
-	}
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return "[cannot be shown]"
-	}
-	return string(raw)
 }
 
 // isChanged reports whether carrying a request out found something else than

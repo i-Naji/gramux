@@ -18,6 +18,8 @@ vet:
 	$(GO) vet ./...
 
 lint:
+	@v=$$(golangci-lint version 2>/dev/null); case "$$v" in *"version 2."*|*"version v2."*) ;; \
+	*) echo "make lint needs golangci-lint v2, as in docs/development.md; found: $${v:-none}"; exit 1;; esac
 	golangci-lint run ./...
 
 test:

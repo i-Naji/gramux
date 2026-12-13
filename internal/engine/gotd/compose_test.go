@@ -351,6 +351,13 @@ func TestALinksPreview(t *testing.T) {
 
 func TestMessagesAreTranslated(t *testing.T) {
 	l, srv := listedLane(t)
+	script.Answer(srv, func(req *tg.MessagesGetMessagesRequest) (*tg.MessagesMessages, error) {
+		out := &tg.MessagesMessages{}
+		for _, id := range req.ID {
+			out.Messages = append(out.Messages, &tg.Message{ID: id.(*tg.InputMessageID).ID, PeerID: &tg.PeerUser{UserID: 501}})
+		}
+		return out, nil
+	})
 	script.Answer(srv, func(req *tg.MessagesTranslateTextRequest) (*tg.MessagesTranslateResult, error) {
 		if ids, _ := req.GetID(); !reflect.DeepEqual(ids, []int{5, 6}) || req.ToLang != "en" || req.Peer == nil {
 			t.Errorf("asked for %+v", req)

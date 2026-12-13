@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
@@ -93,11 +92,10 @@ func (s *Service) Join(ctx context.Context, g Grant, account, source string, aga
 	var out engine.JoinOutcome
 	if err := s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
 		if m == engine.Pending || m == engine.JoinUnknown {
-			if err := s.Research.ForgetJoin(ctx, a, peer); err != nil {
-				return nil, fmt.Errorf("%w: %w", engine.ErrNotSent, err)
-			}
+			out, err = s.Research.JoinAgain(ctx, a, peer, m)
+		} else {
+			out, err = s.Research.Join(ctx, a, peer)
 		}
-		out, err = s.Research.Join(ctx, a, peer)
 		return nil, err
 	}); err != nil {
 		if notApplied(err) {

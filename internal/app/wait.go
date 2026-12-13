@@ -48,6 +48,9 @@ func (s *Service) ChatWait(ctx context.Context, g Grant, account, chat string, q
 	}
 	seconds := size(q.WaitSeconds, DefaultChatWait, MaxChatWait)
 	ms, newest, err := s.source(a).WaitMessages(ctx, a, chat, q.AfterID, time.Duration(seconds)*time.Second)
+	if err == nil {
+		err = s.stillAsked(ctx) // what came meanwhile is not for one that ended
+	}
 	if err != nil {
 		return WaitView{}, err
 	}

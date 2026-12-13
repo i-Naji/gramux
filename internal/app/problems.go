@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/i-Naji/gramux/internal/caps"
@@ -96,6 +97,7 @@ var problems = map[string]struct{ message, action string }{
 	"account_not_connected": {"the account is not connected to Telegram", "connect the account first"},
 	"other_user":            {"the account's name belongs to another Telegram user than the one who is signed in now, so it is not connected", ""},
 	"denied":                {"Telegram does not let the account do that", "do not retry"},
+	"too_many_waiting":      {"too much waits for the owner's approval already", "nothing was sent and the owner was not asked. Wait until they decided some of it: approval_status tells. Do not split the request up"},
 	"partly_sent":           {"only a part was sent", "do not send it again: read the chat, then send only what is missing, if it is still wanted"},
 	"not_sent":              {"nothing was sent", "the same request can be made again"},
 	"file_too_large":        {"the file is larger than this account or instance allows", "do not retry with the same file"},
@@ -120,6 +122,8 @@ func Code(err error) string {
 		return "ok"
 	case errors.As(err, &part):
 		return ActionPartly
+	case errors.Is(err, errWaiting):
+		return "too_many_waiting"
 	case errors.As(err, &capped):
 		return "cap_reached"
 	case errors.As(err, &input), errors.Is(err, engine.ErrUnknownCursor):
@@ -192,6 +196,8 @@ func Explain(err error) Problem {
 		p.Telegram = flood.Reason
 		p.Message = fmt.Sprintf("Telegram asked to wait %d s", p.RetryAfter)
 		p.Action = fmt.Sprintf("wait %d s before trying again; do not retry sooner", p.RetryAfter)
+	case errors.Is(err, errWaiting):
+		p.Message = strings.TrimPrefix(err.Error(), errWaiting.Error()+": ")
 	case errors.Is(err, engine.ErrDuplicateSend):
 		p.Message, p.Action = "that identifier was used before: the earlier request arrived", ""
 	}

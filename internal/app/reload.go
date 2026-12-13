@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/i-Naji/gramux/internal/approval"
@@ -17,7 +19,14 @@ type Reloaded struct {
 	Added   []string `json:"added,omitempty"`
 	Changed []string `json:"changed,omitempty"`
 	Removed []string `json:"removed,omitempty"`
+	// Elsewhere counts the accesses of other tenants among them, which are not
+	// named.
+	Elsewhere int `json:"in_other_tenants,omitempty"`
+	// Lists names the lists of accesses that changed: oauth.accesses and
+	// approvals.elicit.
+	Lists []string `json:"changed_lists,omitempty"`
 	// What was ended because its access is gone or changed.
+	Clients   int `json:"remote_clients_ended"`
 	Sessions  int `json:"sessions_closed"`
 	Approvals int `json:"approvals_ended"`
 	Jobs      int `json:"jobs_ended"`
@@ -38,7 +47,13 @@ func (s *Service) ReloadAccesses(ctx context.Context, g Grant) (Reloaded, error)
 	if s.Reload == nil {
 		return Reloaded{}, ErrUnsupported
 	}
-	return s.Reload(ctx)
+	r, err := s.Reload(ctx)
+	for _, names := range []*[]string{&r.Added, &r.Changed, &r.Removed} {
+		all := len(*names)
+		*names = slices.DeleteFunc(*names, func(name string) bool { return !strings.HasPrefix(name, g.Tenant+"/") })
+		r.Elsewhere += all - len(*names)
+	}
+	return r, err
 }
 
 // Stands reports whether a caller's access is still what it was when the

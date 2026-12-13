@@ -279,8 +279,8 @@ func (e *Engine) Resolve(ctx context.Context, a engine.Account, label string) (s
 	}
 	// A stored source needs no request. Username resolution is among the
 	// most tightly limited calls, so it is made once per source.
-	if p, found, err := c.Store.Peer(ctx, c.UserID, label); err != nil || found {
-		return p.Name, err
+	if _, found, err := c.Store.Peer(ctx, c.UserID, label); err != nil || found {
+		return label, err
 	}
 	p := state.Peer{Name: label, Ref: ref}
 	if hash, isInvite := strings.CutPrefix(ref, "+"); isInvite {
@@ -293,8 +293,7 @@ func (e *Engine) Resolve(ctx context.Context, a engine.Account, label string) (s
 		if already, ok := inv.(*tg.ChatInviteAlready); ok {
 			if ch, ok := already.Chat.(*tg.Channel); ok {
 				p.Join = state.JoinMember
-				err := c.adopt(ctx, &p, ch)
-				return p.Name, err
+				return label, c.adopt(ctx, &p, ch)
 			}
 			return "", fmt.Errorf("%w: %s is not a channel", engine.ErrNotFound, label)
 		}
@@ -309,8 +308,30 @@ func (e *Engine) Resolve(ctx context.Context, a engine.Account, label string) (s
 	if !ok {
 		return "", fmt.Errorf("%w: %s is not a channel", engine.ErrNotFound, label)
 	}
-	err = c.adopt(ctx, &p, ch)
+	return label, c.adopt(ctx, &p, ch)
+}
+
+// Record implements engine.Research.
+func (e *Engine) Record(ctx context.Context, a engine.Account, peer string) (string, error) {
+	c, err := e.client(ctx, a)
+	if err != nil {
+		return "", err
+	}
+	p, err := c.peer(ctx, peer)
 	return p.Name, err
+}
+
+// asked is the reference that a name stands for: the record of a channel can
+// have been made by another one.
+func (c *Client) asked(p state.Peer, name string) string {
+	ref, ok := c.Sources[name]
+	if c.Sources == nil {
+		ref, ok = name, isReference(name)
+	}
+	if !ok {
+		return p.Ref
+	}
+	return ref
 }
 
 func (e *Engine) Membership(ctx context.Context, a engine.Account, peer string) (engine.Membership, error) {
@@ -387,6 +408,17 @@ func known(join string) (o engine.JoinOutcome, ok bool) {
 }
 
 func (e *Engine) Join(ctx context.Context, a engine.Account, peer string) (engine.JoinOutcome, error) {
+	return e.join(ctx, a, peer, state.JoinNone)
+}
+
+// JoinAgain implements engine.Research.
+func (e *Engine) JoinAgain(ctx context.Context, a engine.Account, peer string, was engine.Membership) (engine.JoinOutcome, error) {
+	return e.join(ctx, a, peer, map[engine.Membership]string{engine.Pending: state.JoinRequested, engine.JoinUnknown: state.JoinUncertain}[was])
+}
+
+// join asks to join by the name that was given. A request on record stands in
+// its way, unless it is in the state that is to be passed over.
+func (e *Engine) join(ctx context.Context, a engine.Account, peer, over string) (engine.JoinOutcome, error) {
 	c, err := e.client(ctx, a)
 	if err != nil {
 		return 0, err
@@ -402,10 +434,11 @@ func (e *Engine) Join(ctx context.Context, a engine.Account, peer string) (engin
 	if err != nil {
 		return 0, err
 	}
-	if o, ok := known(p.Join); ok {
+	again := over != state.JoinNone && p.Join == over
+	if o, ok := known(p.Join); ok && !again {
 		return o, nil
 	}
-	hash, isInvite := strings.CutPrefix(p.Ref, "+")
+	hash, isInvite := strings.CutPrefix(c.asked(p, peer), "+")
 	var in *tg.InputChannel
 	if !isInvite {
 		if in, err = c.input(ctx, p); err != nil {
@@ -415,7 +448,13 @@ func (e *Engine) Join(ctx context.Context, a engine.Account, peer string) (engin
 	// Telegram does not report a waiting join request, so the request is
 	// recorded before it is sent. If no answer comes back, the record is
 	// what keeps a restarted worker from sending a second one.
-	claimed, err := c.Store.ClaimJoin(ctx, c.UserID, p.Name)
+	claim := c.Store.ClaimJoin
+	if again {
+		claim = func(ctx context.Context, user int64, name string) (bool, error) {
+			return c.Store.ClaimJoinAgain(ctx, user, name, over)
+		}
+	}
+	claimed, err := claim(ctx, c.UserID, p.Name)
 	if err != nil {
 		return 0, fmt.Errorf("%w: %w", engine.ErrNotSent, err)
 	}
@@ -469,24 +508,6 @@ func (e *Engine) Join(ctx context.Context, a engine.Account, peer string) (engin
 		c.logged("join: its updates", c.Updates.Handle(ctx, ok.Updates))
 	}
 	return engine.Joined, nil
-}
-
-// ForgetJoin implements engine.Research.
-func (e *Engine) ForgetJoin(ctx context.Context, a engine.Account, ref string) error {
-	c, err := e.client(ctx, a)
-	if err != nil {
-		return err
-	}
-	done, err := c.turnToJoin(ctx)
-	if err != nil {
-		return err
-	}
-	defer done()
-	found, err := c.Store.SetJoin(ctx, c.UserID, ref, state.JoinNone)
-	if err == nil && !found {
-		err = fmt.Errorf("%w: %s is not a source of %s", engine.ErrNotFound, ref, a)
-	}
-	return err
 }
 
 // turnToJoin waits until no other join of the account is under way.
