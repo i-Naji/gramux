@@ -218,6 +218,7 @@ func TestAnUpgradedDatabaseEqualsANewOne(t *testing.T) {
 			}
 			rows = slices.DeleteFunc(rows, func(r string) bool {
 				return strings.HasPrefix(r, "bot_action.request = ") || // version 2 drops it
+					strings.HasPrefix(r, "mirror_") || // version 14 drops them
 					strings.HasPrefix(r, "bot_action.request_hash = ") || // version 8 marks it
 					strings.HasPrefix(r, "peer.pending = ") || // version 9 gives it words
 					strings.HasPrefix(r, "oauth_token.revoked = ") || // version 4 revokes them all

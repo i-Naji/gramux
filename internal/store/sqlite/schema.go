@@ -297,25 +297,4 @@ CREATE TABLE outbox (
 	msg_id INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, in_doubt_since INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (tenant, account, key)
 );
-
--- Posts of known sources, kept as they arrive.
-CREATE TABLE mirror_gap (
-	tenant TEXT NOT NULL, account TEXT NOT NULL, peer TEXT NOT NULL, reason TEXT NOT NULL,
-	upto INTEGER NOT NULL DEFAULT 0, gen INTEGER NOT NULL DEFAULT 1,
-	PRIMARY KEY (tenant, account, peer)
-);
-CREATE TABLE mirror_seen (
-	tenant TEXT NOT NULL, account TEXT NOT NULL, peer TEXT NOT NULL, msg_id INTEGER NOT NULL,
-	edited INTEGER NOT NULL, hash TEXT NOT NULL,
-	PRIMARY KEY (tenant, account, peer, msg_id, edited, hash)
-);
-CREATE TABLE mirror_message (
-	tenant TEXT NOT NULL, account TEXT NOT NULL, peer TEXT NOT NULL, msg_id INTEGER NOT NULL,
-	version INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0,
-	date INTEGER NOT NULL, edited INTEGER NOT NULL DEFAULT 0,
-	text TEXT NOT NULL, norm TEXT NOT NULL, author TEXT NOT NULL, link TEXT NOT NULL,
-	public INTEGER NOT NULL, fwd_peer TEXT NOT NULL DEFAULT '', fwd_id INTEGER NOT NULL DEFAULT 0,
-	reply_to INTEGER NOT NULL DEFAULT 0,
-	PRIMARY KEY (tenant, account, peer, msg_id)
-);
 `

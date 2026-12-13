@@ -108,7 +108,7 @@ func TestALightConnectionStartsNothing(t *testing.T) {
 		t.Error("a light connection asked for the update state")
 		return &tg.UpdatesState{Pts: 1, Date: 1}, nil
 	})
-	live := &gotd.Live{Store: l.Store, Mirror: l.Mirror, Engine: gotd.New(), Now: time.Now, Chats: chats.New(l.DB, time.Now), Light: map[engine.Account]bool{t1: true}}
+	live := &gotd.Live{Store: l.Store, Engine: gotd.New(), Now: time.Now, Chats: chats.New(l.DB, time.Now), Light: map[engine.Account]bool{t1: true}}
 	running, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() { done <- live.Serve(running, t1, &scriptedConn{srv: srv, signedIn: true}) }()

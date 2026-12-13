@@ -24,7 +24,7 @@ func onDemand(t *testing.T, idle time.Duration, configure ...func(*gotd.Live)) (
 	l := lane(t, filepath.Join(t.TempDir(), "svc.db"))
 	r := &liveRig{
 		lane: l, conn: &scriptedConn{srv: l.Servers[t1], signedIn: true}, done: make(chan error, 1),
-		live: &gotd.Live{Store: l.Store, Mirror: l.Mirror, Engine: gotd.New(), Now: time.Now,
+		live: &gotd.Live{Store: l.Store, Engine: gotd.New(), Now: time.Now,
 			Idle: idle, IdleCheck: 5 * time.Millisecond, ConnectWait: 2 * time.Second},
 	}
 	r.live.Engine.Demand = r.live.Demand

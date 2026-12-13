@@ -178,7 +178,7 @@ func (l *Live) serveBot(ctx context.Context, a engine.Account, c Conn) error {
 	if err := client.remember(ctx, index([]tg.UserClass{me}, nil)); err != nil {
 		return err
 	}
-	loop, err := client.StartUpdates(ctx, l.Mirror, RunOptions{IsBot: true,
+	loop, err := client.StartUpdates(ctx, RunOptions{IsBot: true,
 		WrapHandler: func(next telegram.UpdateHandler) telegram.UpdateHandler { return botIngest{l: l, a: a, next: next} }})
 	if err != nil {
 		return err

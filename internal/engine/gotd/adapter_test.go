@@ -118,7 +118,7 @@ func TestAPageSizeOfOneStillReadsTheWholeHistory(t *testing.T) {
 	}
 }
 
-func TestStoppingAnOldLoopLeavesTheNewLoopTracking(t *testing.T) {
+func TestStoppingAnOldLoopLeavesTheNewLoopFollowingChannels(t *testing.T) {
 	l := lane(t, filepath.Join(t.TempDir(), "svc.db"))
 	old, err := l.Start(ctx, t1, gotd.RunOptions{})
 	if err != nil {
@@ -130,11 +130,8 @@ func TestStoppingAnOldLoopLeavesTheNewLoopTracking(t *testing.T) {
 	}
 	defer cur.Stop()
 	_ = old.Updates.Stop()
-	if _, err := l.Engine.Resolve(ctx, t1, "A"); err != nil {
-		t.Fatal(err)
-	}
-	if reason, open, _ := l.Mirror.Gap(ctx, t1, "A"); !open || reason != "tracking_started" {
-		t.Fatalf("A resolved under the new loop was not handed to it: gap=%q open=%v", reason, open)
+	if !gotd.FollowsForTest(l.Client(t1)) {
+		t.Error("the new loop no longer hears of channels")
 	}
 }
 

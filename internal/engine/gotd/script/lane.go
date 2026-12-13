@@ -12,7 +12,6 @@ import (
 	"github.com/i-Naji/gramux/internal/engine/gotd"
 	"github.com/i-Naji/gramux/internal/engine/gotd/state"
 	"github.com/i-Naji/gramux/internal/fixture"
-	"github.com/i-Naji/gramux/internal/mirror"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 )
 
@@ -23,7 +22,6 @@ type Lane struct {
 	Servers map[engine.Account]*Server
 	UserIDs map[engine.Account]int64
 	Store   *state.Store
-	Mirror  *mirror.Mirror
 	DB      *sqlite.DB
 	// Calls is each account's guard on its calls, as the live client has.
 	// Its pacing is off unless a test turns it on.
@@ -53,7 +51,7 @@ func (r *Running) Wait() error {
 
 // Start runs the account's update loop, as a process start does.
 func (l *Lane) Start(ctx context.Context, a engine.Account, opt gotd.RunOptions) (*Running, error) {
-	u, err := l.clients[a].StartUpdates(ctx, l.Mirror, opt)
+	u, err := l.clients[a].StartUpdates(ctx, opt)
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +76,7 @@ func Open(f *fixture.Fixture, path string) (*Lane, error) {
 	}
 	l := &Lane{
 		Servers: map[engine.Account]*Server{}, UserIDs: map[engine.Account]int64{},
-		Store: state.New(db), Mirror: mirror.New(db), DB: db,
+		Store: state.New(db), DB: db,
 		clients: map[engine.Account]*gotd.Client{}, Calls: map[engine.Account]*gotd.Calls{},
 	}
 	var running context.Context

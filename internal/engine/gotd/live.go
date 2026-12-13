@@ -21,7 +21,6 @@ import (
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/gotd/state"
 	"github.com/i-Naji/gramux/internal/identity"
-	"github.com/i-Naji/gramux/internal/mirror"
 	"github.com/i-Naji/gramux/internal/recovery"
 	"github.com/i-Naji/gramux/internal/usage"
 )
@@ -51,9 +50,8 @@ type Live struct {
 	// Dir holds one session file per account. A session file is the
 	// account's authorization: it is written with mode 0600 and must not
 	// leave the host.
-	Dir    string
-	Store  *state.Store
-	Mirror *mirror.Mirror
+	Dir   string
+	Store *state.Store
 	// Chats keeps each account's chat list. Nil leaves it out.
 	Chats  *chats.Store
 	Engine *Engine
@@ -397,7 +395,7 @@ func (l *Live) serveUser(ctx context.Context, a engine.Account, c Conn) error {
 			return fmt.Errorf("Telegram ended the session of %s: %w", a, classify(lost))
 		}
 	}
-	loop, err := client.StartUpdates(ctx, l.Mirror, RunOptions{})
+	loop, err := client.StartUpdates(ctx, RunOptions{})
 	if err != nil {
 		return err
 	}

@@ -9,11 +9,8 @@ import (
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/updates"
 	"github.com/gotd/td/tg"
-	"github.com/gotd/td/tgerr"
 
 	"github.com/i-Naji/gramux/internal/chats"
-	"github.com/i-Naji/gramux/internal/engine/gotd/state"
-	"github.com/i-Naji/gramux/internal/mirror"
 	"github.com/i-Naji/gramux/internal/recovery"
 )
 
@@ -37,42 +34,24 @@ type Updates struct {
 	err error // why the loop ended, or why it must be treated as crashed
 }
 
-// StartUpdates runs gotd's update manager on the state store and feeds the
-// mirror. It is the part of the state layer TDLib does internally:
+// StartUpdates runs gotd's update manager on the state store. It is the part of
+// the state layer TDLib does internally:
 //
 //   - the checkpoint store and access hashes live in the service database;
-//   - the handler writes the mirror first and gotd stores the checkpoint
-//     afterwards, so a crash replays updates and the mirror must be
-//     idempotent;
-//   - a gap the server will not replay marks the source unverified until it
-//     is reconciled by a server re-read;
+//   - the handler writes first and gotd stores the checkpoint afterwards, so a
+//     crash replays updates, and applying one twice has to change nothing;
+//   - a gap the server will not replay is told in the change log, and the chat is
+//     corrected from Telegram;
 //   - gotd stores that gap's checkpoint before it reports the gap, so after a
-//     run that did not stop cleanly every source is marked unverified.
-func (c *Client) StartUpdates(ctx context.Context, m *mirror.Mirror, opt RunOptions) (*Updates, error) {
+//     run that did not stop cleanly the whole chat list is read again.
+func (c *Client) StartUpdates(ctx context.Context, opt RunOptions) (*Updates, error) {
 	unclean, err := c.Store.BeginRun(ctx, c.UserID)
 	if err != nil {
 		return nil, err
 	}
-	var peers []state.Peer
-	if m != nil {
-		peers, err = c.Store.Peers(ctx, c.UserID)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if unclean {
-		for _, p := range peers {
-			if p.ChannelID != 0 {
-				if err := m.MarkGap(ctx, c.Account, p.Name, "unclean_shutdown"); err != nil {
-					return nil, err
-				}
-			}
-		}
-	}
 
 	runCtx, cancel := context.WithCancel(ctx)
 	u := &Updates{c: c, cancel: cancel, done: make(chan struct{})}
-	ingest := &Ingest{Account: c.Account, UserID: c.UserID, Mirror: m, Peers: c.Store, Client: c}
 	if unclean {
 		c.lost("", "unclean_stop")
 	}
@@ -83,7 +62,7 @@ func (c *Client) StartUpdates(ctx context.Context, m *mirror.Mirror, opt RunOpti
 			return nil, err
 		}
 	}
-	var handler telegram.UpdateHandler = ingest
+	var handler telegram.UpdateHandler = ingest{c}
 	if opt.WrapHandler != nil {
 		handler = opt.WrapHandler(handler)
 	}
@@ -119,30 +98,15 @@ func (c *Client) StartUpdates(ctx context.Context, m *mirror.Mirror, opt RunOpti
 			// The callback cannot return an error. If the mark cannot be
 			// stored, stop without a clean end so the next start marks
 			// everything.
-			if err := recovery.Do(c.Log, "update gap", func() error { return u.gap(runCtx, ingest, m, g) }); err != nil {
+			if err := recovery.Do(c.Log, "update gap", func() error { return u.gap(runCtx, g) }); err != nil {
 				u.fail(fmt.Errorf("record update gap of channel %d: %w", g.ChannelID, err))
 			}
 		},
 	})
 
-	// Sources resolved earlier that have no checkpoint yet start from the
-	// channel's current position. What was posted before is not in the
-	// stream, so the source is unverified until it is backfilled.
-	c.setHook(u, func(ctx context.Context, p state.Peer) error { return u.track(ctx, m, p, true) })
-	c.hookMu.Lock()
-	c.follow = func(ctx context.Context, channelID, accessHash int64, pts int) error {
+	c.setFollow(u, func(ctx context.Context, channelID, accessHash int64, pts int) error {
 		return u.mgr.TrackChannel(ctx, channelID, accessHash, pts)
-	}
-	c.hookMu.Unlock()
-	for _, p := range peers {
-		if p.ChannelID != 0 {
-			if err := u.track(ctx, m, p, false); err != nil {
-				c.clearHook(u)
-				cancel()
-				return nil, err
-			}
-		}
-	}
+	})
 
 	started := make(chan struct{})
 	go func() {
@@ -177,74 +141,15 @@ func (u *Updates) fail(err error) {
 	u.cancel()
 }
 
-func (u *Updates) gap(ctx context.Context, ingest *Ingest, m *mirror.Mirror, g updates.ChannelGap) error {
+// gap tells of updates of a channel that the server does not replay.
+func (u *Updates) gap(ctx context.Context, g updates.ChannelGap) error {
 	u.c.lost(chatID(chats.Channel, g.ChannelID), "update_gap")
+	if u.c.Chats == nil {
+		return nil
+	}
 	// The chat's counts and newest message are no longer known: it is
 	// corrected from Telegram before the list is next used.
-	if u.c.Chats != nil {
-		if err := u.c.Chats.Repair(ctx, u.c.UserID, chats.Channel, g.ChannelID); err != nil {
-			return err
-		}
-	}
-	if m == nil {
-		return nil
-	}
-	name, _, found, err := u.c.Store.PeerName(ctx, u.c.UserID, g.ChannelID)
-	if err != nil || !found {
-		return err
-	}
-	if err := m.MarkGap(ctx, u.c.Account, name, "update_gap"); err != nil {
-		return err
-	}
-	// The reply carries the newest messages. They are stored, but they are
-	// not the gap: edits and deletions inside it are not in the reply.
-	for _, msg := range g.Messages {
-		if err := ingest.upsert(ctx, msg); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// track makes the manager follow a source. adopted says the service has only
-// now learned which channel the source is. Whatever was posted before that
-// was never mirrored, even when gotd already follows the channel: gotd starts
-// a checkpoint on the first update it is pushed, while the handler has to
-// drop updates of a channel it cannot name yet.
-func (u *Updates) track(ctx context.Context, m *mirror.Mirror, p state.Peer, adopted bool) error {
-	if m == nil {
-		return nil
-	}
-	c := u.c
-	if adopted {
-		if err := m.MarkGap(ctx, c.Account, p.Name, "tracking_started"); err != nil {
-			return err
-		}
-	}
-	if _, found, err := c.Store.GetChannelPts(ctx, c.UserID, p.ChannelID); err != nil {
-		return err
-	} else if found {
-		// A stored checkpoint resumes by itself when the manager starts.
-		return nil
-	}
-	in, err := c.input(ctx, p)
-	if err != nil {
-		return err
-	}
-	full, err := c.API.ChannelsGetFullChannel(ctx, in)
-	if tgerr.Is(err, "CHANNEL_PRIVATE") {
-		return nil // not readable yet; nothing to track
-	} else if err != nil {
-		return classify(err)
-	}
-	ch, ok := full.FullChat.(*tg.ChannelFull)
-	if !ok || ch.Pts <= 0 {
-		return fmt.Errorf("gotd: %s has no update position to track from", p.Name)
-	}
-	if err := m.MarkGap(ctx, c.Account, p.Name, "tracking_started"); err != nil {
-		return err
-	}
-	return u.mgr.TrackChannel(ctx, p.ChannelID, in.AccessHash, ch.Pts)
+	return u.c.Chats.Repair(ctx, u.c.UserID, chats.Channel, g.ChannelID)
 }
 
 // over reports whether the loop has ended. The manager can still take what
@@ -279,7 +184,7 @@ func (u *Updates) HandleAffected(ctx context.Context, channelID int64, pts, ptsC
 func (u *Updates) Wait() error {
 	<-u.done
 	u.cancel()
-	u.c.clearHook(u)
+	u.c.clearFollow(u)
 	u.c.loop.CompareAndSwap(u, nil)
 	u.mu.Lock()
 	defer u.mu.Unlock()

@@ -579,8 +579,10 @@ type Config struct {
 	// Files is where downloaded files go; absent means "files" next to the
 	// database. MaxFileMB caps one file; absent leaves it to Telegram's
 	// limit for the account.
-	Files  string `json:"files,omitempty"`
-	Mirror bool   `json:"mirror,omitempty"`
+	Files string `json:"files,omitempty"`
+	// Mirror is a setting of older builds, of which nobody could read what it
+	// kept. It is known only to say so.
+	Mirror *bool `json:"mirror,omitempty"`
 	// Approvals says where approval cards go: a bot account, whose paired
 	// owner approves or denies.
 	Approvals *Approvals `json:"approvals,omitempty"`
@@ -766,6 +768,9 @@ func (c *Config) Light() map[engine.Account]bool {
 }
 
 func (c *Config) check() error {
+	if c.Mirror != nil {
+		return errors.New(`"mirror" is gone: remove it from the configuration`)
+	}
 	if c.ActionDays < 0 || c.ActionDays > 3650 {
 		return fmt.Errorf("action_retention_days must be 0 (default) or 1..3650")
 	}

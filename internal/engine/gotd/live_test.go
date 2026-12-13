@@ -119,7 +119,7 @@ func serve(t *testing.T, signedIn bool) *liveRig {
 	l := lane(t, filepath.Join(t.TempDir(), "svc.db"))
 	r := &liveRig{
 		lane: l, conn: &scriptedConn{srv: l.Servers[t1], signedIn: signedIn}, done: make(chan error, 1),
-		live: &gotd.Live{Store: l.Store, Mirror: l.Mirror, Engine: gotd.New(), Now: time.Now},
+		live: &gotd.Live{Store: l.Store, Engine: gotd.New(), Now: time.Now},
 	}
 	run, cancel := context.WithCancel(ctx)
 	r.stop = cancel
@@ -152,10 +152,6 @@ func TestASignedInConnectionServesTheAccountUntilItEnds(t *testing.T) {
 	page, err := r.live.Engine.History(ctx, t1, "@a_channel", "")
 	if err != nil || len(page.Messages) == 0 {
 		t.Fatalf("history: %+v %v", page, err)
-	}
-	// Updates reach the mirror through the handler the connection is given.
-	if reason, open, _ := r.lane.Mirror.Gap(ctx, t1, "@a_channel"); !open || reason != "tracking_started" {
-		t.Errorf("the update loop is not tracking the source: gap=%q open=%v", reason, open)
 	}
 
 	r.stop()
@@ -203,7 +199,7 @@ func TestAnAccountIsUnusableUntilItsOwnerScansTheCode(t *testing.T) {
 
 func TestLoginIsOnlyForAccountsThisInstanceRuns(t *testing.T) {
 	l := lane(t, filepath.Join(t.TempDir(), "svc.db"))
-	live := &gotd.Live{Store: l.Store, Mirror: l.Mirror, Engine: gotd.New(), Now: time.Now}
+	live := &gotd.Live{Store: l.Store, Engine: gotd.New(), Now: time.Now}
 	if _, err := live.StartLogin(ctx, t1); !errors.Is(err, engine.ErrNotFound) {
 		t.Errorf("login for an account that was never started: %v", err)
 	}

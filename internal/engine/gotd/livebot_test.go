@@ -120,7 +120,7 @@ func serveBot(t *testing.T, conn *botConn) *botRig {
 		t.Fatal(err)
 	}
 	r := &botRig{lane: l, conn: conn, now: time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC), done: make(chan error, 1)}
-	r.live = &gotd.Live{Store: l.Store, Mirror: l.Mirror, Engine: gotd.New(), Now: r.at, LockDir: t.TempDir(),
+	r.live = &gotd.Live{Store: l.Store, Engine: gotd.New(), Now: r.at, LockDir: t.TempDir(),
 		Bots: map[engine.Account]gotd.BotAccount{t1: {TokenFile: token}}}
 	run, cancel := context.WithCancel(ctx)
 	go func() { r.done <- r.live.Serve(run, t1, conn) }()

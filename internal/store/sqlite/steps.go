@@ -524,6 +524,12 @@ END;
 	return err
 }
 
+// noMirror drops the posts that older builds kept and nothing ever read.
+func noMirror(tx *sql.Tx) error {
+	_, err := tx.Exec(`DROP TABLE mirror_message; DROP TABLE mirror_seen; DROP TABLE mirror_gap;`)
+	return err
+}
+
 func hasTable(tx *sql.Tx, table string) (has bool, err error) {
 	err = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)`, table).Scan(&has)
 	return has, err

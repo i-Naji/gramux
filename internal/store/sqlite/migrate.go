@@ -34,6 +34,7 @@ var migrations = []Migration{
 	{11, "each update of a bot once", botUpdatesOnce},
 	{12, "what a catch-up left out", catchUpLeft},
 	{13, "deletion by age", upkeep},
+	{14, "no mirror of posts", noMirror},
 }
 
 // version is the schema version of this build.

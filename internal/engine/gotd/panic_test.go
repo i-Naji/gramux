@@ -92,7 +92,7 @@ func (oddConn) Status(context.Context) (*auth.Status, error) { panic("odd status
 
 func TestAPanicOnAConnectionEndsThatConnectionAndItIsMadeAgain(t *testing.T) {
 	l := lane(t, filepath.Join(t.TempDir(), "svc.db"))
-	live := &gotd.Live{Store: l.Store, Mirror: l.Mirror, Engine: gotd.New(), Now: time.Now}
+	live := &gotd.Live{Store: l.Store, Engine: gotd.New(), Now: time.Now}
 	if err := live.Serve(ctx, t1, oddConn{&scriptedConn{srv: l.Servers[t1]}}); !errors.Is(err, recovery.ErrPanic) {
 		t.Errorf("the connection ended with %v", err)
 	}

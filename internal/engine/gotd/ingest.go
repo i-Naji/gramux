@@ -1,5 +1,5 @@
 // Package gotd adapts gotd to the engine contract. This file is the update
-// path: it turns the update stream into mirror writes.
+// path: what the update stream brings.
 package gotd
 
 import (
@@ -10,33 +10,21 @@ import (
 	"github.com/gotd/td/tg"
 
 	"github.com/i-Naji/gramux/internal/engine"
-	"github.com/i-Naji/gramux/internal/mirror"
 )
 
-// PeerNames maps a channel ID to the name its owner requested it by.
-type PeerNames interface {
-	PeerName(ctx context.Context, userID, channelID int64) (name string, public, found bool, err error)
-}
-
-// Ingest applies channel posts, edits and deletions to the mirror.
+// ingest keeps what an account's client knows current from its updates: the chat
+// list, the waits for messages and the change log.
 //
 // gotd calls the handler first and stores the checkpoint afterwards, and it
 // redelivers everything after the last stored checkpoint. The two writes are
-// therefore never one transaction, and correctness rests on the mirror being
-// idempotent. Run the manager with StopOnApplyError so a failed write here
+// therefore never one transaction, and what is written here has to bear coming
+// twice. Run the manager with StopOnApplyError so a failed write here
 // keeps the checkpoint where it was.
-type Ingest struct {
-	Account engine.Account
-	UserID  int64
-	Mirror  *mirror.Mirror
-	Peers   PeerNames
-	// Client, when set, keeps its chat list current from the same updates.
-	Client *Client
-}
+type ingest struct{ client *Client }
 
-var _ telegram.UpdateHandler = (*Ingest)(nil)
+var _ telegram.UpdateHandler = ingest{}
 
-func (h *Ingest) Handle(ctx context.Context, u tg.UpdatesClass) error {
+func (h ingest) Handle(ctx context.Context, u tg.UpdatesClass) error {
 	var list []tg.UpdateClass
 	var ents entities
 	switch v := u.(type) {
@@ -47,68 +35,11 @@ func (h *Ingest) Handle(ctx context.Context, u tg.UpdatesClass) error {
 	case *tg.UpdateShort:
 		list, ents = []tg.UpdateClass{v.Update}, index(nil, nil)
 	}
-	if h.Client != nil {
-		if err := h.Client.applyChats(ctx, ents, list); err != nil {
-			return err
-		}
-		h.Client.announce(list, ents)
-		h.Client.record(ctx, list, ents)
-	}
-	if h.Mirror == nil {
-		return nil
-	}
-	for _, up := range list {
-		var err error
-		switch v := up.(type) {
-		case *tg.UpdateNewChannelMessage:
-			err = h.upsert(ctx, v.Message)
-		case *tg.UpdateEditChannelMessage:
-			err = h.upsert(ctx, v.Message)
-		case *tg.UpdateDeleteChannelMessages:
-			err = h.delete(ctx, v.ChannelID, v.Messages)
-		}
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (h *Ingest) name(ctx context.Context, channelID int64) (string, bool, error) {
-	name, _, found, err := h.Peers.PeerName(ctx, h.UserID, channelID)
-	return name, found, err
-}
-
-func (h *Ingest) upsert(ctx context.Context, mc tg.MessageClass) error {
-	msg, ok := mc.(*tg.Message)
-	if !ok {
-		return nil // service and empty messages carry no evidence
-	}
-	ch, ok := msg.PeerID.(*tg.PeerChannel)
-	if !ok {
-		return nil
-	}
-	name, found, err := h.name(ctx, ch.ChannelID)
-	if err != nil || !found {
-		return err // a channel nobody asked for is not mirrored
-	}
-	m, err := FromMessage(msg, name, func(id int64) (string, bool, error) { return h.name(ctx, id) })
-	if err != nil {
+	if err := h.client.applyChats(ctx, ents, list); err != nil {
 		return err
 	}
-	return h.Mirror.Upsert(ctx, h.Account, m)
-}
-
-func (h *Ingest) delete(ctx context.Context, channelID int64, ids []int) error {
-	name, found, err := h.name(ctx, channelID)
-	if err != nil || !found {
-		return err
-	}
-	for _, id := range ids {
-		if err := h.Mirror.Delete(ctx, h.Account, engine.MsgRef{Peer: name, ID: id}); err != nil {
-			return err
-		}
-	}
+	h.client.announce(list, ents)
+	h.client.record(ctx, list, ents)
 	return nil
 }
 

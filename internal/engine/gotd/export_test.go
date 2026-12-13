@@ -34,3 +34,10 @@ func KeepLoopForTest(c *Client, u *Updates) { c.loop.Store(u) }
 func HandleBotUpdateForTest(ctx context.Context, l *Live, a engine.Account, u tg.UpdatesClass) error {
 	return botIngest{l: l, a: a, next: telegram.UpdateHandlerFunc(func(context.Context, tg.UpdatesClass) error { return nil })}.Handle(ctx, u)
 }
+
+// FollowsForTest reports whether a loop takes the channels of the chat list.
+func FollowsForTest(c *Client) bool {
+	c.hookMu.Lock()
+	defer c.hookMu.Unlock()
+	return c.follow != nil
+}

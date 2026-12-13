@@ -349,7 +349,7 @@ func (s *Store) Peers(ctx context.Context, userID int64) ([]Peer, error) {
 
 // BeginRun marks the user's update loop as running and reports whether the
 // previous run never called EndRun. After such a crash a callback gotd makes
-// after writing its checkpoint may have been lost, so nothing kept can be
+// after writing its checkpoint may have been lost, so nothing kept from updates can be
 // assumed current.
 func (s *Store) BeginRun(ctx context.Context, userID int64) (unclean bool, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)

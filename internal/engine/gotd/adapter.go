@@ -63,15 +63,12 @@ type Client struct {
 	// loop is the running update loop, if any: see own.go.
 	loop atomic.Pointer[Updates]
 
-	// The running update loop registers a hook that is called when Telegram
-	// reveals the channel of a source, so the loop can start tracking it.
 	// joining holds the join under way.
 	joinOnce sync.Once
 	joining  chan struct{}
 
+	// The running update loop says how to follow a channel of the chat list.
 	hookMu    sync.Mutex
-	onChannel func(ctx context.Context, p state.Peer) error
-	// follow starts following a channel of the chat list.
 	follow    func(ctx context.Context, channelID, accessHash int64, pts int) error
 	hookOwner any
 
@@ -102,27 +99,21 @@ func (start Starter) run(log *slog.Logger, name string, f func(ctx context.Conte
 	return nil
 }
 
-// setHook installs the hook of one update loop.
-func (c *Client) setHook(owner any, fn func(ctx context.Context, p state.Peer) error) {
+// setFollow lets one update loop follow channels that the chat list brings.
+func (c *Client) setFollow(owner any, follow func(ctx context.Context, channelID, accessHash int64, pts int) error) {
 	c.hookMu.Lock()
 	defer c.hookMu.Unlock()
-	c.onChannel, c.hookOwner = fn, owner
+	c.follow, c.hookOwner = follow, owner
 }
 
-// clearHook removes the hook only if it still belongs to owner, so stopping
-// an old loop cannot disconnect a newer one.
-func (c *Client) clearHook(owner any) {
+// clearFollow takes it away only if it still belongs to owner, so stopping an
+// old loop cannot disconnect a newer one.
+func (c *Client) clearFollow(owner any) {
 	c.hookMu.Lock()
 	defer c.hookMu.Unlock()
 	if c.hookOwner == owner {
-		c.onChannel, c.follow, c.hookOwner = nil, nil, nil
+		c.follow, c.hookOwner = nil, nil
 	}
-}
-
-func (c *Client) hook() func(ctx context.Context, p state.Peer) error {
-	c.hookMu.Lock()
-	defer c.hookMu.Unlock()
-	return c.onChannel
 }
 
 // Engine routes each call to the client of the calling account. Clients come
@@ -262,12 +253,7 @@ func (c *Client) adopt(ctx context.Context, p *state.Peer, ch *tg.Channel) error
 	if err != nil || !found {
 		return errors.Join(err, errNoRecord(found, name))
 	}
-	if *p = now; p.Name != name {
-		return nil // its updates are followed already
-	}
-	if fn := c.hook(); fn != nil {
-		return fn(ctx, *p)
-	}
+	*p = now
 	return nil
 }
 

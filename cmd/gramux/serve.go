@@ -40,7 +40,6 @@ import (
 	"github.com/i-Naji/gramux/internal/jobs"
 	"github.com/i-Naji/gramux/internal/maintain"
 	"github.com/i-Naji/gramux/internal/marks"
-	"github.com/i-Naji/gramux/internal/mirror"
 	"github.com/i-Naji/gramux/internal/oauth"
 	"github.com/i-Naji/gramux/internal/outbox"
 	"github.com/i-Naji/gramux/internal/recovery"
@@ -137,9 +136,6 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 		inst.live = &gotd.Live{
 			AppID: apiID, AppHash: apiHash, Dir: cfg.Sessions,
 			Store: state.New(db), Chats: chats.New(db, time.Now), Engine: gotd.New(), Now: time.Now, Log: log,
-		}
-		if cfg.Mirror {
-			inst.live.Mirror = mirror.New(db)
 		}
 		inst.live.Idle = cfg.Idle()
 		inst.live.Go = inst.work.Go

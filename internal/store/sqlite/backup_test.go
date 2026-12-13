@@ -46,7 +46,7 @@ func TestABackupIsMadeWhileTheServiceWrites(t *testing.T) {
 			}
 			for _, q := range []string{
 				`INSERT INTO job_source (job_id, idx, ref, state) VALUES ('j', ?, 'r', 's')`,
-				`INSERT INTO mirror_gap (tenant, account, peer, reason) VALUES ('t', 'a', ?, 'r')`,
+				`INSERT INTO catch_up_mark (tenant, caller, account, at) VALUES ('t', 'a', ?, 1)`,
 			} {
 				if _, err := tx.Exec(q, i); err != nil {
 					t.Error(err)
@@ -84,7 +84,7 @@ func TestABackupIsMadeWhileTheServiceWrites(t *testing.T) {
 
 	copied := testkit.DBAt(t, file)
 	var sent, sources, gaps int
-	if err := copied.QueryRow(`SELECT (SELECT count(*) FROM outbox), (SELECT count(*) FROM job_source), (SELECT count(*) FROM mirror_gap)`).Scan(&sent, &sources, &gaps); err != nil {
+	if err := copied.QueryRow(`SELECT (SELECT count(*) FROM outbox), (SELECT count(*) FROM job_source), (SELECT count(*) FROM catch_up_mark)`).Scan(&sent, &sources, &gaps); err != nil {
 		t.Fatal(err)
 	}
 	if sent != 5000 || sources != gaps || sources > writes {

@@ -27,7 +27,7 @@ func identityRig(t *testing.T, was bool) (*gotd.Live, *identity.Store, *scripted
 			t.Fatal(err)
 		}
 	}
-	return &gotd.Live{Store: l.Store, Mirror: l.Mirror, Engine: gotd.New(), Now: time.Now}, ids, &scriptedConn{srv: l.Servers[t1]}
+	return &gotd.Live{Store: l.Store, Engine: gotd.New(), Now: time.Now}, ids, &scriptedConn{srv: l.Servers[t1]}
 }
 
 func TestTheFirstConnectionSaysWhoAnAccountIs(t *testing.T) {
