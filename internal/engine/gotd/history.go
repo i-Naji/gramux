@@ -83,16 +83,41 @@ func (c *Client) previewReplies(ctx context.Context, in tg.InputPeerClass, page 
 	if err != nil {
 		return
 	}
-	found, _ := rendered(res)
+	list, err := messages(res)
+	if err != nil {
+		return
+	}
+	_, ents := rendered(res)
 	text := map[int]string{}
-	for _, m := range found {
-		text[m.ID] = preview(m)
+	for _, mc := range list {
+		if m, ok := ents.render(mc); ok && inPeer(mc, in) {
+			text[m.ID] = preview(m)
+		}
 	}
 	for i, m := range page {
 		if p, ok := text[m.ReplyTo]; ok && !onPage[m.ReplyTo] {
 			page[i].ReplyPreview = p
 		}
 	}
+}
+
+// inPeer reports whether a message is in a chat. Outside channels Telegram
+// looks messages up by number alone, and answers with one of any chat.
+func inPeer(mc tg.MessageClass, in tg.InputPeerClass) bool {
+	m, ok := mc.(interface{ GetPeerID() tg.PeerClass })
+	if !ok {
+		return false
+	}
+	kind, id := space(m.GetPeerID())
+	switch v := in.(type) {
+	case *tg.InputPeerUser:
+		return kind == chats.User && id == v.UserID
+	case *tg.InputPeerChat:
+		return kind == chats.Group && id == v.ChatID
+	case *tg.InputPeerChannel:
+		return kind == chats.Channel && id == v.ChannelID
+	}
+	return false
 }
 
 // preview is the beginning of a message, or what it carries.

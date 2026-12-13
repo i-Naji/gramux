@@ -232,7 +232,7 @@ func TestBotEventsFollowTheReadList(t *testing.T) {
 		}
 	}
 	g := app.Grant{Name: "b", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats, app.ScopeRead, app.ScopeSend},
-		ReadChats: []string{"channel:700"}, SendTo: []string{"channel:700"}}
+		ReadChats: []string{"channel:700", "user:42"}, SendTo: []string{"channel:700"}}
 	v, err := w.svc.BotEvents(ctx, g, "U1", 0, 0)
 	if err != nil || len(v.Events) != 2 || v.Events[1].Chat != "channel:700" || v.Next != 3 {
 		t.Fatalf("events: %+v %v", v, err)

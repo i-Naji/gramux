@@ -17,6 +17,10 @@ import (
 	"github.com/i-Naji/gramux/internal/media/mediatest"
 )
 
+// planner may also see and delete what is scheduled for Bob.
+var planner = app.Grant{Name: "planner", Tenant: "T1", Accounts: []string{"U1"}, ReadChats: []string{"user:502"}, SendTo: []string{"user:502"},
+	Scopes: []string{app.ScopeSend, app.ScopeRead, app.ScopeDelete}}
+
 // writer may write to Bob, read Alice, and use the shop bot.
 var writer = app.Grant{Name: "writer", Tenant: "T1", Accounts: []string{"U1"}, ReadChats: []string{"user:501"}, SendTo: []string{"user:502"},
 	Scopes: []string{app.ScopeSend, app.ScopeRead, app.ScopeInteract}, Bots: []string{"@shop_bot"}}
@@ -68,14 +72,14 @@ func TestAMessageIsLeftForLater(t *testing.T) {
 
 func TestScheduledMessagesAndDraftsAreManaged(t *testing.T) {
 	w := extrasWorld(t)
-	list, err := w.svc.ScheduledList(ctx, writer, "U1", "user:502")
+	list, err := w.svc.ScheduledList(ctx, planner, "U1", "user:502")
 	if err != nil || len(list.Messages) != 1 || list.Messages[0].ID != 3 {
 		t.Errorf("scheduled: %+v %v", list, err)
 	}
 	for _, c := range []struct {
 		do, ask string
 	}{{"send_now", "scheduled now user:502 [3]"}, {"delete", "scheduled drop user:502 [3]"}} {
-		if res, err := w.svc.ScheduledChange(ctx, writer, "U1", "user:502", app.ScheduledRequest{MessageIDs: []int{3}, Do: c.do}); err != nil || w.eng.LastAsk != c.ask || len(res.MessageIDs) != 1 || (c.do == "send_now") != (len(res.SentIDs) == 1) {
+		if res, err := w.svc.ScheduledChange(ctx, planner, "U1", "user:502", app.ScheduledRequest{MessageIDs: []int{3}, Do: c.do}); err != nil || w.eng.LastAsk != c.ask || len(res.MessageIDs) != 1 || (c.do == "send_now") != (len(res.SentIDs) == 1) {
 			t.Errorf("%s: %+v %v, asked %q", c.do, res, err, w.eng.LastAsk)
 		}
 	}
@@ -254,9 +258,8 @@ func TestComposingNeedsTheGrant(t *testing.T) {
 			_, err := w.svc.CardSend(ctx, g, "U1", c, app.CardRequest{Card: engine.Card{Dice: "🎲"}})
 			return err
 		},
-		"scheduled": func(g app.Grant, c string) error { _, err := w.svc.ScheduledList(ctx, g, "U1", c); return err },
 		"scheduled change": func(g app.Grant, c string) error {
-			_, err := w.svc.ScheduledChange(ctx, g, "U1", c, app.ScheduledRequest{MessageIDs: []int{3}, Do: "delete"})
+			_, err := w.svc.ScheduledChange(ctx, g, "U1", c, app.ScheduledRequest{MessageIDs: []int{3}, Do: "send_now"})
 			return err
 		},
 		"draft": func(g app.Grant, c string) error {

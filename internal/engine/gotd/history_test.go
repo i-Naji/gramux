@@ -5,7 +5,10 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/gotd/td/tg"
+
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/engine/gotd/script"
 )
 
 // A chat of the list is read from Telegram when asked, page by page, and
@@ -124,5 +127,40 @@ func TestAPageCarriesWhatASummaryNeeds(t *testing.T) {
 	again, err := l.Engine.ChatHistory(ctx, t1, "chat:601", engine.HistoryQuery{Limit: 3})
 	if err != nil || len(again) != 3 {
 		t.Fatalf("page with a failed preview lookup: %d %v", len(again), err)
+	}
+}
+
+// A reply can quote a message of another chat. Its number means another message
+// here, and the other chat may be one that the caller is not to read.
+func TestAReplyToAnotherChatIsNotPreviewed(t *testing.T) {
+	l, srv := listedLane(t)
+	say := func(id int, chat tg.PeerClass, text string) *tg.Message {
+		return &tg.Message{ID: id, PeerID: chat, Message: text, Date: 1000 + id}
+	}
+	alice, group := &tg.PeerUser{UserID: 501}, &tg.PeerChat{ChatID: 601}
+	quotes := say(21, alice, "look at this")
+	quotes.SetReplyTo(func() *tg.MessageReplyHeader {
+		h := &tg.MessageReplyHeader{ReplyToMsgID: 9}
+		h.SetReplyToPeerID(&tg.PeerChannel{ChannelID: 702})
+		return h
+	}())
+	answers := say(22, alice, "yes")
+	answers.SetReplyTo(&tg.MessageReplyHeader{ReplyToMsgID: 10})
+	strays := say(23, alice, "no")
+	strays.SetReplyTo(&tg.MessageReplyHeader{ReplyToMsgID: 11})
+	script.Answer(srv, func(*tg.MessagesGetHistoryRequest) (*tg.MessagesMessages, error) {
+		return &tg.MessagesMessages{Messages: []tg.MessageClass{strays, answers, quotes}}, nil
+	})
+	script.Answer(srv, func(req *tg.MessagesGetMessagesRequest) (*tg.MessagesMessages, error) {
+		return &tg.MessagesMessages{Messages: []tg.MessageClass{say(9, group, "a secret"), say(10, alice, "are you in?"), say(11, group, "another secret")}}, nil
+	})
+	page, err := l.Engine.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{Limit: 3})
+	if err != nil || len(page) != 3 {
+		t.Fatalf("page: %+v %v", page, err)
+	}
+	for i, want := range []engine.ChatMessage{{}, {ReplyTo: 10, ReplyPreview: "are you in?"}, {ReplyTo: 11}} {
+		if page[i].ReplyTo != want.ReplyTo || page[i].ReplyPreview != want.ReplyPreview {
+			t.Errorf("message %d: answers %d %q, want %d %q", page[i].ID, page[i].ReplyTo, page[i].ReplyPreview, want.ReplyTo, want.ReplyPreview)
+		}
 	}
 }

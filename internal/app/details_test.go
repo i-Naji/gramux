@@ -34,13 +34,15 @@ func without(g app.Grant, scope string) app.Grant {
 func TestQuestionsAboutAChatReachTheEngineWithinLimits(t *testing.T) {
 	w := extrasWorld(t)
 	const chat = "user:501"
+	threads := scholar
+	threads.ReadChats = []string{chat, "channel:790"} // where the comments are
 	for _, c := range []struct {
 		name string
 		run  func() (any, error)
 		ask  string
 	}{
 		{"thread", func() (any, error) {
-			return w.svc.ThreadRead(ctx, scholar, "U1", chat, 11, app.HistoryQuery{BeforeID: 60, AfterID: 40, Limit: 5000})
+			return w.svc.ThreadRead(ctx, threads, "U1", chat, 11, app.HistoryQuery{BeforeID: 60, AfterID: 40, Limit: 5000})
 		}, "thread user:501 11 before 60 after 40 limit 100"},
 		{"topics", func() (any, error) {
 			return w.svc.TopicList(ctx, scholar, "U1", chat, app.TopicQuery{Text: "pla", Cursor: "go-on"})
@@ -79,7 +81,7 @@ func TestQuestionsAboutAChatReachTheEngineWithinLimits(t *testing.T) {
 			t.Errorf("%s: %+v %v\nasked %q, want %q", c.name, res, err, w.eng.LastAsk, c.ask)
 		}
 	}
-	view, err := w.svc.ThreadRead(ctx, scholar, "U1", chat, 11, app.HistoryQuery{})
+	view, err := w.svc.ThreadRead(ctx, threads, "U1", chat, 11, app.HistoryQuery{})
 	if err != nil || view.Chat != "channel:790" || view.OldestID != 51 || view.NewestID != 52 || view.Count != 2 {
 		t.Errorf("a thread: %+v %v", view, err)
 	}
@@ -94,6 +96,7 @@ func TestQuestionsAboutAChatNeedTheGrant(t *testing.T) {
 		run   func(g app.Grant, chat string) error
 	}{
 		"thread": {app.ScopeRead, func(g app.Grant, c string) error {
+			g.ReadChats = append([]string{"channel:790"}, g.ReadChats...) // where the comments are
 			_, err := w.svc.ThreadRead(ctx, g, "U1", c, 11, app.HistoryQuery{})
 			return err
 		}},

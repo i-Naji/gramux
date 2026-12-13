@@ -172,6 +172,7 @@ func Explain(err error) Problem {
 	var flood engine.FloodWait
 	var other *engine.OtherUser
 	var part *PartlySent
+	var unlisted *notListed
 	switch {
 	case errors.As(err, &part):
 		p.Message = fmt.Sprintf("%s (message ids %v), because %s", part.count(), part.Sent, part.why())
@@ -187,6 +188,9 @@ func Explain(err error) Problem {
 	case errors.Is(err, engine.ErrReserved):
 		p.Message = "that belongs to the approval of writes: the chat with one of the service's own bots, or a card in Saved Messages and what is there while it waits. Only the owner acts there"
 		p.Action = "do not retry, and do not look for another way; notify_owner and ask_owner reach the owner"
+	case errors.As(err, &unlisted):
+		p.Message = unlisted.Error()
+		p.Action = "do not retry; the owner can add that chat to what the token may read"
 	case errors.As(err, &input):
 		p.Message, p.Field = input.Problem, input.Field
 	case errors.Is(err, engine.ErrUnknownCursor):

@@ -43,8 +43,19 @@ type ThreadView struct {
 	Count int `json:"count"`
 }
 
+// notListed refuses comments whose group is not on the read list. They are
+// messages of that group, whichever channel they were asked through.
+type notListed struct{ chat string }
+
+func (e *notListed) Error() string {
+	return "the comments are messages of " + e.chat + ", the channel's discussion group, which is not on this token's read list"
+}
+
+func (e *notListed) Unwrap() error { return ErrForbidden }
+
 // ThreadRead reads the comments under a post, or the messages of a topic,
-// of a chat of the read list.
+// of a chat of the read list. The group that comments are in has to be on the
+// list too.
 func (s *Service) ThreadRead(ctx context.Context, g Grant, account, chat string, rootID int, q HistoryQuery) (view ThreadView, err error) {
 	c, err := s.enter("thread read", g, account, chat)
 	defer func() { c.done(err, "chat", chat, "root", rootID, "messages", len(view.Messages)) }()
@@ -61,6 +72,9 @@ func (s *Service) ThreadRead(ctx context.Context, g Grant, account, chat string,
 	t, err := s.Chats.Thread(ctx, c.a, chat, rootID, asked)
 	if err != nil {
 		return ThreadView{}, err
+	}
+	if !c.g.readable(t.Chat) {
+		return ThreadView{}, &notListed{t.Chat}
 	}
 	return ThreadView{ChatView: chatView(t.Chat, t.Messages), Count: t.Count}, nil
 }

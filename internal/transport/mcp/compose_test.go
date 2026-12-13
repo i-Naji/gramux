@@ -33,8 +33,11 @@ func TestAnAgentComposes(t *testing.T) {
 		}
 	}
 	due := w.Service.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
-	s := connect(t, w, OwnerToken)
 	const chat = "user:502"
+	owner := w.Grants[OwnerToken]
+	owner.ReadChats = append(slices.Clone(owner.ReadChats), chat)
+	w.Grants[OwnerToken] = owner
+	s := connect(t, w, OwnerToken)
 	for _, c := range []struct {
 		tool     string
 		args     map[string]any

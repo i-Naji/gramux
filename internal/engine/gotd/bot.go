@@ -130,12 +130,25 @@ func linksOf(text string, ents []tg.MessageEntityClass) []engine.TextLink {
 	return out
 }
 
+// sameChat reports whether a reply answers a message of the chat it is in. One
+// that quotes a message of another chat has that chat's number for it, which
+// means another message here.
+func sameChat(h *tg.MessageReplyHeader, chat tg.PeerClass) bool {
+	other, ok := h.GetReplyToPeerID()
+	if !ok {
+		return true
+	}
+	kind, id := space(other)
+	here, hereID := space(chat)
+	return kind == here && id == hereID
+}
+
 func chatMessage(m *tg.Message) engine.ChatMessage {
 	out := engine.ChatMessage{ID: m.ID, Date: time.Unix(int64(m.Date), 0).UTC(), Out: m.Out, Text: m.Message, MentionsMe: m.Mentioned}
 	if m.EditDate != 0 {
 		out.Edited = time.Unix(int64(m.EditDate), 0).UTC()
 	}
-	if h, ok := m.ReplyTo.(*tg.MessageReplyHeader); ok {
+	if h, ok := m.ReplyTo.(*tg.MessageReplyHeader); ok && sameChat(h, m.PeerID) {
 		out.ReplyTo = h.ReplyToMsgID
 	}
 	if p, ok := m.Media.(*tg.MessageMediaPoll); ok {

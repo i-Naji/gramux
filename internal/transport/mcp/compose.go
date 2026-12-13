@@ -169,11 +169,28 @@ func composeTools(s *toolbox, svc *app.Service, g app.Grant) {
 			return svc.PollVoters(ctx, g, in.Account, in.Chat, in.MessageID, app.VotersQuery{Cursor: in.Cursor, Limit: in.Limit})
 		})
 		tool(s, &mcp.Tool{
+			Name: "scheduled_list", Title: "Messages waiting to be sent",
+			Description: "Messages waiting to be sent; date is when.",
+			Annotations: looks(),
+		}, func(ctx context.Context, in toChat) (any, error) {
+			return svc.ScheduledList(ctx, g, in.Account, in.Chat)
+		})
+		tool(s, &mcp.Tool{
 			Name: "messages_translate", Title: "Translate messages",
 			Description: "Messages in another language, by Telegram; denied without Premium." + others,
 			Annotations: looks(),
 		}, func(ctx context.Context, in translateArgs) (any, error) {
 			return svc.Translate(ctx, g, in.Account, in.Chat, app.TranslateRequest{MessageIDs: in.MessageIDs, To: in.To})
+		})
+	}
+	if g.Can(app.ScopeSend) || g.Can(app.ScopeDelete) {
+		tool(s, &mcp.Tool{
+			Name: "scheduled_change", Title: "Send or delete scheduled messages",
+			Description: "Sends messages of scheduled_list now (sent_ids are their new ids), " +
+				"or deletes them unsent, which needs the delete scope.",
+			Annotations: changes(true),
+		}, func(ctx context.Context, in scheduledArgs) (any, error) {
+			return svc.ScheduledChange(ctx, g, in.Account, in.Chat, app.ScheduledRequest{MessageIDs: in.MessageIDs, Do: in.Do})
 		})
 	}
 	if !g.Can(app.ScopeSend) {
@@ -214,20 +231,6 @@ func composeTools(s *toolbox, svc *app.Service, g app.Grant) {
 			req.Tables = append(req.Tables, engine.Table(t))
 		}
 		return svc.TablesSend(ctx, g, in.Account, in.Chat, req)
-	})
-	tool(s, &mcp.Tool{
-		Name: "scheduled_list", Title: "Messages waiting to be sent",
-		Description: "Messages waiting to be sent; date is when.",
-		Annotations: looks(),
-	}, func(ctx context.Context, in toChat) (any, error) {
-		return svc.ScheduledList(ctx, g, in.Account, in.Chat)
-	})
-	tool(s, &mcp.Tool{
-		Name: "scheduled_change", Title: "Send or delete scheduled messages",
-		Description: "Sends messages of scheduled_list now (sent_ids are their new ids), or deletes them unsent.",
-		Annotations: changes(true),
-	}, func(ctx context.Context, in scheduledArgs) (any, error) {
-		return svc.ScheduledChange(ctx, g, in.Account, in.Chat, app.ScheduledRequest{MessageIDs: in.MessageIDs, Do: in.Do})
 	})
 	tool(s, &mcp.Tool{
 		Name: "draft_save", Title: "Leave a draft",

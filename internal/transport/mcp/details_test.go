@@ -21,6 +21,9 @@ func TestAnAgentLooksCloser(t *testing.T) {
 			t.Errorf("%s is offered to a research-only caller", tool)
 		}
 	}
+	owner := w.Grants[OwnerToken]
+	owner.ReadChats = append(slices.Clone(owner.ReadChats), "channel:790") // where the comments are
+	w.Grants[OwnerToken] = owner
 	s := connect(t, w, OwnerToken)
 	const chat = "user:501"
 	for _, c := range []struct {

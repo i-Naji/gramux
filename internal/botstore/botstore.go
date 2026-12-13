@@ -448,3 +448,17 @@ func (s *Store) Events(ctx context.Context, a engine.Account, after int, wait ti
 		}
 	}
 }
+
+// InlineQuery returns the inline query with an id, if the bot got one.
+func (s *Store) InlineQuery(ctx context.Context, a engine.Account, queryID string) (Event, bool, error) {
+	e := Event{Kind: "inline_query", QueryID: queryID}
+	var at int64
+	err := s.db.QueryRowContext(ctx, `SELECT id, from_id, from_name, data, at FROM bot_event
+		WHERE tenant = ? AND account = ? AND kind = ? AND query_id = ?`, a.Tenant, a.User, e.Kind, queryID).
+		Scan(&e.ID, &e.FromID, &e.From, &e.Data, &at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Event{}, false, nil
+	}
+	e.At = time.Unix(at, 0).UTC()
+	return e, err == nil, err
+}

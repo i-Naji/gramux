@@ -146,7 +146,7 @@ func (s *Service) CardSend(ctx context.Context, g Grant, account, chat string, i
 }
 
 // ScheduledList returns the messages waiting to be sent to a chat of the
-// send list, the next one first. Their dates are when they go out, and
+// read list, the next one first. Their dates are when they go out, and
 // their ids are good for ScheduledChange only.
 func (s *Service) ScheduledList(ctx context.Context, g Grant, account, chat string) (view ChatView, err error) {
 	c, err := s.enter("scheduled list", g, account, chat)
@@ -161,8 +161,8 @@ func (s *Service) ScheduledList(ctx context.Context, g Grant, account, chat stri
 	return ChatView{Chat: chat, Messages: chatMessages(ms)}, nil
 }
 
-// ScheduledRequest sends scheduled messages now ("send_now") or deletes
-// them unsent ("delete").
+// ScheduledRequest sends scheduled messages now ("send_now"), or deletes
+// them unsent ("delete"), which needs the delete scope.
 type ScheduledRequest struct {
 	MessageIDs []int  `json:"message_ids"`
 	Do         string `json:"do"`

@@ -116,7 +116,7 @@ func init() {
 		"message reactions": onChat(ScopeRead, readList, false), "unseen": onChat(ScopeRead, readList, false), "post search": account(ScopeResearch, false),
 		"saved chats": onChat(ScopeRead, readList, false), "saved read": onChat(ScopeRead, readList, false), "contacts": account(ScopeContacts, false),
 		"find chats": account(ScopeChats, false), "resolve name": account(ScopeChats, false), "drafts": account(ScopeRead, false),
-		"scheduled list": onChat(ScopeSend, sendList, false), "poll voters": onChat(ScopeRead, readList, false),
+		"scheduled list": onChat(ScopeRead, readList, false), "poll voters": onChat(ScopeRead, readList, false),
 		"inline query": onChat(ScopeSend, sendList, false), "bot read": {Scope: ScopeInteract, Target: botTarget}, "owner wait": {Scope: ScopeOwner},
 
 		// Messages.
@@ -164,7 +164,7 @@ func init() {
 		"chat delete": class(onChat(ScopeDelete, sendList, true), classDelete, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, in DeleteRequest) (any, error) {
 			return s.ChatDelete(ctx, g, r.Account, r.Chat, in)
 		})),
-		"scheduled delete": class(onChat(ScopeSend, sendList, false), classDelete, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, in scheduledFields) (any, error) {
+		"scheduled delete": class(onChat(ScopeDelete, sendList, false), classDelete, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, in scheduledFields) (any, error) {
 			return s.ScheduledChange(ctx, g, r.Account, r.Chat, in.ScheduledRequest)
 		})),
 		"chat react": class(onChat(ScopeSend, sendList, true), classReact, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, in reactFields) (any, error) {

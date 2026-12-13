@@ -211,9 +211,18 @@ type BotEventsView struct {
 	Next   int              `json:"next"`
 }
 
+// shows reports whether the grant may see an event: one in a chat by the chat,
+// and an inline query, which is in none, by the person who typed it.
+func (g Grant) shows(e botstore.Event) bool {
+	if e.Chat == "" {
+		return g.readable(e.FromID)
+	}
+	return g.readable(e.Chat)
+}
+
 // BotEvents returns a bot's inline queries and the comings and goings in
 // its groups, after a cursor, waiting up to seconds for one. Events of
-// chats off the read list are left out.
+// chats and people off the read list are left out.
 func (s *Service) BotEvents(ctx context.Context, g Grant, account string, after, seconds int) (view BotEventsView, err error) {
 	c, err := s.enter("bot events", g, account, "")
 	defer func() { c.done(err, "events", len(view.Events)) }()
@@ -235,7 +244,7 @@ func (s *Service) BotEvents(ctx context.Context, g Grant, account string, after,
 		}
 		for _, e := range evs {
 			view.Next = e.ID
-			if e.Chat == "" || c.g.readable(e.Chat) {
+			if c.g.shows(e) {
 				view.Events = append(view.Events, e)
 			}
 		}
@@ -271,6 +280,14 @@ func (s *Service) InlineAnswer(ctx context.Context, g Grant, account, queryID st
 	}
 	if _, err := s.gate(ctx, c, results, ""); err != nil {
 		return ActionResult{}, err
+	}
+	// Only a query that BotEvents has for this access.
+	asked, found, err := s.BotStore.InlineQuery(ctx, c.a, queryID)
+	if err != nil {
+		return ActionResult{}, err
+	}
+	if !found || !g.Can(ScopeRead) || !c.g.shows(asked) {
+		return ActionResult{}, fmt.Errorf("%w: no inline query %s", ErrNotFound, queryID)
 	}
 	if err := s.perform(ctx, c, func(ctx context.Context) ([]int, error) {
 		return nil, s.BotWriter.AnswerInline(ctx, c.a, id, results, cache)
