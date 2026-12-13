@@ -1,0 +1,125 @@
+package gotd
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/gotd/td/bin"
+	"github.com/gotd/td/telegram"
+	"github.com/gotd/td/telegram/updates/hook"
+	"github.com/gotd/td/tg"
+)
+
+// What the account itself does moves its update position as well, and Telegram
+// says so in the answer to the request and nowhere else. An update loop that
+// does not hear of it takes the next update for a gap, waits half a second and
+// asks for the difference. So each such answer goes to the loop, here and in no
+// other place.
+
+// Connect makes the client's requests go through inv, and what they change
+// known to the client's update loop.
+func (c *Client) Connect(inv tg.Invoker) {
+	c.API = tg.NewClient(c.ownActions(inv))
+}
+
+func (c *Client) ownActions(next tg.Invoker) tg.Invoker {
+	next = hook.AffectedHook(affected{c}).Handle(next)
+	return telegram.InvokeFunc(func(ctx context.Context, input bin.Encoder, output bin.Decoder) error {
+		if err := next.Invoke(ctx, input, output); err != nil {
+			return err
+		}
+		if u := updatesOf(input, output, c.UserID); u != nil {
+			c.tell(ctx, "an own action", func(ctx context.Context, loop *Updates) error { return loop.Handle(ctx, u) })
+		}
+		return nil
+	})
+}
+
+// affected takes the positions that reads and deletions return.
+type affected struct{ c *Client }
+
+func (a affected) HandleAffected(ctx context.Context, channelID int64, pts, ptsCount int) error {
+	a.c.tell(ctx, "an own read or deletion", func(ctx context.Context, loop *Updates) error {
+		return loop.HandleAffected(ctx, channelID, pts, ptsCount)
+	})
+	return nil
+}
+
+// tellTime bounds handing an answer to the loop, which takes it at once unless
+// it is far behind.
+const tellTime = 5 * time.Second
+
+// tell hands something to the running loop. The request it comes from has been
+// carried out: whatever fails here changes nothing about that, and the caller
+// is not told. The chat list is read again then, since it may lack something.
+func (c *Client) tell(ctx context.Context, what string, f func(ctx context.Context, loop *Updates) error) {
+	loop := c.loop.Load()
+	if loop == nil {
+		return // nobody keeps a position: the next start asks for the difference
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tellTime)
+	defer cancel()
+	err := f(ctx, loop)
+	if err == nil {
+		return
+	}
+	c.logged("updates: "+what+" did not reach the loop", err)
+	if c.Chats != nil {
+		if err := c.Chats.MarkStale(ctx, c.UserID); err != nil {
+			c.logged("updates: marking the chat list", fmt.Errorf("%s: %w", what, err))
+		}
+	}
+}
+
+// updatesOf returns the updates that the answer to a request carries, if any.
+func updatesOf(input bin.Encoder, output bin.Decoder, self int64) tg.UpdatesClass {
+	var u tg.UpdatesClass
+	switch v := output.(type) {
+	case *tg.UpdatesBox:
+		u = v.Updates
+	case *tg.MessagesInvitedUsers: // a new basic group, or people added to one
+		u = v.Updates
+	case *tg.MessagesChatInviteJoinResultBox:
+		if ok, joined := v.ChatInviteJoinResult.(*tg.MessagesChatInviteJoinResultOk); joined {
+			u = ok.Updates
+		}
+	}
+	if short, ok := u.(*tg.UpdateShortSentMessage); ok {
+		return wholeSent(input, short, self)
+	}
+	return u
+}
+
+// wholeSent puts together the message that a short answer leaves to the one who
+// sent it: the answer has only its number, date and formatting.
+func wholeSent(input bin.Encoder, u *tg.UpdateShortSentMessage, self int64) tg.UpdatesClass {
+	req, ok := input.(interface {
+		GetPeer() tg.InputPeerClass
+		GetMessage() string
+	})
+	if !ok {
+		return u
+	}
+	m := &tg.Message{ID: u.ID, Out: true, Message: req.GetMessage(), Date: u.Date, Entities: u.Entities, Media: u.Media}
+	switch p := req.GetPeer().(type) {
+	case *tg.InputPeerUser:
+		m.PeerID = &tg.PeerUser{UserID: p.UserID}
+	case *tg.InputPeerSelf:
+		m.PeerID = &tg.PeerUser{UserID: self}
+	case *tg.InputPeerChat:
+		m.PeerID = &tg.PeerChat{ChatID: p.ChatID}
+	default:
+		return u // a channel, which answers in full
+	}
+	if r, ok := input.(interface {
+		GetReplyTo() (tg.InputReplyToClass, bool)
+	}); ok {
+		if to, ok := r.GetReplyTo(); ok {
+			if to, ok := to.(*tg.InputReplyToMessage); ok {
+				m.SetReplyTo(&tg.MessageReplyHeader{ReplyToMsgID: to.ReplyToMsgID})
+			}
+		}
+	}
+	return &tg.UpdateShort{Update: &tg.UpdateNewMessage{Message: m, Pts: u.Pts, PtsCount: u.PtsCount}, Date: u.Date}
+}

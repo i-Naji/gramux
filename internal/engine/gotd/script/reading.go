@@ -205,8 +205,10 @@ func (s *Server) readHistory(req *tg.MessagesReadHistoryRequest) (*tg.MessagesAf
 	d := s.dialogs[key]
 	d.readIn = max(d.readIn, req.MaxID)
 	d.unread = d.unreadAfter(d.readIn)
-	s.pts++
-	return &tg.MessagesAffectedMessages{Pts: s.pts, PtsCount: 1}, true, nil
+	pts := s.own(1, func(pts int) tg.UpdateClass {
+		return &tg.UpdateReadHistoryInbox{Peer: d.peer, MaxID: d.readIn, StillUnreadCount: d.unread, Pts: pts, PtsCount: 1}
+	})
+	return &tg.MessagesAffectedMessages{Pts: pts, PtsCount: 1}, true, nil
 }
 
 // channelReadHistory answers channels.readHistory for a supergroup or

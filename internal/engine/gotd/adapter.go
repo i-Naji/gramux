@@ -8,9 +8,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
-	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 
@@ -60,8 +60,8 @@ type Client struct {
 	misses map[string]time.Time // names found not to be bots, and until when
 	// Changes, when set, receives what the account's updates bring.
 	Changes *engine.ChangeLog
-	// Updates receives the updates a join call returns, when set.
-	Updates telegram.UpdateHandler
+	// loop is the running update loop, if any: see own.go.
+	loop atomic.Pointer[Updates]
 
 	// The running update loop registers a hook that is called when Telegram
 	// reveals the channel of a source, so the loop can start tracking it.
@@ -522,9 +522,6 @@ func (e *Engine) join(ctx context.Context, a engine.Account, peer, over string) 
 			p.Join = state.JoinMember
 			c.logged("join: recording the channel", c.adopt(ctx, &p, ch))
 		}
-	}
-	if c.Updates != nil {
-		c.logged("join: its updates", c.Updates.Handle(ctx, ok.Updates))
 	}
 	return engine.Joined, nil
 }

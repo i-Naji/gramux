@@ -102,9 +102,10 @@ func Open(f *fixture.Fixture, path string) (*Lane, error) {
 		l.Calls[a] = calls
 		calls.Start(running)
 		c := &gotd.Client{
-			Account: a, UserID: int64(i + 1), API: tg.NewClient(calls.Wrap(srv)), Store: l.Store,
+			Account: a, UserID: int64(i + 1), Store: l.Store,
 			Sources: srv.Sources(), PageSize: f.Limits.PageSize, Chats: chats.New(db, time.Now),
 		}
+		c.Connect(calls.Wrap(srv))
 		l.clients[a] = c
 		clients = append(clients, c)
 	}

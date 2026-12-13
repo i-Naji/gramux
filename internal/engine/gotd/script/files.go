@@ -171,7 +171,6 @@ func (s *Server) sendMedia(req *tg.MessagesSendMediaRequest) (tg.UpdatesClass, b
 	s.addFile(id, sent.Data)
 	d := s.dialogs[key]
 	s.nextMsg++
-	s.pts++
 	msg := &tg.Message{ID: s.nextMsg, Out: true, PeerID: d.peer, Message: req.Message, Media: media, Date: int(s.f.Now.Unix())}
 	if r, ok := req.ReplyTo.(*tg.InputReplyToMessage); ok {
 		msg.SetReplyTo(&tg.MessageReplyHeader{ReplyToMsgID: r.ReplyToMsgID})
@@ -189,6 +188,7 @@ func (s *Server) sendMedia(req *tg.MessagesSendMediaRequest) (tg.UpdatesClass, b
 		s.polls[msg.ID] = p
 	}
 	s.calls["send_media:"+key]++
+	s.own(1, func(pts int) tg.UpdateClass { return &tg.UpdateNewMessage{Message: msg, Pts: pts, PtsCount: 1} })
 	return &tg.Updates{Date: 1, Updates: []tg.UpdateClass{
 		&tg.UpdateMessageID{ID: msg.ID, RandomID: req.RandomID},
 		&tg.UpdateNewMessage{Message: msg, Pts: s.pts, PtsCount: 1},
@@ -319,7 +319,6 @@ func (s *Server) sendMultiMedia(req *tg.MessagesSendMultiMediaRequest) (tg.Updat
 		}
 		file.Caption = single.Message
 		s.nextMsg++
-		s.pts++
 		m := &tg.Message{ID: s.nextMsg, Out: true, PeerID: d.peer, Message: single.Message, Date: int(s.f.Now.Unix())}
 		m.SetGroupedID(group)
 		if r, ok := req.ReplyTo.(*tg.InputReplyToMessage); ok {
@@ -331,6 +330,7 @@ func (s *Server) sendMultiMedia(req *tg.MessagesSendMultiMediaRequest) (tg.Updat
 			s.sentFiles = map[int]SentFile{}
 		}
 		s.sentFiles[m.ID] = file
+		s.own(1, func(pts int) tg.UpdateClass { return &tg.UpdateNewMessage{Message: m, Pts: pts, PtsCount: 1} })
 		out.Updates = append(out.Updates, &tg.UpdateMessageID{ID: m.ID, RandomID: single.RandomID},
 			&tg.UpdateNewMessage{Message: m, Pts: s.pts, PtsCount: 1})
 	}

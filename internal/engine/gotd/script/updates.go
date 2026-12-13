@@ -26,6 +26,15 @@ func (s *Server) pushCommon(u tg.UpdateClass, keys ...string) {
 	}
 }
 
+// own records something the account itself did, which moves its position by n.
+// Telegram says so in the answer to the request, and tells only its other
+// devices by an update.
+func (s *Server) own(n int, upd func(pts int) tg.UpdateClass) (pts int) {
+	s.pts += n
+	s.events = append(s.events, commonEvent{pts: s.pts, upd: upd(s.pts)})
+	return s.pts
+}
+
 // wire crosses the wire encoding, as a pushed update does. It runs under
 // the server's lock: encoding writes the flags of the objects it encodes,
 // and a reply may be encoding the same message.
@@ -218,6 +227,7 @@ func (s *Server) SkipAhead() {
 
 // difference answers updates.getDifference from the account's sequence.
 func (s *Server) difference(req *tg.UpdatesGetDifferenceRequest) tg.UpdatesDifferenceClass {
+	s.calls["difference"]++
 	state := tg.UpdatesState{Pts: s.pts, Date: int(s.f.Now.Unix())}
 	if s.tooLong {
 		s.tooLong = false

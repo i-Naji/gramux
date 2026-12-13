@@ -376,8 +376,8 @@ func (l *Live) serveUser(ctx context.Context, a engine.Account, c Conn) error {
 		}
 	})
 	defer calls.Start(ctx)()
-	api := tg.NewClient(calls.Wrap(c.API().Invoker()))
-	client := &Client{Account: a, UserID: user.ID, API: api, Store: l.Store, PageSize: size, Chats: l.Chats, Light: light, Log: l.log(), Go: l.Go}
+	client := &Client{Account: a, UserID: user.ID, Store: l.Store, PageSize: size, Chats: l.Chats, Light: light, Log: l.log(), Go: l.Go}
+	client.Connect(calls.Wrap(c.API().Invoker()))
 	if !light {
 		client.Changes = l.Engine.ChangeLog(a)
 	}

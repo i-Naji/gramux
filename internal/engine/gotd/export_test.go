@@ -24,3 +24,6 @@ func KeepBotUpdateForTest(ctx context.Context, l *Live, a engine.Account, u tg.U
 func RecordForTest(c *Client, u *tg.Updates) {
 	c.record(context.Background(), u.Updates, index(u.Users, u.Chats))
 }
+
+// KeepLoopForTest makes the client take a loop for the running one.
+func KeepLoopForTest(c *Client, u *Updates) { c.loop.Store(u) }

@@ -168,13 +168,13 @@ func (l *Live) serveBot(ctx context.Context, a engine.Account, c Conn) error {
 		}
 	})
 	defer calls.Start(ctx)()
-	api := tg.NewClient(calls.Wrap(c.API().Invoker()))
 	size := l.PageSize
 	if size <= 0 {
 		size = 100
 	}
 	// A bot has no dialog list to keep.
-	client := &Client{Account: a, UserID: me.ID, API: api, Store: l.Store, PageSize: size, Log: l.log(), Go: l.Go}
+	client := &Client{Account: a, UserID: me.ID, Store: l.Store, PageSize: size, Log: l.log(), Go: l.Go}
+	client.Connect(calls.Wrap(c.API().Invoker()))
 	if err := client.remember(ctx, index([]tg.UserClass{me}, nil)); err != nil {
 		return err
 	}
@@ -184,7 +184,7 @@ func (l *Live) serveBot(ctx context.Context, a engine.Account, c Conn) error {
 		return err
 	}
 	s.mu.Lock()
-	s.updates, s.bot = loop, &botState{me: me, api: api, client: client, since: time.Now()}
+	s.updates, s.bot = loop, &botState{me: me, api: client.API, client: client, since: time.Now()}
 	s.mu.Unlock()
 	l.log().Info("bot connected", "account", a.String(), "bot", "@"+me.Username)
 

@@ -185,7 +185,7 @@ func (s *Server) research(input bin.Encoder, output bin.Decoder) error {
 		s.calls["join:"+c.label]++
 		c.member = true
 		return reply(output, &tg.MessagesChatInviteJoinResultOk{
-			Updates: &tg.Updates{Chats: []tg.ChatClass{s.chat(c)}, Date: 1},
+			Updates: &tg.Updates{Updates: []tg.UpdateClass{&tg.UpdateChannel{ChannelID: c.id}}, Chats: []tg.ChatClass{s.chat(c)}, Date: 1},
 		})
 
 	case *tg.ChannelsJoinChannelRequest:
@@ -196,7 +196,7 @@ func (s *Server) research(input bin.Encoder, output bin.Decoder) error {
 		s.calls["join:"+c.label]++
 		c.member = true
 		return reply(output, &tg.MessagesChatInviteJoinResultOk{
-			Updates: &tg.Updates{Chats: []tg.ChatClass{s.chat(c)}, Date: 1},
+			Updates: &tg.Updates{Updates: []tg.UpdateClass{&tg.UpdateChannel{ChannelID: c.id}}, Chats: []tg.ChatClass{s.chat(c)}, Date: 1},
 		})
 
 	case *tg.ChannelsGetChannelsRequest:
@@ -352,7 +352,8 @@ func (s *Server) research(input bin.Encoder, output bin.Decoder) error {
 			s.loseAck = false
 			return errNoReply
 		}
-		return reply(output, &tg.UpdateShortSentMessage{Out: true, ID: s.sink[req.RandomID], Pts: 1, PtsCount: 1, Date: 1})
+		id := s.sink[req.RandomID]
+		return reply(output, &tg.UpdateShortSentMessage{Out: true, ID: id, Pts: s.ownMessage(id, &tg.PeerUser{UserID: 1}, req.Message), PtsCount: 1, Date: 1})
 
 	case *tg.UpdatesGetStateRequest:
 		return reply(output, &tg.UpdatesState{Pts: s.pts, Date: 1})

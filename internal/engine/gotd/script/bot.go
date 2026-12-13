@@ -226,7 +226,7 @@ func (s *Server) botRequest(input bin.Encoder, output bin.Decoder) (handled bool
 		if dup {
 			return true, rpc("RANDOM_ID_DUPLICATE")
 		}
-		return true, reply(output, &tg.UpdateShortSentMessage{Out: true, ID: id, Pts: 1, PtsCount: 1, Date: 1})
+		return true, reply(output, &tg.UpdateShortSentMessage{Out: true, ID: id, Pts: s.ownMessage(id, &tg.PeerUser{UserID: BotID}, req.Message), PtsCount: 1, Date: 1})
 
 	case *tg.MessagesStartBotRequest:
 		bot, ok := req.Bot.(*tg.InputUser)

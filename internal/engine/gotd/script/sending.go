@@ -38,7 +38,8 @@ func (s *Server) dialogSend(req *tg.MessagesSendMessageRequest) (tg.UpdatesClass
 	d.msgs = append(d.msgs, m)
 	s.sink[req.RandomID] = s.nextMsg
 	s.calls["dialog_send:"+key]++
-	return &tg.UpdateShortSentMessage{Out: true, ID: s.nextMsg, Pts: 1, PtsCount: 1, Date: 1}, true, nil
+	pts := s.own(1, func(pts int) tg.UpdateClass { return &tg.UpdateNewMessage{Message: m, Pts: pts, PtsCount: 1} })
+	return &tg.UpdateShortSentMessage{Out: true, ID: s.nextMsg, Pts: pts, PtsCount: 1, Date: m.Date}, true, nil
 }
 
 // SentUnder reports whether a send to a chat of the list went out under
@@ -119,8 +120,8 @@ func (s *Server) editMessage(req *tg.MessagesEditMessageRequest) (tg.UpdatesClas
 	s.calls["edit"]++
 	m.Message = text
 	m.SetEditDate(int(s.f.Now.Unix()))
-	s.pts++
-	return &tg.Updates{Updates: []tg.UpdateClass{&tg.UpdateEditMessage{Message: m, Pts: s.pts, PtsCount: 1}}, Date: 1}, true, nil
+	pts := s.own(1, func(pts int) tg.UpdateClass { return &tg.UpdateEditMessage{Message: m, Pts: pts, PtsCount: 1} })
+	return &tg.Updates{Updates: []tg.UpdateClass{&tg.UpdateEditMessage{Message: m, Pts: pts, PtsCount: 1}}, Date: 1}, true, nil
 }
 
 // deleteMessages answers messages.deleteMessages for the chats of people
@@ -133,8 +134,9 @@ func (s *Server) deleteMessages(req *tg.MessagesDeleteMessagesRequest) *tg.Messa
 		}
 	}
 	s.revoked = req.Revoke
-	s.pts++
-	return &tg.MessagesAffectedMessages{Pts: s.pts, PtsCount: len(req.ID)}
+	n := len(req.ID)
+	pts := s.own(n, func(pts int) tg.UpdateClass { return &tg.UpdateDeleteMessages{Messages: req.ID, Pts: pts, PtsCount: n} })
+	return &tg.MessagesAffectedMessages{Pts: pts, PtsCount: n}
 }
 
 // channelDelete answers channels.deleteMessages for a supergroup of the list.
@@ -155,7 +157,7 @@ func (s *Server) channelDelete(req *tg.ChannelsDeleteMessagesRequest) (*tg.Messa
 		}
 	}
 	d.msgs = kept
-	d.pts++
+	d.pts += len(req.ID)
 	return &tg.MessagesAffectedMessages{Pts: d.pts, PtsCount: len(req.ID)}, true, nil
 }
 
@@ -186,12 +188,12 @@ func (s *Server) forwardMessages(req *tg.MessagesForwardMessagesRequest) (tg.Upd
 			return nil, true, rpc("MESSAGE_ID_INVALID")
 		}
 		s.nextMsg++
-		s.pts++
 		m := &tg.Message{ID: s.nextMsg, Out: true, PeerID: to.peer, Message: d.msgs[at].Message, Date: int(s.f.Now.Unix())}
 		m.SetFwdFrom(tg.MessageFwdHeader{FromID: d.peer, Date: d.msgs[at].Date})
 		to.msgs = append(to.msgs, m)
 		s.sink[req.RandomID[i]] = m.ID
 		s.calls["forward:"+toKey]++
+		s.own(1, func(pts int) tg.UpdateClass { return &tg.UpdateNewMessage{Message: m, Pts: pts, PtsCount: 1} })
 		out.Updates = append(out.Updates, &tg.UpdateMessageID{ID: m.ID, RandomID: req.RandomID[i]},
 			&tg.UpdateNewMessage{Message: m, Pts: s.pts, PtsCount: 1})
 	}
@@ -320,4 +322,11 @@ func (s *Server) PollOf(id int) *tg.InputMediaPoll {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.polls[id]
+}
+
+// ownMessage records a message the account sent to a chat that is not in the
+// list, and returns its position.
+func (s *Server) ownMessage(id int, peer tg.PeerClass, text string) int {
+	m := &tg.Message{ID: id, Out: true, PeerID: peer, Message: text, Date: int(s.f.Now.Unix())}
+	return s.own(1, func(pts int) tg.UpdateClass { return &tg.UpdateNewMessage{Message: m, Pts: pts, PtsCount: 1} })
 }

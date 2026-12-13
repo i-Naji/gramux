@@ -98,6 +98,10 @@ func (c *Client) StartUpdates(ctx context.Context, m *mirror.Mirror, opt RunOpti
 		AccessHasher:     c.Store,
 		UserAccessHasher: c.Store,
 		StopOnApplyError: true,
+		// At a start every channel that is followed asks for what it missed. The
+		// account's calls are paced, and an agent's call waits behind those that
+		// are in line: so only a few are at a time.
+		MaxChannelDifferenceConcurrency: 2,
 		OnTooLong: func() {
 			if err := recovery.Do(c.Log, "update gap", func() error {
 				c.lost("", "too_long")
@@ -160,6 +164,7 @@ func (c *Client) StartUpdates(ctx context.Context, m *mirror.Mirror, opt RunOpti
 	case <-started:
 	case <-u.done:
 	}
+	c.loop.Store(u)
 	return u, nil
 }
 
@@ -242,9 +247,32 @@ func (u *Updates) track(ctx context.Context, m *mirror.Mirror, p state.Peer, ado
 	return u.mgr.TrackChannel(ctx, p.ChannelID, in.AccessHash, ch.Pts)
 }
 
+// over reports whether the loop has ended. The manager can still take what
+// nobody will read then.
+func (u *Updates) over() bool {
+	select {
+	case <-u.done:
+		return true
+	default:
+		return false
+	}
+}
+
 // Handle feeds updates pushed by the connection into the manager.
 func (u *Updates) Handle(ctx context.Context, upd tg.UpdatesClass) error {
+	if u.over() {
+		return updates.ErrStopped
+	}
 	return u.mgr.Handle(ctx, upd)
+}
+
+// HandleAffected advances the position of a channel, or of the account with 0,
+// by something the account did itself.
+func (u *Updates) HandleAffected(ctx context.Context, channelID int64, pts, ptsCount int) error {
+	if u.over() {
+		return updates.ErrStopped
+	}
+	return u.mgr.HandleAffected(ctx, channelID, pts, ptsCount)
 }
 
 // Wait blocks until the loop ends by itself and returns why.
@@ -252,6 +280,7 @@ func (u *Updates) Wait() error {
 	<-u.done
 	u.cancel()
 	u.c.clearHook(u)
+	u.c.loop.CompareAndSwap(u, nil)
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	return u.err
