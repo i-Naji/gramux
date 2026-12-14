@@ -152,6 +152,8 @@ func (s *Service) AskOwner(ctx context.Context, g Grant, in Ask) (view AskView, 
 	ctx, done := s.Work.Waiting(ctx)
 	defer done()
 	deadline := time.Now().Add(time.Duration(in.WaitSeconds) * time.Second)
+	seen, stop := s.BotStore.Hub.Subscribe(botstore.Key(c.a, owner))
+	defer stop()
 	for {
 		if found, err := s.answer(ctx, c.a, owner, asked, in.Options, &view); err != nil {
 			return view, err
@@ -164,10 +166,9 @@ func (s *Service) AskOwner(ctx context.Context, g Grant, in Ask) (view AskView, 
 		if !time.Now().Before(deadline) {
 			return view, nil
 		}
-		select {
-		case <-ctx.Done():
+		var werr error
+		if seen, werr = s.BotStore.Hub.Wait(ctx, botstore.Key(c.a, owner), seen, time.Until(deadline)); werr != nil {
 			return view, engine.WaitOver(ctx)
-		case <-time.After(min(500*time.Millisecond, time.Until(deadline))):
 		}
 	}
 }

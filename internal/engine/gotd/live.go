@@ -21,6 +21,7 @@ import (
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/gotd/state"
 	"github.com/i-Naji/gramux/internal/identity"
+	"github.com/i-Naji/gramux/internal/notify"
 	"github.com/i-Naji/gramux/internal/recovery"
 	"github.com/i-Naji/gramux/internal/usage"
 )
@@ -106,6 +107,7 @@ type Live struct {
 
 type liveAccount struct {
 	account engine.Account
+	hub     *notify.Hub
 	scanned chan struct{} // latch: Telegram said the code was accepted
 	wake    chan struct{} // latch: someone wants the account connected
 
@@ -137,7 +139,7 @@ func (l *Live) account(a engine.Account, create bool) *liveAccount {
 		if l.accounts == nil {
 			l.accounts = map[engine.Account]*liveAccount{}
 		}
-		s = &liveAccount{account: a, scanned: make(chan struct{}, 1), wake: make(chan struct{}, 1)}
+		s = &liveAccount{account: a, scanned: make(chan struct{}, 1), wake: make(chan struct{}, 1), hub: l.Engine.Hub}
 		l.accounts[a] = s
 	}
 	return s
@@ -223,9 +225,13 @@ func (s *liveAccount) refuse(err error, login bool) {
 		return
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.refused, s.refusedOnce = err, login
+	s.mu.Unlock()
+	s.woke()
 }
+
+// woke tells the calls that wait on the account that something changed.
+func (s *liveAccount) woke() { s.hub.Notify(ConnectKey(s.account)) }
 
 // retry forgets a refusal as a new connection begins. One of a login that
 // nobody was told of stays until it is told, or the right user is connected.
@@ -330,10 +336,12 @@ func (l *Live) serveUser(ctx context.Context, a engine.Account, c Conn) error {
 	s.mu.Lock()
 	s.login = login
 	s.mu.Unlock()
+	s.woke()
 	defer func() {
 		s.mu.Lock()
 		s.login = nil
 		s.mu.Unlock()
+		s.woke()
 	}()
 
 	for user == nil {
@@ -461,14 +469,15 @@ func (l *Live) wakeUp(ctx context.Context, a engine.Account) (*Login, error) {
 	}
 	l.signal(a)
 	deadline := time.Now().Add(l.connectWait())
+	seen, stop := l.Engine.Hub.Subscribe(ConnectKey(a))
+	defer stop()
 	for login == nil && time.Now().Before(deadline) {
 		if err := s.refusal(); err != nil {
 			return nil, err
 		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(20 * time.Millisecond):
+		var werr error
+		if seen, werr = l.Engine.Hub.Wait(ctx, ConnectKey(a), seen, time.Until(deadline)); werr != nil {
+			return nil, werr
 		}
 		if login, err = l.session(a); err != nil {
 			return nil, err
@@ -599,6 +608,8 @@ func (l *Live) Demand(ctx context.Context, a engine.Account) error {
 	}
 	l.signal(a)
 	deadline := time.Now().Add(l.connectWait())
+	seen, stop := l.Engine.Hub.Subscribe(ConnectKey(a))
+	defer stop()
 	for !l.Engine.Connected(a) {
 		state.mu.Lock()
 		revoked, refused := state.revoked, state.refused
@@ -612,10 +623,9 @@ func (l *Live) Demand(ctx context.Context, a engine.Account) error {
 		if time.Now().After(deadline) {
 			return fmt.Errorf("%w: %s did not connect within %v", engine.ErrNotAuthorized, a, l.connectWait())
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(20 * time.Millisecond):
+		var werr error
+		if seen, werr = l.Engine.Hub.Wait(ctx, ConnectKey(a), seen, time.Until(deadline)); werr != nil {
+			return werr
 		}
 	}
 	return nil
@@ -683,6 +693,7 @@ func (l *Live) Keep(ctx context.Context, a engine.Account, dial func(ctx context
 			s.mu.Lock()
 			s.revoked = true
 			s.mu.Unlock()
+			s.woke()
 			return
 		}
 		if time.Since(began) > time.Minute {

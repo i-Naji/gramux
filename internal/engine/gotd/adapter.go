@@ -17,6 +17,7 @@ import (
 	"github.com/i-Naji/gramux/internal/chats"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/gotd/state"
+	"github.com/i-Naji/gramux/internal/notify"
 	"github.com/i-Naji/gramux/internal/recovery"
 	"github.com/i-Naji/gramux/internal/usage"
 )
@@ -121,6 +122,9 @@ func (c *Client) clearFollow(owner any) {
 type Engine struct {
 	mu      sync.RWMutex
 	clients map[engine.Account]*Client
+	// Hub wakes the calls that wait for an account's connection. Nil wakes
+	// none: they wait out their time.
+	Hub *notify.Hub
 
 	// Demand, when set, is asked to connect an account that has no live
 	// client. It returns once the account is usable, or with why not.
@@ -152,7 +156,11 @@ func (e *Engine) Add(c *Client) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.clients[c.Account] = c
+	e.Hub.Notify(ConnectKey(c.Account))
 }
+
+// ConnectKey is what a wait for the account's connection listens to.
+func ConnectKey(a engine.Account) string { return "connect/" + a.String() }
 
 // Remove takes an account away. Its calls answer ErrNotAuthorized until it
 // is added again.
@@ -160,13 +168,14 @@ func (e *Engine) Remove(a engine.Account) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	delete(e.clients, a)
+	e.Hub.Notify(ConnectKey(a))
 }
 
 var _ engine.Research = (*Engine)(nil)
 
 // New builds an engine over the given accounts.
 func New(clients ...*Client) *Engine {
-	e := &Engine{clients: map[engine.Account]*Client{}, Usage: usage.NewBook(time.Now)}
+	e := &Engine{clients: map[engine.Account]*Client{}, Usage: usage.NewBook(time.Now), Hub: &notify.Hub{}}
 	for _, c := range clients {
 		e.clients[c.Account] = c
 	}

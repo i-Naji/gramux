@@ -181,3 +181,18 @@ func TestTheFirstOutcomeStands(t *testing.T) {
 		t.Errorf("stored: %+v", got)
 	}
 }
+
+func TestAnAnswerWakesAWaitForItAtOnce(t *testing.T) {
+	clk := testkit.NewClock()
+	s := approval.New(testkit.DB(t), clk.Now)
+	r := ask(t, s, request(clk, "h1"))
+	seen, stop := s.Hub.Subscribe(approval.Key(r.ID))
+	defer stop()
+	if _, ok, err := s.Approve(ctx, r.ID); err != nil || !ok { // between looking and waiting
+		t.Fatal(ok, err)
+	}
+	start := time.Now()
+	if n, err := s.Hub.Wait(ctx, approval.Key(r.ID), seen, 5*time.Second); err != nil || n == seen || time.Since(start) > 50*time.Millisecond {
+		t.Fatalf("n=%d seen=%d err=%v after %v", n, seen, err, time.Since(start))
+	}
+}

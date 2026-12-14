@@ -13,6 +13,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/i-Naji/gramux/internal/notify"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 )
 
@@ -80,10 +81,17 @@ func (r Request) Open() bool {
 type Store struct {
 	db  *sqlite.DB
 	now func() time.Time
+	// Hub wakes the calls that wait for a request to end; see Key.
+	Hub *notify.Hub
 }
 
+// Key is what a wait on a request listens to.
+func Key(id string) string { return "approval/" + id }
+
 // New returns a store.
-func New(db *sqlite.DB, now func() time.Time) *Store { return &Store{db: db, now: now} }
+func New(db *sqlite.DB, now func() time.Time) *Store {
+	return &Store{db: db, now: now, Hub: &notify.Hub{}}
+}
 
 func random(n int) string {
 	b := make([]byte, n)
@@ -214,6 +222,9 @@ func (s *Store) ApproveAt(ctx context.Context, id string, at time.Time) (Request
 	if errors.Is(err, sql.ErrNoRows) {
 		return Request{}, false, nil
 	}
+	if err == nil {
+		s.Hub.Notify(Key(id))
+	}
 	return r, err == nil, err
 }
 
@@ -222,7 +233,7 @@ func (s *Store) Deny(ctx context.Context, id string) (bool, error) { return s.De
 
 // DenyAt is Deny for an answer that was given at a time and is read now.
 func (s *Store) DenyAt(ctx context.Context, id string, at time.Time) (bool, error) {
-	return s.change(ctx, `UPDATE approval SET state = 'denied', reason = 'the owner denied it', decided = ?, payload = ''
+	return s.change(ctx, id, `UPDATE approval SET state = 'denied', reason = 'the owner denied it', decided = ?, payload = ''
 		WHERE id = ? AND state = 'pending' AND expires > ?`, s.now().Unix(), id, at.Unix())
 }
 
@@ -231,7 +242,7 @@ const tooLate = "no decision in time"
 // Expire drops a request whose time is over.
 func (s *Store) Expire(ctx context.Context, id string) (bool, error) {
 	now := s.now().Unix()
-	return s.change(ctx, `UPDATE approval SET state = 'expired', reason = ?, decided = ?, payload = ''
+	return s.change(ctx, id, `UPDATE approval SET state = 'expired', reason = ?, decided = ?, payload = ''
 		WHERE id = ? AND state = 'pending' AND expires <= ?`, tooLate, now, id, now)
 }
 
@@ -240,7 +251,7 @@ func (s *Store) Drop(ctx context.Context, id string) (bool, error) { return s.En
 
 // End ends a request that waits, for a reason that is not an answer.
 func (s *Store) End(ctx context.Context, id, reason string) (bool, error) {
-	return s.change(ctx, `UPDATE approval SET state = 'failed', reason = ?, decided = ?, payload = ''
+	return s.change(ctx, id, `UPDATE approval SET state = 'failed', reason = ?, decided = ?, payload = ''
 		WHERE id = ? AND state = 'pending'`, reason, s.now().Unix(), id)
 }
 
@@ -270,21 +281,24 @@ func (s *Store) DropCardless(ctx context.Context, before time.Time) error {
 // journal that does it, or "" for a write without one. It reports whether the
 // request was there to begin: only then may anything be done.
 func (s *Store) CarryOut(ctx context.Context, id, action string) (bool, error) {
-	return s.change(ctx, `UPDATE approval SET state = 'carrying_out', action_id = ? WHERE id = ? AND state IN ('approved', 'carrying_out')`, action, id)
+	return s.change(ctx, id, `UPDATE approval SET state = 'carrying_out', action_id = ? WHERE id = ? AND state IN ('approved', 'carrying_out')`, action, id)
 }
 
 // Finish records how an approved request ended. The first end stands.
 func (s *Store) Finish(ctx context.Context, id, state, result, reason string) (bool, error) {
-	return s.change(ctx, `UPDATE approval SET state = ?, result = ?, reason = ?, payload = ''
+	return s.change(ctx, id, `UPDATE approval SET state = ?, result = ?, reason = ?, payload = ''
 		WHERE id = ? AND state IN ('approved', 'carrying_out')`, state, result, reason, id)
 }
 
-func (s *Store) change(ctx context.Context, query string, args ...any) (bool, error) {
+func (s *Store) change(ctx context.Context, id, query string, args ...any) (bool, error) {
 	res, err := s.db.ExecContext(ctx, query, args...)
 	if err != nil {
 		return false, err
 	}
 	n, err := res.RowsAffected()
+	if err == nil && n == 1 {
+		s.Hub.Notify(Key(id))
+	}
 	return n == 1, err
 }
 

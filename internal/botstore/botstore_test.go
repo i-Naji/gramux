@@ -141,3 +141,25 @@ func TestALateWriteUndoesNothing(t *testing.T) {
 
 // shown are the messages of a page.
 func shown(p engine.HistoryPage, err error) ([]engine.ChatMessage, error) { return p.Messages, err }
+
+func TestAPressEndsAWaitForPressesAtOnce(t *testing.T) {
+	s, _, now := open(t)
+	got := make(chan []botstore.Press, 1)
+	go func() {
+		ps, _ := s.Presses(ctx, bot, "user:42", 0, 5*time.Second)
+		got <- ps
+	}()
+	time.Sleep(50 * time.Millisecond)
+	start := time.Now()
+	if err := s.KeepPress(ctx, bot, botstore.Press{Chat: "user:42", Message: 1, FromID: "user:42", Data: "x", At: *now, Once: "p1"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ps := <-got:
+		if len(ps) != 1 || time.Since(start) > 50*time.Millisecond {
+			t.Fatalf("%d presses after %v", len(ps), time.Since(start))
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the wait did not end")
+	}
+}

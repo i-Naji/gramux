@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/notify"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 )
 
@@ -29,10 +30,18 @@ type Incoming struct {
 type Store struct {
 	db  *sqlite.DB
 	now func() time.Time
+	// Hub wakes what waits for a chat's news; see Key.
+	Hub *notify.Hub
 }
 
+// Key is what a wait on a chat of a bot account listens to. An empty chat is
+// every event of the account.
+func Key(a engine.Account, chat string) string { return a.String() + "/" + chat }
+
 // New returns a store.
-func New(db *sqlite.DB, now func() time.Time) *Store { return &Store{db: db, now: now} }
+func New(db *sqlite.DB, now func() time.Time) *Store {
+	return &Store{db: db, now: now, Hub: &notify.Hub{}}
+}
 
 // Item is one thing that an update brought. One of its fields is set.
 type Item struct {
@@ -63,24 +72,35 @@ func (s *Store) Apply(ctx context.Context, a engine.Account, batch []Item) error
 		return err
 	}
 	defer tx.Rollback()
+	var keys []string
 	for _, x := range batch {
 		switch {
 		case x.Message != nil:
 			err = s.message(ctx, tx, a, *x.Message)
+			keys = append(keys, Key(a, x.Message.Chat))
 		case x.Deleted != nil:
 			err = s.gone(ctx, tx, a, *x.Deleted)
+			keys = append(keys, Key(a, x.Deleted.Chat))
 		case x.Press != nil:
 			err = s.press(ctx, tx, "bot_press", a, *x.Press)
+			keys = append(keys, Key(a, x.Press.Chat))
 		case x.Approval != nil:
 			err = s.press(ctx, tx, "bot_approval_press", a, *x.Approval)
 		case x.Event != nil:
 			err = s.event(ctx, tx, a, *x.Event)
+			keys = append(keys, Key(a, x.Event.Chat), Key(a, ""))
 		}
 		if err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	for _, k := range keys {
+		s.Hub.Notify(k)
+	}
+	return nil
 }
 
 // Keep stores new and edited messages, and their chats.
@@ -267,6 +287,8 @@ func (s *Store) WaitMessages(ctx context.Context, a engine.Account, chat string,
 		}
 	}
 	deadline := time.Now().Add(wait)
+	seen, stop := s.Hub.Subscribe(Key(a, chat))
+	defer stop()
 	for {
 		page, err := s.ChatHistory(ctx, a, chat, engine.HistoryQuery{AfterID: afterID, Limit: 100})
 		if err != nil {
@@ -279,10 +301,9 @@ func (s *Store) WaitMessages(ctx context.Context, a engine.Account, chat string,
 		if !time.Now().Before(deadline) {
 			return nil, afterID, nil
 		}
-		select {
-		case <-ctx.Done():
+		var werr error
+		if seen, werr = s.Hub.Wait(ctx, Key(a, chat), seen, time.Until(deadline)); werr != nil {
 			return nil, afterID, engine.WaitOver(ctx)
-		case <-time.After(min(500*time.Millisecond, time.Until(deadline))):
 		}
 	}
 }
@@ -410,6 +431,8 @@ func scanPresses(rows *sql.Rows) ([]Press, error) {
 // to wait for one.
 func (s *Store) Presses(ctx context.Context, a engine.Account, chat string, after int, wait time.Duration) ([]Press, error) {
 	deadline := time.Now().Add(wait)
+	seen, stop := s.Hub.Subscribe(Key(a, chat))
+	defer stop()
 	for {
 		rows, err := s.db.QueryContext(ctx, `SELECT id, chat, msg_id, from_id, from_name, data, at FROM bot_press
 			WHERE tenant = ? AND account = ? AND chat = ? AND id > ? ORDER BY id LIMIT 100`, a.Tenant, a.User, chat, after)
@@ -423,10 +446,9 @@ func (s *Store) Presses(ctx context.Context, a engine.Account, chat string, afte
 		if len(out) > 0 || !time.Now().Before(deadline) {
 			return out, nil
 		}
-		select {
-		case <-ctx.Done():
+		var werr error
+		if seen, werr = s.Hub.Wait(ctx, Key(a, chat), seen, time.Until(deadline)); werr != nil {
 			return out, engine.WaitOver(ctx)
-		case <-time.After(min(500*time.Millisecond, time.Until(deadline))):
 		}
 	}
 }
@@ -504,6 +526,8 @@ func (s *Store) event(ctx context.Context, tx *sql.Tx, a engine.Account, e Event
 // for one.
 func (s *Store) Events(ctx context.Context, a engine.Account, after int, wait time.Duration) ([]Event, error) {
 	deadline := time.Now().Add(wait)
+	seen, stop := s.Hub.Subscribe(Key(a, ""))
+	defer stop()
 	for {
 		rows, err := s.db.QueryContext(ctx, `SELECT id, kind, chat, from_id, from_name, data, query_id, at FROM bot_event
 			WHERE tenant = ? AND account = ? AND id > ? ORDER BY id LIMIT 100`, a.Tenant, a.User, after)
@@ -525,10 +549,9 @@ func (s *Store) Events(ctx context.Context, a engine.Account, after int, wait ti
 		if len(out) > 0 || !time.Now().Before(deadline) {
 			return out, nil
 		}
-		select {
-		case <-ctx.Done():
+		var werr error
+		if seen, werr = s.Hub.Wait(ctx, Key(a, ""), seen, time.Until(deadline)); werr != nil {
 			return out, engine.WaitOver(ctx)
-		case <-time.After(min(500*time.Millisecond, time.Until(deadline))):
 		}
 	}
 }

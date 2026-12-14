@@ -606,6 +606,8 @@ func (s *Service) ApprovalStatus(ctx context.Context, g Grant, id string, second
 		return ApprovalView{}, bad("wait_seconds", "is 0 to %d", MaxChatWait)
 	}
 	deadline := time.Now().Add(time.Duration(seconds) * time.Second)
+	seen, stop := s.Approvals.Hub.Subscribe(approval.Key(id))
+	defer stop()
 	for {
 		r, err := s.Approvals.Get(ctx, id)
 		if errors.Is(err, approval.ErrNotFound) || err == nil && !asked(ctx, g, r) {
@@ -633,13 +635,12 @@ func (s *Service) ApprovalStatus(ctx context.Context, g Grant, id string, second
 			}
 			return v, nil
 		}
-		select {
-		case <-ctx.Done():
+		var werr error
+		if seen, werr = s.Approvals.Hub.Wait(ctx, approval.Key(id), seen, time.Until(deadline)); werr != nil {
 			if err := engine.WaitOver(ctx); err != nil {
 				return ApprovalView{}, err
 			}
 			return ApprovalView{Request: r}, nil
-		case <-time.After(min(500*time.Millisecond, time.Until(deadline))):
 		}
 	}
 }
