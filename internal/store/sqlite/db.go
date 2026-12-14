@@ -31,6 +31,7 @@ const readers = 4
 type DB struct {
 	*sql.DB // the writer
 	reader  *sql.DB
+	health  *health
 	path    string
 
 	reads, writes statements
@@ -56,7 +57,8 @@ func open(path string) (*DB, error) {
 	if err := os.Chmod(path, 0o600); err != nil {
 		return nil, err
 	}
-	w, err := writer(path, "")
+	h := &health{}
+	w, err := writer(path, "", h)
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +67,7 @@ func open(path string) (*DB, error) {
 		w.Close()
 		return nil, err
 	}
-	return &DB{DB: w, reader: reader, path: path}, nil
+	return &DB{DB: w, reader: reader, health: h, path: path}, nil
 }
 
 // OpenExisting is Open for the commands beside the service: where Open would
@@ -95,12 +97,12 @@ func ready(path string) error {
 
 // writer is the one connection that writes. Its transactions begin with
 // txlock, such as "immediate"; empty leaves it to SQLite.
-func writer(path, txlock string) (*sql.DB, error) {
+func writer(path, txlock string, h *health) (*sql.DB, error) {
 	var more url.Values
 	if txlock != "" {
 		more = url.Values{"_txlock": {txlock}}
 	}
-	return pool(path, 1, more, "journal_mode(WAL)", "synchronous(FULL)", "busy_timeout(5000)", "cache_size(-8192)", "foreign_keys(ON)")
+	return poolOf(h, path, 1, more, "journal_mode(WAL)", "synchronous(FULL)", "busy_timeout(5000)", "cache_size(-8192)", "foreign_keys(ON)")
 }
 
 // reading is one connection that only looks at a database and leaves the file
@@ -122,11 +124,23 @@ func reading(path string) (*sql.DB, error) {
 
 // pool is up to n connections to an existing file, each with the pragmas.
 func pool(path string, n int, more url.Values, pragmas ...string) (*sql.DB, error) {
+	return poolOf(nil, path, n, more, pragmas...)
+}
+
+// poolOf is pool whose transactions, when h is set, are reported to it.
+func poolOf(h *health, path string, n int, more url.Values, pragmas ...string) (*sql.DB, error) {
 	query := url.Values{"mode": {"rw"}, "_pragma": pragmas}
 	for k, v := range more {
 		query[k] = v
 	}
-	db, err := sql.Open("sqlite", "file:"+(&url.URL{Path: path}).EscapedPath()+"?"+query.Encode())
+	dsn := "file:" + (&url.URL{Path: path}).EscapedPath() + "?" + query.Encode()
+	var db *sql.DB
+	var err error
+	if h != nil {
+		db, err = tracked(dsn, h)
+	} else {
+		db, err = sql.Open("sqlite", dsn)
+	}
 	if err != nil {
 		return nil, err
 	}

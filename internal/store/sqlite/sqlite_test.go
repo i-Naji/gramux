@@ -102,3 +102,51 @@ func TestAReadCannotWrite(t *testing.T) {
 		t.Errorf("a write that returns a row: %d %v", id, err)
 	}
 }
+
+// A write that fails for a reason of the database shows in the ping, until a
+// write works again. A constraint says nothing about the database.
+func TestThePingShowsAFailedWriteUntilTheNextOneWorks(t *testing.T) {
+	db, err := sqlite.Open(filepath.Join(t.TempDir(), "service.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	const insert = `INSERT INTO outbox (tenant, account, key, random_id, text, state) VALUES ('t','a','k',1,'x','reserved')`
+	if err := db.PingContext(ctx); err != nil {
+		t.Fatalf("a new database: %v", err)
+	}
+	if _, err := db.Exec(insert); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(insert); err == nil { // the same key twice
+		t.Fatal("a constraint was not enforced")
+	}
+	if err := db.PingContext(ctx); err != nil {
+		t.Errorf("after a constraint error: %v", err)
+	}
+	if _, err := db.Exec(`PRAGMA query_only = ON`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM outbox`); err == nil {
+		t.Fatal("a read-only database took a write")
+	}
+	if err := db.PingContext(ctx); err == nil {
+		t.Error("the ping hides a failed write")
+	}
+	if _, err := db.Exec(`PRAGMA query_only = OFF`); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`DELETE FROM outbox`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PingContext(ctx); err != nil {
+		t.Errorf("after a write that worked: %v", err)
+	}
+}

@@ -55,8 +55,8 @@ More
   gramux migrate                     upgrade the database offline, after a backup
   gramux demo                        scripted walkthrough on the fixture; no network
   gramux join reset CHANNEL --account ID
-  gramux action list | forget ID
                                      let an account ask again to join a channel
+  gramux action list | forget ID     list the writes with an unknown outcome, or forget one
   gramux token                       print a new caller token and its hash (manual configuration)
   gramux health [--config FILE] [--addr HOST:PORT]
                                      exit 0 when the running service is ready (container health check)

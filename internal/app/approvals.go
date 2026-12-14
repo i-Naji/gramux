@@ -147,7 +147,7 @@ func (s *Service) HandlePress(ctx context.Context, bot engine.Account, p botstor
 		}
 		return nil
 	}
-	carry, err := s.decide(ctx, r, parts[0] == "y", time.Time{})
+	carry, err := s.decide(ctx, r, parts[0] == "y", p.At)
 	if err != nil {
 		s.answerLost(ctx, bot, owner, err)
 		return nil

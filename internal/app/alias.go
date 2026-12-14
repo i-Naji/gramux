@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -78,7 +79,15 @@ func (s *Service) ResolveChat(ctx context.Context, g policy.Grant, account, alia
 			return "", policy.ErrForbidden
 		}
 		found, err := s.Chats.ResolveName(ctx, a, alias)
+		if errors.Is(err, engine.ErrNotFound) {
+			s.aliases.Delete(key)
+		}
 		if err != nil {
+			// A name that stood for a chat goes on doing so for a while when
+			// Telegram cannot say now; only "no such name" ends it.
+			if old, ok := s.aliases.Hold(key); ok && !errors.Is(err, engine.ErrNotFound) {
+				return old, nil
+			}
 			return "", err
 		}
 		if !chatID.MatchString(found.ID) {

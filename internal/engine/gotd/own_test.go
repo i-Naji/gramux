@@ -292,3 +292,45 @@ func TestABotsOwnMessageIsStoredOnce(t *testing.T) {
 		t.Errorf("the loop asked for the difference %d times", n)
 	}
 }
+
+// Telegram reports an account's own deletion only as a new position, so the
+// deletion has to reach the chat list and the change feed from the request.
+func TestAnOwnDeletionReachesTheChatListAndTheFeedOnce(t *testing.T) {
+	l, _ := listedLane(t)
+	h := &heard{}
+	run, err := l.Start(ctx, t1, h.options())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer run.Stop()
+	l.Client(t1).Changes = engine.NewChangeLog(0)
+	all := func(string) bool { return true }
+	page, _ := l.Engine.Changes(ctx, t1, "", all, 0, 10)
+	id, err := l.Engine.SendTo(ctx, t1, "user:502", 90, "to be deleted", engine.SendOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Engine.DeleteMessages(ctx, t1, "user:502", []int{id}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := l.Engine.Chats(ctx, t1, engine.ChatQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := titles(p)["Bob"].LastMessageID; got == id {
+		t.Errorf("the chat list still names the deleted message %d as the newest", id)
+	}
+	feed, err := l.Engine.Changes(ctx, t1, page.Cursor, all, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deletes := 0
+	for _, c := range feed.Changes {
+		if c.Kind == engine.ChangeDelete && slices.Contains(c.IDs, id) {
+			deletes++
+		}
+	}
+	if deletes != 1 {
+		t.Errorf("the feed has %d deletions of the message: %+v", deletes, feed.Changes)
+	}
+}

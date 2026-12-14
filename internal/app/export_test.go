@@ -6,6 +6,9 @@ import (
 	"github.com/i-Naji/gramux/internal/engine"
 )
 
+// NamesClockForTest sets the clock that the remembered names go by.
+func (s *Service) NamesClockForTest(now func() time.Time) { s.aliases.now = now }
+
 // AlertMatchForTest says why a message matches a rule, or "".
 func AlertMatchForTest(r AlertRule, chat string, m engine.ChatMessage) string {
 	return r.match(chat, m)

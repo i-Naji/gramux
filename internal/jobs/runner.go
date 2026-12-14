@@ -8,6 +8,8 @@ import (
 	"runtime/debug"
 	"sync"
 	"time"
+
+	"github.com/i-Naji/gramux/internal/recovery"
 )
 
 // Outcome is what a handler wants done with the job after one step.
@@ -103,7 +105,9 @@ func (r *Runner) Run(ctx context.Context) error {
 	errs := make(chan error, r.Workers)
 	for range r.Workers {
 		go func() {
-			err := r.work(ctx)
+			// A panic here is on a goroutine of its own: it is an error of the
+			// run, as it is when there is one worker.
+			err := recovery.Do(nil, "research worker", func() error { return r.work(ctx) })
 			stop()
 			errs <- err
 		}()

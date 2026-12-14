@@ -594,14 +594,9 @@ func (s *Server) store(ctx context.Context, r Request, offers []policy.Principal
 	waiting = r
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		now := s.now()
-		for _, q := range []struct {
-			sql string
-			at  time.Time
-		}{{`DELETE FROM oauth_choice WHERE request IN (SELECT id FROM oauth_request WHERE expires < ?)`, now},
-			{`DELETE FROM oauth_request WHERE expires < ?`, now.Add(-unusedLife)}} {
-			if _, err := tx.ExecContext(ctx, q.sql, q.at.Unix()); err != nil {
-				return err
-			}
+		// The choices of ended requests go now; the requests follow retention.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM oauth_choice WHERE request IN (SELECT id FROM oauth_request WHERE expires < ?)`, now.Unix()); err != nil {
+			return err
 		}
 		err := tx.QueryRowContext(ctx, `SELECT id, shown_code FROM oauth_request WHERE client = ? AND challenge = ? AND redirect_uri = ? AND state = ?
 			AND status IN ('waiting', 'approved') AND expires > ?`, r.ClientID, r.Challenge, r.RedirectURI, r.State, now.Unix()).Scan(&waiting.ID, &waiting.Check)

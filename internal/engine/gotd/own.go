@@ -123,3 +123,24 @@ func wholeSent(input bin.Encoder, u *tg.UpdateShortSentMessage, self int64) tg.U
 	}
 	return &tg.UpdateShort{Update: &tg.UpdateNewMessage{Message: m, Pts: u.Pts, PtsCount: u.PtsCount}, Date: u.Date}
 }
+
+// deleted applies the deletion of the account's own messages to the chat list,
+// the waits and the change feed. Telegram reports it only as a new position,
+// which the update loop takes without a difference, so nobody else would.
+func (c *Client) deleted(ctx context.Context, space string, id int64, ids []int) {
+	var u tg.UpdateClass = &tg.UpdateDeleteMessages{Messages: ids}
+	if space == "channel" {
+		u = &tg.UpdateDeleteChannelMessages{ChannelID: id, Messages: ids}
+	}
+	list := []tg.UpdateClass{u}
+	ents := index(nil, nil)
+	ctx = context.WithoutCancel(ctx)
+	if err := c.applyChats(ctx, ents, list); err != nil {
+		c.logged("updates: an own deletion did not reach the chat list", err)
+		if c.Chats != nil {
+			_ = c.Chats.MarkStale(ctx, c.UserID)
+		}
+	}
+	c.announce(list, ents)
+	c.record(ctx, list, ents)
+}

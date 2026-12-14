@@ -82,6 +82,7 @@ func (e *Engine) DeleteMessages(ctx context.Context, a engine.Account, chatID st
 	if err != nil {
 		return classify(err)
 	}
+	c.deleted(ctx, ns, id, ids)
 	return nil
 }
 

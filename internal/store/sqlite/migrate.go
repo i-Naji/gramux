@@ -97,7 +97,7 @@ func migrate(ctx context.Context, path string, steps []Migration) (backup string
 
 // upgrade runs the steps that the database lacks in one transaction.
 func upgrade(ctx context.Context, path string, steps []Migration) (err error) {
-	db, err := writer(path, "immediate")
+	db, err := writer(path, "immediate", nil)
 	if err != nil {
 		return err
 	}
@@ -145,7 +145,7 @@ func create(path string) (err error) {
 	if err := os.Chmod(path, 0o600); err != nil {
 		return err
 	}
-	db, err := writer(path, "immediate")
+	db, err := writer(path, "immediate", nil)
 	if err != nil {
 		return err
 	}

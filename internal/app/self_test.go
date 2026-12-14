@@ -2,7 +2,9 @@ package app_test
 
 import (
 	"errors"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/engine"
@@ -115,5 +117,30 @@ func TestABotAccountRefusesToolsItCannotServeYet(t *testing.T) {
 	}
 	if v := w.svc.Access(reader); v.Accounts[0].Kind != "bot" {
 		t.Errorf("access kind: %+v", v.Accounts)
+	}
+}
+
+// A name that stood for a chat goes on doing so when Telegram cannot say what
+// it stands for now, and stops only when the name is gone.
+func TestAUsernameKeepsItsChatWhenItCannotBeLookedUpAgain(t *testing.T) {
+	w := sendWorld(t)
+	friend := policy.Grant{Name: "friend", Tenant: "T1", Accounts: []string{"U1"},
+		Scopes: []string{policy.ScopeRead}, ReadChats: []string{"@Alice"}}
+	now := time.Now()
+	w.svc.NamesClockForTest(func() time.Time { return now })
+	if _, err := w.svc.ResolveChat(ctx, friend, "U1", "@alice"); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(61 * time.Minute)
+	w.eng.FailOnce("resolve_name", engine.FloodWait{Wait: time.Hour})
+	w.svc.ResolveLists(ctx, friend, "U1")
+	if _, err := w.svc.ChatRead(ctx, friend, "U1", "user:501", app.HistoryQuery{}); err != nil {
+		t.Errorf("read after a failed lookup: %v", err)
+	}
+	now = now.Add(6 * time.Minute)
+	w.eng.FailOnce("resolve_name", fmt.Errorf("%w: @alice", engine.ErrNotFound))
+	w.svc.ResolveLists(ctx, friend, "U1")
+	if _, err := w.svc.ChatRead(ctx, friend, "U1", "user:501", app.HistoryQuery{}); !errors.Is(err, policy.ErrForbidden) {
+		t.Errorf("read after the name was gone: %v", err)
 	}
 }

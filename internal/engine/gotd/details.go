@@ -378,6 +378,17 @@ func (e *Engine) ClearUnseen(ctx context.Context, a engine.Account, chat, what s
 			return classify(err)
 		}
 		if res.Offset <= 0 {
+			if c.Chats != nil {
+				if ns, id, perr := ParseChatID(chat); perr == nil {
+					kind := ns
+					if ns == "chat" {
+						kind = chats.Group
+					}
+					if err := c.Chats.Repair(ctx, c.UserID, kind, id); err != nil {
+						c.logged("updates: the chat list after clearing "+what, err)
+					}
+				}
+			}
 			return nil
 		}
 	}
