@@ -37,6 +37,7 @@ Get started
 
 Accounts and access
   gramux account list | add ID ...   accounts and how they are authorized
+  gramux account remove ID           remove an account locally with the service stopped
   gramux login --account ID          connect a managed account: scan a QR code with your phone
   gramux import --account ID ...     copy an existing authorization (Telethon, Pyrogram, GramJS,
                                      gogram session string, or Telegram Desktop tdata)
@@ -52,6 +53,7 @@ Agents
 
 More
   gramux backup FILE                 copy the database, also while the service runs
+  gramux compact                     reclaim unused database space offline
   gramux migrate                     upgrade the database offline, after a backup
   gramux demo                        scripted walkthrough on the fixture; no network
   gramux join reset CHANNEL --account ID
@@ -98,6 +100,10 @@ Ctrl-C first, or end the process with kill.`,
 Upgrades an existing database without starting the service. Stop the service
 first. The database as it was stays beside it as DATABASE.vVERSION-UNIXTIME; the
 newest three such copies are kept.`,
+	"compact": `gramux compact [--config FILE]
+
+Stop the service first. Rebuilds the database and truncates its write-ahead
+log. Allow twice the database size in free space. Reports sizes in bytes.`,
 	"backup": `gramux backup FILE [--config FILE]
 
 Copies the database to FILE, a new file that only you can read, and checks the
@@ -142,10 +148,15 @@ access and its token, or nothing if the access cannot be revoked.`,
 	"account": `gramux account list [--config FILE]
 gramux account add ID [--tenant T] (--qr | --tdata DIR [--tdata-account N]
                    [--passcode-file FILE] | --session-file FILE) [--mode light|normal]
+gramux account remove ID [--tenant T] [--dry-run] [--yes] [--config FILE]
 
 add configures another account. --qr is a managed login made with gramux login;
 --tdata and --session-file use an existing authorization in place and are read
-only when the service connects.`,
+only when the service connects.
+
+remove requires a stopped service. It clears local account data, its managed
+session and its access grants. Preview with --dry-run. Without a terminal,
+pass --yes to confirm. The Telegram login stays open.`,
 	"access": `gramux access list [--config FILE]
 gramux access add NAME --account IDS [--profile read-only|reply|research|custom]
                   [--chats IDS | --all-chats] [--send-to IDS] [--sources LIST]
@@ -306,6 +317,8 @@ func (c *cli) dispatch(ctx context.Context, args []string) error {
 		return c.serveCmd(ctx, args[1:])
 	case "migrate":
 		return c.migrateCmd(ctx, args[1:])
+	case "compact":
+		return c.compactCmd(ctx, args[1:])
 	case "backup":
 		return c.backupCmd(ctx, args[1:])
 	case "login":

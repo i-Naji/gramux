@@ -16,7 +16,7 @@ import (
 
 func (c *cli) accountCmd(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("account needs list or add; run gramux help account")
+		return errors.New("account needs list, add or remove; run gramux help account")
 	}
 	switch args[0] {
 	case "list":
@@ -45,13 +45,15 @@ func (c *cli) accountCmd(ctx context.Context, args []string) error {
 			fmt.Fprintf(c.out, "  %s/%s is usable by: %s\n", a.Tenant, a.ID, strings.Join(who, ", "))
 		}
 		return nil
+	case "remove":
+		return c.accountRemove(ctx, args[1:])
 	case "add":
 		return c.accountAdd(args[1:])
 	case "help", "-h", "--help":
 		fmt.Fprintln(c.out, help["account"])
 		return nil
 	}
-	return fmt.Errorf("account %s: unknown; use list or add", args[0])
+	return fmt.Errorf("account %s: unknown; use list, add or remove", args[0])
 }
 
 func (c *cli) accountAdd(args []string) error {

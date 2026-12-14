@@ -121,18 +121,7 @@ func tellService(ctx context.Context, url, owner string, body, answer any) error
 // serverOf is the process that has a database, or 0. It goes by the lock: the
 // number in a lock file that nobody holds can be anyone's by now.
 func serverOf(database string) int {
-	file, err := filelock.Real(database)
-	if err != nil {
-		return 0
-	}
-	if _, err := os.Stat(file + ".lock"); err != nil {
-		return 0
-	}
-	release, err := filelock.Take(file + ".lock")
-	if err == nil {
-		release()
-		return 0
-	}
+	err := filelock.CheckBeside(database)
 	var used *filelock.InUse
 	if errors.As(err, &used) {
 		return used.PID

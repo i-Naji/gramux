@@ -36,7 +36,7 @@ func (e *InUse) Error() string {
 // waiting. It fails with *InUse when the lock is held, also by this process.
 // Calling release more than once does nothing more.
 func Take(file string) (release func(), err error) {
-	f, err := open(file)
+	f, err := open(file, os.O_RDWR|os.O_CREATE)
 	if err != nil {
 		return nil, err
 	}
@@ -67,12 +67,12 @@ func Take(file string) (release func(), err error) {
 // open opens a lock file, or makes it. The holder writes into it, and some
 // lie in a folder that others can write to, so a link to another file is
 // refused: that file would be emptied.
-func open(file string) (*os.File, error) {
+func open(file string, flags int) (*os.File, error) {
 	refused := fmt.Errorf("%s is not a plain file of its own, as a lock file must be; remove it", file)
 	if info, err := os.Lstat(file); err == nil && !info.Mode().IsRegular() {
 		return nil, refused
 	}
-	f, err := os.OpenFile(file, os.O_RDWR|os.O_CREATE|noFollow, 0o600)
+	f, err := os.OpenFile(file, flags|noFollow, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -157,4 +157,33 @@ func holder(f *os.File) int {
 		}
 	}
 	return 0
+}
+
+// CheckBeside checks for a holder without creating a lock file or writing a
+// PID. A preview can use it, but a writer must still take Beside afterwards.
+func CheckBeside(path string) error {
+	file, err := Real(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	file += ".lock"
+	f, err := open(file, os.O_RDONLY)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	if err := tryLock(f); err != nil {
+		if held(err) {
+			return &InUse{File: file, PID: holder(f)}
+		}
+		return err
+	}
+	unlock(f)
+	return nil
 }

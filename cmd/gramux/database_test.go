@@ -393,7 +393,7 @@ func TestAnOlderServiceThatAnswersIsNotDisturbed(t *testing.T) {
 	go func() { _ = srv.Serve(ln) }()
 	defer srv.Close()
 	before := dirOf(t, database)
-	for _, args := range [][]string{{"serve"}, {"migrate"}, {"import", "--account", "U1", "--session-file", secretFile(t, telethonString(t, 1))}} {
+	for _, args := range [][]string{{"serve"}, {"migrate"}, {"compact"}, {"account", "remove", "U1", "--dry-run"}, {"account", "remove", "U1", "--yes"}, {"import", "--account", "U1", "--session-file", secretFile(t, telethonString(t, 1))}} {
 		err := run(t.Context(), append(args, "--config", path), &bytes.Buffer{}, func(string) string { return "" })
 		if err == nil || !strings.Contains(err.Error(), "already answers") {
 			t.Errorf("%s: %v", args[0], err)
