@@ -58,6 +58,8 @@ More
   gramux action list | forget ID
                                      let an account ask again to join a channel
   gramux token                       print a new caller token and its hash (manual configuration)
+  gramux health [--config FILE] [--addr HOST:PORT]
+                                     exit 0 when the running service is ready (container health check)
   gramux version
   gramux help COMMAND                details of a command
 
@@ -218,6 +220,7 @@ jobs) and every refused call, with the access, account, chat, outcome, the
 ids of messages sent and the hash of the request. Message text is never
 kept. Entries are kept for audit_retention_days (default 90). Agents see their
 own entries through the audit tool.`,
+	"health": "gramux health [--config FILE] [--addr HOST:PORT] [--timeout 3s]\n\nExits 0 when the running service answers /readyz, and fails with the reason otherwise.\nMade for a container's health check; it contacts only the service at its own address.",
 	"status": "gramux status [--config FILE]\n\nShows the configuration, accounts, access and whether the service answers.",
 	"doctor": `gramux doctor [--config FILE] [--access NAME] [--token-file FILE] [--tools LIST]
               [--account ID] [--login-state] [--timeout DURATION]
@@ -333,6 +336,8 @@ func (c *cli) dispatch(ctx context.Context, args []string) error {
 		return c.accessCmd(ctx, args[1:])
 	case "skill":
 		return c.skillCmd(args[1:])
+	case "health":
+		return c.healthCmd(ctx, args[1:])
 	case "status":
 		return c.statusCmd(ctx, args[1:])
 	case "audit":

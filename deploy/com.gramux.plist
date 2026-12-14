@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  An example, not an installer. Gramux is started by hand unless you decide
+  otherwise. To use it: replace YOU and the two Telegram values, copy it to
+  ~/Library/LaunchAgents/com.gramux.plist, then
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.gramux.plist
+  and, to stop it, launchctl bootout gui/$(id -u)/com.gramux.
+  launchd has no credential store: the API hash sits in this file, so keep it
+  readable by you only (chmod 600).
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.gramux</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/bin/gramux</string>
+		<string>serve</string>
+		<string>--config</string>
+		<string>/Users/YOU/.config/gramux/config.json</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>TELEGRAM_API_ID</key>
+		<string>12345</string>
+		<key>TELEGRAM_API_HASH</key>
+		<string>REPLACE-WITH-THE-API-HASH</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ExitTimeOut</key>
+	<integer>20</integer>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>StandardOutPath</key>
+	<string>/Users/YOU/Library/Logs/gramux.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Users/YOU/Library/Logs/gramux.log</string>
+</dict>
+</plist>

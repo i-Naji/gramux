@@ -1,0 +1,20 @@
+# Nothing private or built goes into the build context.
+data
+bin
+dist
+.envrc
+.env*
+*.db
+*.db-*
+*.session
+*.key
+*.pem
+.git
+tokens
+sessions
+config.json
+config.json.*
+**/*.token
+**/*.db*
+**/*.session*
+**/*.partial

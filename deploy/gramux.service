@@ -1,0 +1,51 @@
+# Gramux as a system service. Install:
+#   install -m 0755 gramux /usr/local/bin/gramux
+#   install -m 0644 gramux.service /etc/systemd/system/gramux.service
+#   install -d -m 0700 /etc/gramux
+#   echo 'TELEGRAM_API_ID=12345' > /etc/gramux/env
+#   install -m 0600 /dev/stdin /etc/gramux/api_hash <<< 'the API hash'
+#   systemctl daemon-reload && systemctl enable --now gramux
+# The configuration is /var/lib/gramux/config.json; write the paths in it
+# under /var/lib/gramux, the only place the service can write.
+[Unit]
+Description=Gramux, Telegram accounts for AI agents over MCP
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=gramux
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/gramux
+UMask=0077
+Environment=GRAMUX_CONFIG=/var/lib/gramux/config.json
+EnvironmentFile=/etc/gramux/env
+# The API hash is a credential: systemd hands it over as a file that only this
+# service sees, and the shell turns it into the variable Gramux reads. The
+# doubled dollar is for systemd, %d is the credentials folder.
+LoadCredential=api_hash:/etc/gramux/api_hash
+ExecStart=/bin/sh -c 'TELEGRAM_API_HASH="$$(cat %d/api_hash)" exec /usr/local/bin/gramux serve'
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+# The service and one PDF child at a time.
+MemoryMax=1G
+# serve gives approved writes up to 10 seconds to finish.
+TimeoutStopSec=20
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
