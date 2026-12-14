@@ -36,6 +36,7 @@ var migrations = []Migration{
 	{13, "deletion by age", upkeep},
 	{14, "no mirror of posts", noMirror},
 	{15, "search terms done", termsDone},
+	{16, "owner questions", func(tx *sql.Tx) error { _, err := tx.Exec(questionSchema); return err }},
 }
 
 // version is the schema version of this build.

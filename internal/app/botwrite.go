@@ -83,6 +83,8 @@ func (s *Service) checkButtons(a engine.Account, rows [][]engine.OutButton) erro
 				return bad("buttons", "each has data, sent back when pressed, or a url, not both")
 			case len(b.Data) > maxButtonData:
 				return bad("buttons", "data is at most %d bytes", maxButtonData)
+			case strings.HasPrefix(b.Data, botstore.QuestionPrefix):
+				return bad("buttons", "data may not start with %q, which owner questions use", botstore.QuestionPrefix)
 			case strings.HasPrefix(b.Data, engine.ApprovalPrefix):
 				return bad("buttons", "data may not start with %q, which approval cards use", engine.ApprovalPrefix)
 			case b.URL != "":

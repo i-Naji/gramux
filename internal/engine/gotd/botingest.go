@@ -276,7 +276,7 @@ func (b botIngest) keep(ctx context.Context, u tg.UpdatesClass, batch ...botstor
 			if item, ok, err = b.press(ctx, ents, v); ok {
 				batch = append(batch, item)
 			}
-			answers = append(answers, func() { b.answer(bot, v.QueryID, ok) })
+			answers = append(answers, func() { b.answer(bot, v.QueryID, ok, item.Press != nil && item.Press.Closed) })
 		case *tg.UpdateBotInlineQuery:
 			// Only those allowed to drive the bot get answers.
 			var ok bool
@@ -351,13 +351,15 @@ func (b botIngest) press(ctx context.Context, ents entities, q *tg.UpdateBotCall
 
 // answer answers a press at once, so the button stops spinning; the agent
 // answers by sending or editing messages.
-func (b botIngest) answer(bot *botState, queryID int64, allowed bool) {
+func (b botIngest) answer(bot *botState, queryID int64, allowed, closed bool) {
 	if bot == nil {
 		return
 	}
 	req := &tg.MessagesSetBotCallbackAnswerRequest{QueryID: queryID}
 	if !allowed {
 		req.SetMessage("Not allowed")
+	} else if closed {
+		req.SetMessage("Over, nothing was done here.")
 	}
 	// While the service stops, the button just goes on spinning for a while.
 	_ = b.l.Go.run(b.l.log(), "press answer", func(ctx context.Context) {

@@ -283,3 +283,62 @@ func TestAnAnswerIsFoundBehindManyPresses(t *testing.T) {
 		t.Errorf("%+v %v", v, err)
 	}
 }
+
+func TestOwnerQuestionIsolationAndClosure(t *testing.T) {
+	w, f := ownerWorld(t)
+	grant := agentWithOwner
+	grant.Scopes = []string{policy.ScopeAsk}
+	ask := func(key string, buttons bool) app.AskView {
+		v, err := w.svc.AskOwner(ctx, grant, app.Ask{Question: "Proceed?", Options: []string{"Yes", "No"}, IdempotencyKey: key, ExpiresSeconds: 20, ButtonsOnly: buttons})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	a, b := ask("a", false), ask("b", false)
+	ownerSays(t, w, 907, "ambiguous")
+	reply := func(id, to int, text string) {
+		if err := w.svc.BotStore.Keep(ctx, ownerBot, []botstore.Incoming{{Chat: "user:42", Msg: engine.ChatMessage{ID: id, FromID: "user:42", Date: w.clk.Now(), ReplyTo: to, Text: text}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reply(908, b.AskID, "second")
+	ownerSays(t, w, 907, "ambiguous")
+	if ask("a", false).State != "waiting" {
+		t.Fatal("an ambiguous answer was reused")
+	}
+	reply(909, a.AskID, "first")
+	if ask("a", false).Text != "first" || ask("b", false).Text != "second" {
+		t.Fatal("answers crossed")
+	}
+	q := ask("c", true)
+	reply(910, q.AskID, "Yes")
+	if ask("c", true).State != "waiting" {
+		t.Fatal("typed permission counted")
+	}
+	if err := w.svc.CancelAsk(ctx, grant, "c"); err != nil || ask("c", true).State != "cancelled" {
+		t.Fatal("cancel", err)
+	}
+	expiring := ask("d", true)
+	button := f.buttons[0][0].Data
+	w.svc.BotStore = botstore.New(w.db, w.clk.Now)
+	w.clk.Add(21 * time.Second)
+	p := &botstore.Press{Chat: "user:42", FromID: "user:42", Message: expiring.AskID, Data: button}
+	if err := w.svc.BotStore.Apply(ctx, ownerBot, []botstore.Item{{Press: p}}); err != nil || !p.Closed {
+		t.Fatal("late press", err)
+	}
+	w.svc.SweepQuestions(ctx)
+	if ask("d", true).State != "expired" || len(f.edited) != 0 || len(f.edits) != 4 || !strings.Contains(f.editText, "nothing was done") {
+		t.Fatalf("expired cards: %v", f.edits)
+	}
+	w.svc.SweepQuestions(ctx)
+	if len(f.edits) != 4 {
+		t.Fatal("closed twice")
+	}
+	if _, err := w.svc.OwnerWait(ctx, grant, 0, 0, 0); !errors.Is(err, policy.ErrForbidden) {
+		t.Fatal(err)
+	}
+	if _, err := w.svc.NotifyOwner(ctx, grant, app.OwnerMessage{}); !errors.Is(err, policy.ErrForbidden) {
+		t.Fatal(err)
+	}
+}

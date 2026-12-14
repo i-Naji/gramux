@@ -105,6 +105,7 @@ func Round(ctx context.Context, db *sqlite.DB, keep Retention, now time.Time, lo
 		{keep.OAuthRequests, `oauth_request WHERE id IN (SELECT id FROM oauth_request WHERE expires < ?1 LIMIT ?2)`, []string{
 			`DELETE FROM oauth_choice WHERE request NOT IN (SELECT id FROM oauth_request)`}},
 		{keep.BotEvents, `bot_event WHERE id IN (SELECT id FROM bot_event WHERE at < ?1 LIMIT ?2)`, nil},
+		{keep.BotEvents, `owner_question WHERE rowid IN (SELECT rowid FROM owner_question WHERE expires < ?1 * 1000 LIMIT ?2)`, nil},
 		{keep.BotEvents, `bot_press WHERE id IN (SELECT id FROM bot_press WHERE at < ?1 LIMIT ?2)`, nil},
 		{keep.BotMessages, `bot_message WHERE rowid IN (SELECT rowid FROM bot_message WHERE date < ?1 LIMIT ?2)`, nil},
 		{keep.BotMessages, `bot_deleted WHERE (tenant, account, chat, msg_id) IN (SELECT tenant, account, chat, msg_id FROM bot_deleted WHERE at < ?1 LIMIT ?2)`, nil},

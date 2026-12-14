@@ -45,6 +45,7 @@ Accounts and access
                                      what each agent may do; its token stays in a private file
 
 Agents
+  gramux hook install|on|off|status|test|uninstall   answer permission prompts in Telegram
   gramux mcp add codex|claude|cursor|manual
   gramux mcp remove codex|claude|cursor
   gramux mcp [--url URL] [--token-file FILE] [--account ID] [--tools LIST]
@@ -130,6 +131,15 @@ a source, that session takes its place: give it also if you imported it before
 and it was refused. --force alone is for a bot with a new token, or a new login
 with gramux login. The journal of sends, the audit log and files are kept, but
 agents can send only what you put in owner/, not what was downloaded.`,
+	"hook": `gramux hook install|uninstall --client claude,codex [--dry-run]
+gramux hook on [--for DURATION] | off | status
+gramux hook test [claude|codex]
+gramux hook claude|codex [--wait 5m] [--access hook]
+
+All commands accept --config FILE. Pair the owner bot before installing.
+Starts off. Review the hook in Codex /hooks. Commands go to Telegram.
+The wait limit is 9m. No decision leaves the usual permission flow in place.
+A shell running as you can read the token or change the hook.`,
 	"mcp": `gramux mcp [--url URL] [--token-file FILE] [--account ID] [--tools LIST]
 gramux mcp add CLIENT [--access NAME] [--name telegram] [--tools LIST] [--account ID]
                       [--dry-run] [--replace] [--file FILE] [--config FILE]
@@ -325,6 +335,8 @@ func (c *cli) dispatch(ctx context.Context, args []string) error {
 		return c.loginCmd(ctx, args[1:])
 	case "import":
 		return c.importCmd(ctx, args[1:])
+	case "hook":
+		return c.hookCmd(ctx, args[1:])
 	case "mcp":
 		if len(args) > 1 {
 			switch args[1] {

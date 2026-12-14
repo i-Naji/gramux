@@ -66,7 +66,7 @@ func allBots(svc *app.Service, g policy.Grant) bool {
 var botOnly = map[string]bool{
 	"access": true, "audit": true, "chats": true, "read": true, "wait": true, "send": true,
 	"message_edit": true, "message_delete": true, "message_react": true, "presses": true, "commands_set": true,
-	"format_preview": true, "approval_status": true, "notify_owner": true, "ask_owner": true, "owner_wait": true,
+	"format_preview": true, "approval_status": true, "notify_owner": true, "ask_owner": true, "cancel_ask": true, "owner_wait": true,
 	"owner_status": true, "usage": true, "file_send": true, "poll_send": true, "bot_events": true, "inline_answer": true, "join_decide": true,
 }
 
@@ -159,7 +159,12 @@ type notifyArgs struct {
 	IdempotencyKey string `json:"idempotency_key"`
 }
 
+type cancelAskArgs struct {
+	IdempotencyKey string `json:"idempotency_key"`
+}
 type askArgs struct {
+	ExpiresSeconds int      `json:"expires_seconds,omitempty" jsonschema:"lifetime in seconds, default and maximum 3600"`
+	ButtonsOnly    bool     `json:"buttons_only,omitempty" jsonschema:"ignore typed replies"`
 	Question       string   `json:"question"`
 	Options        []string `json:"options,omitempty" jsonschema:"up to 8 choices, shown as buttons"`
 	Format         string   `json:"format,omitempty" jsonschema:"markdown or html"`
@@ -175,6 +180,22 @@ type ownerWaitArgs struct {
 
 // ownerTools reach the owner through the owner bot.
 func ownerTools(s *toolbox, svc *app.Service, g policy.Grant) {
+	if !g.Can(policy.ScopeAsk) {
+		return
+	}
+	tool(s, &mcp.Tool{Name: "cancel_ask", Title: "Cancel a question", Description: "Close your own open ask_owner question by its idempotency_key."}, func(ctx context.Context, in cancelAskArgs) (any, error) {
+		return struct{}{}, svc.CancelAsk(ctx, g, in.IdempotencyKey)
+	})
+	tool(s, &mcp.Tool{
+		Name:  "ask_owner",
+		Title: "Ask the owner",
+		Description: "Asks the owner through their bot, with optional choices as buttons, and waits for a press or a typed " +
+			"reply. Reply directly to the card when several questions are open. Repeat a waiting call with the same idempotency_key. Expired and cancelled questions are final. An uncertain question may not have arrived.",
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: no(), OpenWorldHint: yes()},
+	}, func(ctx context.Context, in askArgs) (any, error) {
+		return svc.AskOwner(ctx, g, app.Ask{Question: in.Question, Options: in.Options, Format: in.Format,
+			IdempotencyKey: in.IdempotencyKey, WaitSeconds: in.WaitSeconds, ExpiresSeconds: in.ExpiresSeconds, ButtonsOnly: in.ButtonsOnly})
+	})
 	if !g.Can(policy.ScopeOwner) {
 		return
 	}
@@ -185,16 +206,6 @@ func ownerTools(s *toolbox, svc *app.Service, g policy.Grant) {
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: no(), OpenWorldHint: yes()},
 	}, func(ctx context.Context, in notifyArgs) (any, error) {
 		return svc.NotifyOwner(ctx, g, app.OwnerMessage{Text: in.Text, Format: in.Format, IdempotencyKey: in.IdempotencyKey})
-	})
-	tool(s, &mcp.Tool{
-		Name:  "ask_owner",
-		Title: "Ask the owner",
-		Description: "Asks the owner through their bot, with optional choices as buttons, and waits for a press or a typed " +
-			"reply. state waiting: ask again with the same idempotency_key to keep waiting; it is not asked twice. uncertain: the question may not have arrived.",
-		Annotations: &mcp.ToolAnnotations{DestructiveHint: no(), OpenWorldHint: yes()},
-	}, func(ctx context.Context, in askArgs) (any, error) {
-		return svc.AskOwner(ctx, g, app.Ask{Question: in.Question, Options: in.Options, Format: in.Format,
-			IdempotencyKey: in.IdempotencyKey, WaitSeconds: in.WaitSeconds})
 	})
 	tool(s, &mcp.Tool{
 		Name:        "owner_status",

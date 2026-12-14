@@ -163,3 +163,43 @@ func TestAPressEndsAWaitForPressesAtOnce(t *testing.T) {
 		t.Fatal("the wait did not end")
 	}
 }
+
+func TestQuestionSurvivesReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "questions.db")
+	reopen := func() *sqlite.DB {
+		db, err := sqlite.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return db
+	}
+	db := reopen()
+	store := botstore.New(db, time.Now)
+	q := botstore.Question{Bot: bot, Message: 14, Owner: "user:42", Caller: "hook", Credential: "first", Key: "request", Expires: time.Now().Add(time.Minute)}
+	if err := store.OpenQuestion(ctx, q, []string{"Allow once", "Deny"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db = reopen()
+	defer db.Close()
+	store = botstore.New(db, time.Now)
+	other := q
+	other.Credential = "second"
+	if err := store.CancelQuestion(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	press := &botstore.Press{Chat: q.Owner, FromID: q.Owner, Message: q.Message, Data: botstore.QuestionPrefix + "1"}
+	if err := store.Apply(ctx, bot, []botstore.Item{{Press: press}}); err != nil || press.Closed {
+		t.Fatal("first press", err)
+	}
+	press.Data = botstore.QuestionPrefix + "0"
+	if err := store.Apply(ctx, bot, []botstore.Item{{Press: press}}); err != nil || !press.Closed {
+		t.Fatal("second press", err)
+	}
+	got, err := store.Question(ctx, q)
+	if err != nil || got.Choice != "Deny" || got.State != "answered" {
+		t.Fatalf("%+v %v", got, err)
+	}
+}

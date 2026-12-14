@@ -159,6 +159,10 @@ func server(svc *app.Service, g policy.Grant, choice string) *toolbox {
 			"key again returns the first outcome and sends nothing. state uncertain means no answer came: call again with " +
 			"the same key to settle it, except a button press, which is never repeated. partly_sent: the same key sends the rest.",
 	})}
+	if g.AskOnly() {
+		ownerTools(s, svc, g)
+		return s
+	}
 	tool(s, &mcp.Tool{
 		Name:  "access",
 		Title: "What this token allows",

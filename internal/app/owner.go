@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"regexp"
@@ -54,6 +55,7 @@ type OwnerMessage struct {
 	Format         string               `json:"format,omitempty"`
 	IdempotencyKey string               `json:"idempotency_key"`
 	Buttons        [][]engine.OutButton `json:"-"`
+	buttonsOnly    bool
 }
 
 // sendOwner sends a journaled message to the owner and returns the id of
@@ -72,7 +74,8 @@ func (s *Service) sendOwner(ctx context.Context, c *call, owner string, kind str
 	fields := struct {
 		Text, Format string
 		Buttons      [][]engine.OutButton `json:",omitempty"`
-	}{in.Text, in.Format, in.Buttons}
+		ButtonsOnly  bool                 `json:",omitempty"`
+	}{in.Text, in.Format, in.Buttons, in.buttonsOnly}
 	c.entry = entry{kind, in.IdempotencyKey, fields}
 	return s.journaled(ctx, c, write{texts: messages(parts, engine.SendOptions{}, in.Buttons),
 		send: func(ctx context.Context, id int64, m message) (ActionResult, error) {
@@ -93,6 +96,8 @@ func (s *Service) NotifyOwner(ctx context.Context, g policy.Grant, in OwnerMessa
 
 // Ask is a question for the owner.
 type Ask struct {
+	ExpiresSeconds int      `json:"expires_seconds,omitempty"`
+	ButtonsOnly    bool     `json:"buttons_only,omitempty"`
 	Question       string   `json:"question"`
 	Options        []string `json:"options,omitempty"`
 	Format         string   `json:"format,omitempty"`
@@ -103,7 +108,7 @@ type Ask struct {
 // AskView is where a question stands.
 type AskView struct {
 	AskID  int    `json:"ask_id"` // the question's message id
-	State  string `json:"state"`  // answered, waiting, or uncertain: it may not have arrived
+	State  string `json:"state"`  // waiting, answered, expired, cancelled, closed or uncertain
 	Choice string `json:"choice,omitempty"`
 	Index  *int   `json:"option,omitempty"`
 	Text   string `json:"text,omitempty"` // a typed answer
@@ -113,10 +118,49 @@ type AskView struct {
 // maxAskOptions is how many choices a question may offer.
 const maxAskOptions = 8
 
-// AskOwner asks the owner a question, with buttons for its options, and
-// waits up to WaitSeconds for the answer: a press, or the owner's next
-// message. Asking again with the same key does not ask twice: it waits for
-// the same question.
+func question(ctx context.Context, c *call, owner, key string) botstore.Question {
+	p, _ := policy.PrincipalFrom(ctx)
+	return botstore.Question{Bot: c.a, Owner: owner, Caller: c.g.Name, Credential: p.Credential, Key: key}
+}
+
+func (s *Service) askCard(ctx context.Context, c *call, owner string, in Ask, buttons [][]engine.OutButton) (botstore.Question, error) {
+	q := question(ctx, c, owner, in.IdempotencyKey)
+	// Serialize posting with cancellation, never the wait. Keep one lock per
+	// access so that the random question keys do not accumulate in memory.
+	release, err := s.statuses.take(ctx, "ask:"+c.a.String()+"/"+c.g.Name)
+	if err != nil {
+		return q, err
+	}
+	defer release()
+	if in.ExpiresSeconds == 0 {
+		in.ExpiresSeconds = 3600
+	}
+	q.Expires = s.now().Add(time.Duration(in.ExpiresSeconds) * time.Second)
+	res, err := s.sendOwner(ctx, c, owner, "owner ask", OwnerMessage{Text: in.Question, Format: in.Format, IdempotencyKey: q.Key, Buttons: buttons, buttonsOnly: in.ButtonsOnly})
+	if err != nil {
+		return q, err
+	}
+	q.Message = res.MessageID
+	if len(res.MessageIDs) > 0 {
+		q.Message = res.MessageIDs[len(res.MessageIDs)-1]
+	}
+	if q.Message == 0 || res.State == ActionUncertain {
+		q.Message = 0
+		return q, nil
+	}
+	// A fallback notice has no possible answer. Leave its explanation in the chat.
+	if in.ButtonsOnly && len(in.Options) == 0 {
+		q.State = "closed"
+		return q, nil
+	}
+	if !res.Repeated {
+		// Finish recording a delivered card even if the client disconnected during the send.
+		err = s.BotStore.OpenQuestion(context.WithoutCancel(ctx), q, in.Options, in.ButtonsOnly)
+	}
+	return q, err
+}
+
+// AskOwner waits for one card. The key names the same card across short polls.
 func (s *Service) AskOwner(ctx context.Context, g policy.Grant, in Ask) (view AskView, err error) {
 	c, owner, err := s.ownerLine(ctx, g, "owner ask")
 	defer func() { c.done(err, "chat", owner, "message", view.AskID, "state", view.State) }()
@@ -124,8 +168,12 @@ func (s *Service) AskOwner(ctx context.Context, g policy.Grant, in Ask) (view As
 		return AskView{}, err
 	}
 	switch {
+	case strings.TrimSpace(in.IdempotencyKey) == "":
+		return AskView{}, bad("idempotency_key", "is required")
 	case len(in.Options) > maxAskOptions:
 		return AskView{}, bad("options", "has at most %d choices", maxAskOptions)
+	case in.ExpiresSeconds < 0 || in.ExpiresSeconds > 3600:
+		return AskView{}, bad("expires_seconds", "is at most 3600")
 	case in.WaitSeconds < 0 || in.WaitSeconds > MaxChatWait:
 		return AskView{}, bad("wait_seconds", "is 0 to %d", MaxChatWait)
 	}
@@ -134,73 +182,107 @@ func (s *Service) AskOwner(ctx context.Context, g policy.Grant, in Ask) (view As
 		if strings.TrimSpace(o) == "" || len([]rune(o)) > maxButtonText {
 			return AskView{}, bad("options", "each is 1 to %d characters", maxButtonText)
 		}
-		buttons = append(buttons, []engine.OutButton{{Text: o, Data: "ask:" + strconv.Itoa(i)}})
+		buttons = append(buttons, []engine.OutButton{{Text: o, Data: botstore.QuestionPrefix + strconv.Itoa(i)}})
 	}
-	res, err := s.sendOwner(ctx, c, owner, "owner ask", OwnerMessage{Text: in.Question, Format: in.Format, IdempotencyKey: in.IdempotencyKey, Buttons: buttons})
+	q, err := s.askCard(ctx, c, owner, in, buttons)
 	if err != nil {
 		return AskView{}, err
 	}
-	asked := res.MessageID
-	if len(res.MessageIDs) > 0 {
-		asked = res.MessageIDs[len(res.MessageIDs)-1] // the part with the buttons
-	}
-	if asked == 0 {
-		// It may not have arrived, or nobody knows its number. What the owner
-		// wrote before must not pass for the answer.
+	if q.Message == 0 {
 		return AskView{State: ActionUncertain}, nil
 	}
-	view = AskView{AskID: asked, State: "waiting"}
+	if q.State == "closed" {
+		return AskView{AskID: q.Message, State: q.State}, nil
+	}
 	ctx, done := s.Work.Waiting(ctx)
 	defer done()
-	deadline := time.Now().Add(time.Duration(in.WaitSeconds) * time.Second)
-	seen, stop := s.BotStore.Hub.Subscribe(botstore.Key(c.a, owner))
+	key := botstore.Key(c.a, owner)
+	seen, stop := s.BotStore.Hub.Subscribe(key)
 	defer stop()
+	deadline := time.Now().Add(time.Duration(in.WaitSeconds) * time.Second)
 	for {
-		if found, err := s.answer(ctx, c.a, owner, asked, in.Options, &view); err != nil {
-			return view, err
-		} else if found {
+		current, err := s.BotStore.Question(ctx, q)
+		if errors.Is(err, sql.ErrNoRows) {
+			return AskView{State: "expired"}, nil
+		}
+		if err != nil {
+			return AskView{}, err
+		}
+		if current.Message != q.Message {
+			return AskView{}, policy.ErrForbidden
+		}
+		view = AskView{AskID: q.Message, State: current.State, Index: current.Index, Choice: current.Choice, Text: current.Text}
+		if !current.At.IsZero() {
+			view.At = current.At.Format(time.RFC3339)
+		}
+		if current.State != "waiting" {
 			if err := s.stillAsked(ctx); err != nil {
-				return AskView{AskID: asked, State: "waiting"}, err
+				return AskView{}, err
 			}
 			return view, nil
 		}
-		if !time.Now().Before(deadline) {
+		wait := min(time.Until(deadline), current.Expires.Sub(s.now()))
+		if wait <= 0 {
 			return view, nil
 		}
-		var werr error
-		if seen, werr = s.BotStore.Hub.Wait(ctx, botstore.Key(c.a, owner), seen, time.Until(deadline)); werr != nil {
+		if seen, err = s.BotStore.Hub.Wait(ctx, key, seen, wait); err != nil {
 			return view, engine.WaitOver(ctx)
 		}
 	}
 }
 
-// answer looks for the owner's answer to a question: a press of one of its
-// buttons, or the owner's first message after it.
-func (s *Service) answer(ctx context.Context, bot engine.Account, owner string, asked int, options []string, view *AskView) (bool, error) {
-	presses, err := s.BotStore.PressesOn(ctx, bot, owner, asked)
+func (s *Service) CancelAsk(ctx context.Context, g policy.Grant, key string) (err error) {
+	c, owner, err := s.ownerLine(ctx, g, "owner cancel")
+	defer func() { c.done(err, "chat", owner) }()
 	if err != nil {
-		return false, err
+		return err
 	}
-	for _, p := range presses {
-		if p.FromID != owner {
+	if strings.TrimSpace(key) == "" {
+		return bad("idempotency_key", "is required")
+	}
+	if err = checkKey(key); err != nil {
+		return err
+	}
+	release, err := s.statuses.take(ctx, "ask:"+c.a.String()+"/"+g.Name)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return s.BotStore.CancelQuestion(ctx, question(ctx, c, owner, key))
+}
+
+// SweepQuestions retries unfinished card edits, including after a restart.
+func (s *Service) SweepQuestions(ctx context.Context) {
+	if s.BotStore == nil || s.BotWriter == nil {
+		return
+	}
+	ended, err := s.BotStore.EndedQuestions(ctx)
+	if err != nil {
+		s.logWarn("reading owner questions", "err", err)
+		return
+	}
+	for _, q := range ended {
+		text := "Over, nothing was done here."
+		if q.State == "answered" {
+			text = "Answered by reply."
+			if q.Choice != "" {
+				text = "Selected: " + q.Choice
+			}
+		}
+		// What was asked stays above the answer.
+		if page, err := s.BotStore.ChatHistory(ctx, q.Bot, q.Owner, engine.HistoryQuery{AfterID: q.Message - 1, Limit: 1}); err == nil &&
+			len(page.Messages) == 1 && page.Messages[0].ID == q.Message && page.Messages[0].Text != "" {
+			text = cut(page.Messages[0].Text, 3900) + "\n\n☑️ " + text
+		}
+		err := s.BotWriter.BotEdit(ctx, q.Bot, q.Owner, q.Message, text, nil, nil)
+		if err != nil && !errors.Is(err, engine.ErrNotFound) && !strings.Contains(err.Error(), "MESSAGE_NOT_MODIFIED") {
+			s.logWarn("closing owner question", "err", err)
 			continue
 		}
-		if i, err := strconv.Atoi(strings.TrimPrefix(p.Data, "ask:")); err == nil && strings.HasPrefix(p.Data, "ask:") && i >= 0 && i < len(options) {
-			view.State, view.Choice, view.Index, view.At = "answered", options[i], &i, p.At.Format(time.RFC3339)
-			return true, nil
+		if err = s.BotStore.QuestionEdited(ctx, q); err != nil {
+			s.logWarn("recording question edit", "err", err)
 		}
 	}
-	page, err := s.BotStore.ChatHistory(ctx, bot, owner, engine.HistoryQuery{AfterID: asked, Limit: 20})
-	if err != nil && !errors.Is(err, engine.ErrNotFound) {
-		return false, err
-	}
-	for _, m := range page.Messages {
-		if !m.Out && strings.TrimSpace(m.Text) != "" {
-			view.State, view.Text, view.At = "answered", m.Text, m.Date.Format(time.RFC3339)
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 // OwnerWaitView is what the owner sent since a cursor.

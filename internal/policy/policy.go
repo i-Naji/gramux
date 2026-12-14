@@ -34,6 +34,7 @@ const (
 	// ScopeOwner allows talking to the owner through the owner bot:
 	// notify, ask and wait for their messages.
 	ScopeOwner = "owner"
+	ScopeAsk   = "ask"
 )
 
 // ErrForbidden means the grant does not allow the request.
@@ -71,11 +72,17 @@ type Grant struct {
 // Can reports whether the grant carries a scope.
 func (g Grant) Can(scope string) bool {
 	for _, s := range g.Scopes {
-		if s == scope {
+		if s == scope || scope == ScopeAsk && s == ScopeOwner {
 			return true
 		}
 	}
 	return false
+}
+
+// AskOnly limits the hook token to its own questions, including on clients
+// that request the full tool catalog.
+func (g Grant) AskOnly() bool {
+	return len(g.Scopes) > 0 && !slices.ContainsFunc(g.Scopes, func(v string) bool { return v != ScopeAsk })
 }
 
 func (g Grant) Account(id string) bool {
@@ -100,7 +107,7 @@ func (g Grant) Source(ref string) bool {
 }
 
 // Scopes are all there are.
-var Scopes = []string{ScopeResearch, ScopeJoin, ScopeDeliver, ScopeEvidence, ScopeAccounts, ScopeInteract, ScopeChats, ScopeRead, ScopeFiles, ScopeSend, ScopeMark, ScopeDelete, ScopeContacts, ScopeOrganize, ScopeOwner, ScopeAdmin}
+var Scopes = []string{ScopeResearch, ScopeJoin, ScopeDeliver, ScopeEvidence, ScopeAccounts, ScopeInteract, ScopeChats, ScopeRead, ScopeFiles, ScopeSend, ScopeMark, ScopeDelete, ScopeContacts, ScopeOrganize, ScopeOwner, ScopeAsk, ScopeAdmin}
 
 // ScopeAdmin allows managing the account: contacts, folders, groups and
 // channels, topics, the profile and sessions. It is never given by

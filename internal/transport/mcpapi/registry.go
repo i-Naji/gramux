@@ -18,6 +18,7 @@ var catalog = map[string]bool{
 	"changes":            true,
 	"owner_wait":         true,
 	"notify_owner":       true,
+	"cancel_ask":         true,
 	"ask_owner":          true,
 	"access":             true,
 	"album_send":         true,

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
@@ -76,13 +77,23 @@ func (s *Store) Apply(ctx context.Context, a engine.Account, batch []Item) error
 	for _, x := range batch {
 		switch {
 		case x.Message != nil:
-			err = s.message(ctx, tx, a, *x.Message)
+			m := x.Message
+			if !m.Msg.Out && m.Msg.Edited.IsZero() && m.Chat == m.Msg.FromID && strings.TrimSpace(m.Msg.Text) != "" {
+				err = s.reply(ctx, tx, a, *m)
+			}
+			if err == nil {
+				err = s.message(ctx, tx, a, *m)
+			}
 			keys = append(keys, Key(a, x.Message.Chat))
 		case x.Deleted != nil:
 			err = s.gone(ctx, tx, a, *x.Deleted)
 			keys = append(keys, Key(a, x.Deleted.Chat))
 		case x.Press != nil:
-			err = s.press(ctx, tx, "bot_press", a, *x.Press)
+			if strings.HasPrefix(x.Press.Data, QuestionPrefix) {
+				err = s.choose(ctx, tx, a, x.Press)
+			} else {
+				err = s.press(ctx, tx, "bot_press", a, *x.Press)
+			}
 			keys = append(keys, Key(a, x.Press.Chat))
 		case x.Approval != nil:
 			err = s.press(ctx, tx, "bot_approval_press", a, *x.Approval)
@@ -377,6 +388,7 @@ type Press struct {
 	From    string    `json:"from,omitempty"`
 	Data    string    `json:"data"`
 	At      time.Time `json:"at"`
+	Closed  bool      `json:"-"` // a late press on an owner question
 	// Once names it among the presses, so that it is stored once.
 	Once string `json:"-"`
 }

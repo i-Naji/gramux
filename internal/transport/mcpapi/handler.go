@@ -90,7 +90,7 @@ func newHandler(svc *app.Service, idle time.Duration) *Handler {
 					}
 					s.RemoveTools(drop...)
 				}
-				if !allBots(svc, g) {
+				if !allBots(svc, g) && !g.AskOnly() {
 					resources(s.Server, svc, g)
 					prompts(s.Server, g)
 				}

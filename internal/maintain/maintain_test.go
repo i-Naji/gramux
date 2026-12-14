@@ -48,6 +48,7 @@ func fill(t *testing.T, db *sqlite.DB) {
 		exec(t, db, `INSERT INTO approval (id, tenant, account, caller, action, chat, payload_hash, nonce, state, created, expires) VALUES (?1, 'T', 'a', 'c', 'x', '', ?1, 'n', 'done', ?2, ?2)`, id, at)
 		exec(t, db, `INSERT INTO oauth_request (id, client, redirect_uri, challenge, status, expires) VALUES (?, 'c', '', '', 'denied', ?)`, id, at)
 		exec(t, db, `INSERT INTO bot_event (tenant, account, kind, at) VALUES ('T', 'a', 'joined', ?)`, at)
+		exec(t, db, `INSERT INTO owner_question (tenant,account,owner,caller,credential,idem_key,msg_id,expires,buttons_only,options,state,edited) VALUES ('T','a','user:1','c','test',?,?,?,1,'[]','cancelled',1)`, id, i, at*1000)
 		exec(t, db, `INSERT INTO bot_press (tenant, account, chat, msg_id, from_id, data, at) VALUES ('T', 'a', 'user:1', 1, 'user:1', 'x', ?)`, at)
 		exec(t, db, `INSERT INTO bot_message (tenant, account, chat, msg_id, date) VALUES ('T', 'a', 'user:1', ?, ?)`, i, at)
 		exec(t, db, `INSERT INTO bot_deleted VALUES ('T', 'a', '', ?, ?)`, i, at)
@@ -57,7 +58,7 @@ func fill(t *testing.T, db *sqlite.DB) {
 }
 
 var (
-	tables = []string{"job", "job_source", "outbox", "approval", "oauth_request", "bot_event", "bot_press", "bot_message", "bot_deleted", "audit", "bot_action"}
+	tables = []string{"job", "job_source", "outbox", "approval", "oauth_request", "bot_event", "owner_question", "bot_press", "bot_message", "bot_deleted", "audit", "bot_action"}
 	keep   = maintain.Retention{Jobs: 30 * day, Approvals: 90 * day, OAuthRequests: day, BotEvents: 90 * day, BotMessages: 90 * day, Audit: 90 * day, Actions: 30 * day, Files: 30 * day}
 )
 

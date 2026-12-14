@@ -459,9 +459,9 @@ func (c *Config) check() error {
 			}
 			g.Expires = at
 		}
-		if g.Can(policy.ScopeOwner) {
+		if g.Can(policy.ScopeAsk) {
 			if _, ok := c.OwnerBot(t.Tenant); !ok {
-				return fmt.Errorf("token %s: the owner scope needs owner_bot for tenant %s, a bot account paired with the owner", t.Name, t.Tenant)
+				return fmt.Errorf("token %s: the owner or ask scope needs owner_bot for tenant %s, a bot account paired with the owner", t.Name, t.Tenant)
 			}
 		}
 		if g.Can(policy.ScopeDelete) && len(t.SendTo) == 0 {

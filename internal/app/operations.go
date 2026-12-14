@@ -190,7 +190,7 @@ func init() {
 		"chat pin": free(organize, tidy), "chat unpin": free(organize, tidy),
 
 		// The owner.
-		"owner notify": toOwner, "owner ask": toOwner, "owner status": toOwner,
+		"owner notify": toOwner, "owner ask": {Scope: policy.ScopeAsk, Why: toOwner.Why}, "owner cancel": {Scope: policy.ScopeAsk, Why: toOwner.Why}, "owner status": toOwner,
 
 		// Research. The steps of a job are looked up by these names as well.
 		"research start":   {Scope: policy.ScopeResearch, Target: accountTarget, bare: true, Why: "a job reads; joining and delivering are steps of their own"},

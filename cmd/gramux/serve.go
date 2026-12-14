@@ -29,11 +29,14 @@ func (i *instance) begin() error {
 		return i.work.Go(name, f)
 	}
 	return errors.Join(
-		start("approval sweep", i.svc.Approvals != nil, func(ctx context.Context) {
+		start("approval sweep", i.svc.Approvals != nil || len(i.svc.OwnerBots) > 0, func(ctx context.Context) {
 			// Cards nobody decided in time count as denied.
 			for engine.Sleep(ctx, 10*time.Second) == nil {
 				_ = recovery.Do(i.log, "approval sweep", func() error {
-					i.svc.SweepApprovals(ctx)
+					if i.svc.Approvals != nil {
+						i.svc.SweepApprovals(ctx)
+					}
+					i.svc.SweepQuestions(ctx)
 					return nil
 				})
 			}
