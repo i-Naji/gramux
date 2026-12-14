@@ -458,13 +458,13 @@ func newHandler(svc *app.Service, idle time.Duration) *Handler {
 					s.AddReceivingMiddleware(noteOpening)
 				}
 				s.AddReceivingMiddleware(admit(svc, func(tool string) bool { return s.reading[tool] }, &h.sessions))
-				s.AddReceivingMiddleware(contained(svc)) // last, so around all of them
+				s.AddReceivingMiddleware(contained(svc, func(tool string) bool { _, ok := s.inputs[tool]; return ok })) // last, so around all of them
 				return s.Server
 			})
 		}
 	}
 	h.plain = withSessions(withRequest(mcp.NewStreamableHTTPHandler(factory(false), &mcp.StreamableHTTPOptions{
-		Stateless: true, JSONResponse: true, MaxRequestBodyBytes: app.MaxCallBody,
+		Stateless: true, JSONResponse: true, MaxRequestBodyBytes: app.MaxCallBody, Logger: svc.Log,
 		// The SDK refuses a request that reaches a loopback listener under
 		// another host name, to stop DNS rebinding from a browser. Here
 		// every request carries a bearer token a web page does not have,
@@ -477,7 +477,7 @@ func newHandler(svc *app.Service, idle time.Duration) *Handler {
 	// answers 403 to any other.
 	bound := auth.RequireBearerToken(tokenInfo, &auth.RequireBearerTokenOptions{AllowMissingExpiration: true})
 	h.session = bound(h.sessions.around(mcp.NewStreamableHTTPHandler(factory(true), &mcp.StreamableHTTPOptions{
-		SessionTimeout: idle, DisableLocalhostProtection: true, MaxRequestBodyBytes: app.MaxCallBody,
+		SessionTimeout: idle, DisableLocalhostProtection: true, MaxRequestBodyBytes: app.MaxCallBody, Logger: svc.Log,
 	})))
 	return h
 }

@@ -41,7 +41,9 @@ type Client struct {
 	// has to end before the service does. Nil starts it without a care.
 	Go Starter
 	// Light makes the account run functions and nothing else: see light.go.
-	Light    bool
+	Light bool
+	// Beat, when set, is called for each batch of updates applied.
+	Beat     func()
 	recentMu sync.RWMutex
 	recent   [2]map[string]chats.Chat
 	glanceMu sync.Mutex
@@ -125,6 +127,9 @@ type Engine struct {
 	// Hub wakes the calls that wait for an account's connection. Nil wakes
 	// none: they wait out their time.
 	Hub *notify.Hub
+	// OnConnect, when set, is told when an account's connection comes up
+	// (Add) or goes away (Remove).
+	OnConnect func(a engine.Account, up bool)
 
 	// Demand, when set, is asked to connect an account that has no live
 	// client. It returns once the account is usable, or with why not.
@@ -157,6 +162,9 @@ func (e *Engine) Add(c *Client) {
 	defer e.mu.Unlock()
 	e.clients[c.Account] = c
 	e.Hub.Notify(ConnectKey(c.Account))
+	if e.OnConnect != nil {
+		e.OnConnect(c.Account, true)
+	}
 }
 
 // ConnectKey is what a wait for the account's connection listens to.
@@ -169,6 +177,9 @@ func (e *Engine) Remove(a engine.Account) {
 	defer e.mu.Unlock()
 	delete(e.clients, a)
 	e.Hub.Notify(ConnectKey(a))
+	if e.OnConnect != nil {
+		e.OnConnect(a, false)
+	}
 }
 
 var _ engine.Research = (*Engine)(nil)

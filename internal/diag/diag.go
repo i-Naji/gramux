@@ -326,6 +326,33 @@ func accountChecks(ctx context.Context, o Options, cfg *config.Config, base stri
 		out = append(out, Check{Name: "open actions", Status: Warn, Detail: fmt.Sprintf("%d writes have an unknown outcome or were sent in part", stats.Open),
 			Next: "gramux action list" + configArg(o.ConfigPath, o.Getenv)})
 	}
+	var status struct {
+		Accounts []struct {
+			Account   string `json:"account"`
+			Connected bool   `json:"connected"`
+			LastError string `json:"last_error"`
+			Floods    int    `json:"flood_waits_last_hour"`
+			ChatList  string `json:"chat_list"`
+		} `json:"accounts"`
+	}
+	if code, err := getJSON(ctx, base+"/admin/status", token, o.Timeout, &status); err == nil && code == http.StatusOK {
+		for _, a := range status.Accounts {
+			c := Check{Name: "status " + a.Account, Status: OK, Detail: "connected"}
+			if !a.Connected {
+				c.Status, c.Detail = Warn, "not connected now (an idle account connects when used)"
+			}
+			if a.LastError != "" {
+				c.Detail += ", last error " + a.LastError
+			}
+			if a.Floods > 0 {
+				c.Detail += fmt.Sprintf(", %d flood waits in the last hour", a.Floods)
+			}
+			if a.ChatList != "" {
+				c.Detail += ", chat list " + a.ChatList
+			}
+			out = append(out, c)
+		}
+	}
 	out = append(out, botChecks(ctx, o, base, token)...)
 	if !o.LoginState {
 		return append(out, Check{Name: "login state", Status: Skipped, Detail: "pass --login-state to ask (it may connect idle accounts)"})

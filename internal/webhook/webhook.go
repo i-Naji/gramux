@@ -196,7 +196,11 @@ func (r *Runner) post(ctx context.Context, h Hook, d Delivery) error {
 	if client == nil {
 		client = http.DefaultClient
 	}
-	res, err := client.Do(req)
+	// A redirect is not followed: it would send the signed body to an address
+	// the owner did not name. It counts as a failed delivery.
+	once := *client
+	once.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	res, err := once.Do(req)
 	if err != nil {
 		return err
 	}

@@ -608,6 +608,9 @@ type Config struct {
 	// ResearchWorkers is how many research jobs run at once, one for each
 	// account at most: 1 to 8, default 2.
 	ResearchWorkers *int `json:"research_workers,omitempty"`
+	// MetricsListen is a loopback address, such as 127.0.0.1:9188, that
+	// serves /metrics. Not set, there are no metrics.
+	MetricsListen string `json:"metrics_listen,omitempty"`
 
 	grants map[string]app.Grant // by token hash
 	file   string
@@ -871,6 +874,11 @@ func (c *Config) check() error {
 	if c.Connection != nil && c.Connection.IdleMinutes != nil && *c.Connection.IdleMinutes < 0 {
 		return fmt.Errorf("connection: idle_minutes must not be negative")
 	}
+	if c.MetricsListen != "" {
+		if err := onlyHere(c.MetricsListen); err != nil {
+			return fmt.Errorf("metrics_listen: %w", err)
+		}
+	}
 	if c.ResearchWorkers != nil && (*c.ResearchWorkers < 1 || *c.ResearchWorkers > 8) {
 		return fmt.Errorf("research_workers must be 1 to 8")
 	}
@@ -1094,4 +1102,16 @@ func (c *Config) Accounts() map[engine.Account]bool {
 		out[engine.Account{Tenant: a.Tenant, User: a.ID}] = true
 	}
 	return out
+}
+
+// onlyHere accepts an address that only this machine can reach.
+func onlyHere(addr string) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("%q is not host:port", addr)
+	}
+	if !loopback(host) {
+		return fmt.Errorf("%q is not a loopback address: use 127.0.0.1 or [::1]", addr)
+	}
+	return nil
 }

@@ -182,3 +182,12 @@ func TestALightAccountSharesASession(t *testing.T) {
 		t.Error("an invalid mode was accepted")
 	}
 }
+
+func TestMetricsListenMustBeALoopbackAddress(t *testing.T) {
+	for addr, ok := range map[string]bool{"127.0.0.1:9188": true, "[::1]:9188": true, "localhost:9188": true, "0.0.0.0:9188": false, "10.0.0.5:9188": false, "9188": false} {
+		doc := strings.Replace(valid, `"engine": "gotd",`, `"engine": "gotd", "metrics_listen": "`+addr+`",`, 1)
+		if _, err := config.Load(write(t, doc)); (err == nil) != ok {
+			t.Errorf("metrics_listen %q: error %v, want accepted %v", addr, err, ok)
+		}
+	}
+}

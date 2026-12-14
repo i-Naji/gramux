@@ -7,14 +7,17 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/gotd/td/bin"
 	"github.com/gotd/td/session"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/auth"
 	"github.com/gotd/td/telegram/auth/qrlogin"
 	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
 
 	"github.com/i-Naji/gramux/internal/botstore"
 	"github.com/i-Naji/gramux/internal/chats"
@@ -46,6 +49,12 @@ type Conn interface {
 // Live keeps one connection per account and makes an account available to
 // the engine while it is signed in. It implements engine.Login.
 type Live struct {
+	// OnUpdate is called for each batch of updates an account applies, and
+	// OnCall for each request to Telegram that was answered, with the type
+	// of the request, never its content. Either may be nil.
+	OnUpdate func(a engine.Account)
+	OnCall   func(a engine.Account, method string, flood bool)
+
 	AppID   int
 	AppHash string
 	// Dir holds one session file per account. A session file is the
@@ -384,7 +393,10 @@ func (l *Live) serveUser(ctx context.Context, a engine.Account, c Conn) error {
 	})
 	defer calls.Start(ctx)()
 	client := &Client{Account: a, UserID: user.ID, Store: l.Store, PageSize: size, Chats: l.Chats, Light: light, Log: l.log(), Go: l.Go}
-	client.Connect(calls.Wrap(c.API().Invoker()))
+	if l.OnUpdate != nil {
+		client.Beat = func() { l.OnUpdate(a) }
+	}
+	client.Connect(l.observed(a, calls.Wrap(c.API().Invoker())))
 	if !light {
 		client.Changes = l.Engine.ChangeLog(a)
 	}
@@ -813,4 +825,38 @@ func (l *Live) Run(ctx context.Context, accounts []engine.Account) error {
 	}
 	wg.Wait()
 	return ctx.Err()
+}
+
+// observed tells OnCall of each request that goes through next.
+func (l *Live) observed(a engine.Account, next tg.Invoker) tg.Invoker {
+	if l.OnCall == nil {
+		return next
+	}
+	return telegram.InvokeFunc(func(ctx context.Context, input bin.Encoder, output bin.Decoder) error {
+		err := next.Invoke(ctx, input, output)
+		l.OnCall(a, strings.TrimPrefix(fmt.Sprintf("%T", input), "*tg."), err != nil && tgerr.Is(err, "FLOOD_WAIT", "PEER_FLOOD"))
+		return err
+	})
+}
+
+// ChatListState says in a word where the account's chat list stands.
+func (l *Live) ChatListState(ctx context.Context, a engine.Account) string {
+	l.Engine.mu.RLock()
+	c := l.Engine.clients[a]
+	l.Engine.mu.RUnlock()
+	if c == nil || l.Chats == nil {
+		return ""
+	}
+	st, err := l.Chats.Status(ctx, c.UserID)
+	switch {
+	case err != nil:
+		return "unknown"
+	case st.Loading:
+		return "loading"
+	case !st.Loaded:
+		return "not_loaded"
+	case st.Stale:
+		return "stale"
+	}
+	return "ready"
 }

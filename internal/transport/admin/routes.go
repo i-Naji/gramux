@@ -1,6 +1,9 @@
 package httpapi
 
 import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -23,6 +26,27 @@ type router struct {
 	auth app.Authority
 	log  *slog.Logger // may be nil
 	work *app.Work    // may be nil
+	fail failures
+}
+
+// statusWriter remembers the status a handler wrote.
+type statusWriter struct {
+	http.ResponseWriter
+	code int
+}
+
+func (w *statusWriter) WriteHeader(code int) { w.code = code; w.ResponseWriter.WriteHeader(code) }
+
+// Unwrap lets http.ResponseController reach the connection.
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// Flush keeps streaming answers streaming.
+func (w *statusWriter) Flush() { _ = http.NewResponseController(w.ResponseWriter).Flush() }
+
+func requestID() string {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
 }
 
 // with runs a handler for the principal of the request's token, which the
@@ -38,6 +62,9 @@ func (rt *router) with(h func(w http.ResponseWriter, r *http.Request, g app.Gran
 		switch {
 		case err == nil:
 		case errors.Is(err, app.ErrUnknownToken) || errors.As(err, &expired):
+			if rt.log != nil && rt.fail.first(host(r), time.Now()) {
+				rt.log.Warn("request refused: unknown or expired token", "id", requestID(), "path", r.URL.Path)
+			}
 			challenge := `Bearer realm="gramux"`
 			if m, can := rt.auth.(interface{ ResourceMetadata() string }); can && m.ResourceMetadata() != "" {
 				challenge += `, resource_metadata="` + m.ResourceMetadata() + `"`
@@ -57,7 +84,16 @@ func (rt *router) with(h func(w http.ResponseWriter, r *http.Request, g app.Gran
 		// What the request uses counts as in use until it is answered.
 		ctx, end := usage.Begin(app.WithPrincipal(r.Context(), p), nil)
 		defer end()
-		h(w, r.WithContext(ctx), p.Grant)
+		if rt.log == nil || strings.HasPrefix(r.URL.Path, "/mcp") { // an MCP call logs its own line
+			h(w, r.WithContext(ctx), p.Grant)
+			return
+		}
+		sw, began := &statusWriter{ResponseWriter: w, code: http.StatusOK}, time.Now()
+		defer func() {
+			rt.log.Info("request", "id", requestID(), "access", p.Grant.Name, "route", r.Method+" "+r.Pattern,
+				"status", sw.code, "ms", time.Since(began).Milliseconds())
+		}()
+		h(sw, r.WithContext(ctx), p.Grant)
 	}
 }
 
@@ -145,8 +181,12 @@ func decode(w http.ResponseWriter, r *http.Request, limit int64, v any) error {
 }
 
 // New builds the handler. mcp is served at /mcp for authenticated callers.
-func New(svc *app.Service, auth app.Authority, mcp http.Handler, store Pinger) http.Handler {
-	rt := &router{mux: http.NewServeMux(), auth: auth, log: svc.Log, work: svc.Work}
+func New(svc *app.Service, auth app.Authority, mcp http.Handler, store Pinger, meter ...*Meter) http.Handler {
+	rt := &router{mux: http.NewServeMux(), auth: auth, log: svc.Log, work: svc.Work, fail: failures{max: 1000}}
+	var m *Meter
+	if len(meter) > 0 {
+		m = meter[0]
+	}
 	rt.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		write(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
@@ -155,11 +195,25 @@ func New(svc *app.Service, auth app.Authority, mcp http.Handler, store Pinger) h
 			write(w, http.StatusServiceUnavailable, map[string]string{"status": "stopping"})
 			return
 		}
-		if err := store.PingContext(r.Context()); err != nil {
+		// A disconnected account does not count: a restart cannot fix it.
+		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+		defer cancel()
+		if err := store.PingContext(ctx); err != nil {
 			write(w, http.StatusServiceUnavailable, map[string]string{"status": "store unavailable"})
 			return
 		}
+		if m.workerDown() {
+			write(w, http.StatusServiceUnavailable, map[string]string{"status": "worker failing"})
+			return
+		}
 		write(w, http.StatusOK, map[string]string{"status": "ready"})
+	})
+
+	get(rt, "/admin/status", func(r *http.Request, g app.Grant, _ none) (any, error) {
+		if !g.Can(app.ScopeAccounts) {
+			return nil, app.ErrForbidden
+		}
+		return m.status(r, svc, g)
 	})
 
 	// Connecting an account.

@@ -38,6 +38,9 @@ func (h ingest) Handle(ctx context.Context, u tg.UpdatesClass) error {
 	if err := h.client.applyChats(ctx, ents, list); err != nil {
 		return err
 	}
+	if h.client.Beat != nil {
+		h.client.Beat()
+	}
 	h.client.announce(list, ents)
 	h.client.record(ctx, list, ents)
 	return nil

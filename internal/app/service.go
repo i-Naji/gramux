@@ -60,6 +60,10 @@ type Service struct {
 	// Log receives one line for every call that reads or changes a chat or
 	// a membership, and the failures a caller is not shown. It may be nil.
 	Log *slog.Logger
+	// Observe, when set, is told of each answered tool call: the tool's
+	// registered name, the code of the outcome ("ok" or a problem code), the
+	// account it named if the caller has it, and how long it took.
+	Observe func(tenant, account, tool, outcome string, d time.Duration)
 	// ExportTime is how long one export of a chat may read; 0 means 40 s.
 	ExportTime time.Duration
 	// Pause waits between two looks at a chat. Tests replace it.

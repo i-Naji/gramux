@@ -134,3 +134,26 @@ func TestAPanicInAWebhookLosesNoChange(t *testing.T) {
 		t.Errorf("after the panic: %+v", d)
 	}
 }
+
+func TestARedirectIsAFailedDeliveryAndTheSecondAddressGetsNothing(t *testing.T) {
+	second := &receiver{}
+	target := httptest.NewServer(second)
+	defer target.Close()
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
+	defer first.Close()
+	log := engine.NewChangeLog(50)
+	r := &webhook.Runner{Feed: feed{log}, Log: slog.New(slog.DiscardHandler), Wait: 20 * time.Millisecond, Backoff: 10 * time.Millisecond,
+		Hooks: []webhook.Hook{{Name: "n8n", URL: first.URL, Secret: []byte("0123456789abcdef!"), Account: engine.Account{Tenant: "home", User: "qr"},
+			Chats: []string{"*"}, Kinds: []string{engine.ChangeNew}}}}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { r.Run(ctx); close(done) }()
+	time.Sleep(300 * time.Millisecond)
+	cancel()
+	<-done
+	if second.attempts != 0 {
+		t.Errorf("the redirect target got %d requests", second.attempts)
+	}
+}

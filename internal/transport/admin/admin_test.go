@@ -207,3 +207,47 @@ func TestATokenThatCannotBeCheckedIsLogged(t *testing.T) {
 		}
 	}
 }
+
+func TestFailedLoginsAreLoggedOncePerMinutePerAddressAndReadinessFollowsTheWorker(t *testing.T) {
+	w := New(t)
+	var logs bytes.Buffer
+	w.Service.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	now := time.Now()
+	meter := httpapi.NewMeter(func() time.Time { return now })
+	srv := httptest.NewServer(httpapi.New(w.Service, w.Grants, nil, w.DB, meter))
+	defer srv.Close()
+	get := func(path, token string) int {
+		req, _ := http.NewRequest("GET", srv.URL+path, nil)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res.StatusCode
+	}
+	for range 5 {
+		get("/admin/accounts", "guess")
+	}
+	if n := strings.Count(logs.String(), "unknown or expired token"); n != 1 {
+		t.Errorf("%d lines for five failed logins from one address, want 1", n)
+	}
+	if code := get("/readyz", ""); code != 200 {
+		t.Fatalf("ready = %d", code)
+	}
+	meter.Worker(true)
+	now = now.Add(30 * time.Second)
+	if code := get("/readyz", ""); code != 200 {
+		t.Errorf("ready after 30 s of a failing worker = %d", code)
+	}
+	now = now.Add(time.Minute)
+	if code := get("/readyz", ""); code != http.StatusServiceUnavailable {
+		t.Errorf("ready after a minute of a failing worker = %d, want 503", code)
+	}
+	meter.Worker(false)
+	if code := get("/readyz", ""); code != 200 {
+		t.Errorf("ready after the worker recovered = %d", code)
+	}
+}

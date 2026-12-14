@@ -68,6 +68,7 @@ type instance struct {
 	// without connections.
 	telegram func(ctx context.Context) error
 	hooks    *webhook.Runner
+	meter    *httpapi.Meter
 	alerts   []app.AlertRule
 
 	authority *access.Grants
@@ -246,8 +247,22 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 		}
 		svc.Reload = inst.reload
 	}
+	meter := httpapi.NewMeter(time.Now)
+	inst.meter = meter
+	meter.WAL = httpapi.FileSize(cfg.Database + "-wal")
+	meter.Queue = func(ctx context.Context) (n int) {
+		_ = db.QueryRowContext(ctx, `SELECT count(*) FROM job WHERE state IN (?, ?)`, jobs.Queued, jobs.Waiting).Scan(&n)
+		return n
+	}
+	svc.Observe = meter.Call
+	if inst.live != nil {
+		inst.live.Engine.OnConnect = meter.Connection
+		inst.live.OnUpdate = meter.Update
+		inst.live.OnCall = meter.Telegram
+		meter.ChatList = inst.live.ChatListState
+	}
 	inst.mcp = mcpapi.New(svc)
-	inst.handler = httpapi.New(svc, authority, inst.mcp, db)
+	inst.handler = httpapi.New(svc, authority, inst.mcp, db, meter)
 	if remote != nil {
 		mux := http.NewServeMux()
 		mux.Handle("/.well-known/", remote.Handler())
@@ -327,9 +342,13 @@ func (i *instance) begin() error {
 			for ctx.Err() == nil {
 				// Run returns early only when the store fails or on a panic
 				// outside a step.
+				// A worker that runs for a minute is well again.
+				well := time.AfterFunc(time.Minute, func() { i.meter.Worker(false) })
 				if err := recovery.Do(i.log, "job worker", func() error { return i.runner.Run(ctx) }); err != nil {
 					i.log.Error("worker stopped; restarting", "err", err)
+					i.meter.Worker(true)
 				}
+				well.Stop()
 				sleep(ctx, 2*time.Second)
 			}
 		}),
@@ -385,6 +404,17 @@ func (i *instance) run(ctx context.Context, cfg *config.Config, signals <-chan o
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		return err
+	}
+	if cfg.MetricsListen != "" {
+		mln, err := net.Listen("tcp", cfg.MetricsListen)
+		if err != nil {
+			return err
+		}
+		metrics := &http.Server{Handler: http.NewServeMux(), ReadHeaderTimeout: 5 * time.Second}
+		metrics.Handler.(*http.ServeMux).Handle("GET /metrics", i.meter.Handler())
+		go func() { _ = metrics.Serve(mln) }()
+		defer metrics.Close()
+		i.log.Info("metrics", "address", mln.Addr().String())
 	}
 	var requests sync.WaitGroup
 	srv := &http.Server{

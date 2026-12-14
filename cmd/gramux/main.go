@@ -85,7 +85,7 @@ Use --dry-run to preview changes or --fixture to try sample chats.
 Without a terminal, or with --non-interactive, everything comes from flags and
 nothing is registered or installed unless named. A live account is never chosen
 for you: name it with --account.`,
-	"serve": `gramux serve [--config FILE]
+	"serve": `gramux serve [--config FILE] [--log-format text|json] [--log-level debug|info|warn|error]
 
 Runs the service in the foreground until interrupted. It takes the database and
 its session files for itself, so a second service on them does not start. A
@@ -504,8 +504,24 @@ func (c *cli) notServing(ctx context.Context, cfg *config.Config, file string) e
 func (c *cli) serveCmd(ctx context.Context, args []string) error {
 	fs := c.flags("serve", c.out)
 	path := fs.String("config", "", "configuration file")
+	format := fs.String("log-format", "text", "log format: text or json")
+	level := fs.String("log-level", "info", "log level: debug, info, warn or error")
 	if done, err := parse(fs, args); done {
 		return err
+	}
+	var lv slog.Level
+	if err := lv.UnmarshalText([]byte(*level)); err != nil {
+		return fmt.Errorf("--log-level %q: want debug, info, warn or error", *level)
+	}
+	opts := &slog.HandlerOptions{Level: lv}
+	var h slog.Handler
+	switch *format {
+	case "text":
+		h = slog.NewTextHandler(c.errOut, opts)
+	case "json":
+		h = slog.NewJSONHandler(c.errOut, opts)
+	default:
+		return fmt.Errorf("--log-format %q: want text or json", *format)
 	}
 	cfg, file, err := c.loadConfig(*path)
 	if err != nil {
@@ -514,8 +530,7 @@ func (c *cli) serveCmd(ctx context.Context, args []string) error {
 	if err := c.notServing(ctx, cfg, file); err != nil {
 		return err
 	}
-	log := slog.New(slog.NewTextHandler(c.errOut, nil))
-	return serve(ctx, cfg, c.getenv, log, nil)
+	return serve(ctx, cfg, c.getenv, slog.New(h), nil)
 }
 
 func (c *cli) loginCmd(ctx context.Context, args []string) error {
