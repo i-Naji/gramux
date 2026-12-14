@@ -6,11 +6,8 @@ import (
 	"strings"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
-
-// ScopeContacts allows listing the account's contacts, by name and
-// username. Phone numbers are never shown.
-const ScopeContacts = "contacts"
 
 // Searches for chats by name.
 const (
@@ -39,7 +36,7 @@ type FoundView struct {
 }
 
 // ContactList returns the account's contacts.
-func (s *Service) ContactList(ctx context.Context, g Grant, account string) (view ContactsView, err error) {
+func (s *Service) ContactList(ctx context.Context, g policy.Grant, account string) (view ContactsView, err error) {
 	c, err := s.enter("contacts", g, account, "")
 	a := c.a
 	defer func() { c.done(err, "contacts", len(view.Contacts)) }()
@@ -54,7 +51,7 @@ func (s *Service) ContactList(ctx context.Context, g Grant, account string) (vie
 }
 
 // FindChats finds people, groups and channels by name, on Telegram.
-func (s *Service) FindChats(ctx context.Context, g Grant, account string, q FindQuery) (view FoundView, err error) {
+func (s *Service) FindChats(ctx context.Context, g policy.Grant, account string, q FindQuery) (view FoundView, err error) {
 	c, err := s.enter("find chats", g, account, "")
 	a := c.a
 	defer func() { c.done(err, "found", len(view.Chats)) }()
@@ -74,13 +71,13 @@ func (s *Service) FindChats(ctx context.Context, g Grant, account string, q Find
 		return FoundView{}, err
 	}
 	for i := range found {
-		found[i].Access = c.g.accessTo(found[i].ID)
+		found[i].Access = c.g.AccessTo(found[i].ID)
 	}
 	return FoundView{Chats: found}, nil
 }
 
 // ResolveName looks up a public username.
-func (s *Service) ResolveName(ctx context.Context, g Grant, account, name string) (found engine.Found, err error) {
+func (s *Service) ResolveName(ctx context.Context, g policy.Grant, account, name string) (found engine.Found, err error) {
 	c, err := s.enter("resolve name", g, account, "")
 	a := c.a
 	defer func() { c.done(err, "found", found.ID) }()

@@ -10,6 +10,7 @@ import (
 
 	"github.com/i-Naji/gramux/internal/approval"
 	"github.com/i-Naji/gramux/internal/jobs"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // Reloaded says what reading the configuration again changed. Accesses are
@@ -40,9 +41,9 @@ type Reloaded struct {
 
 // ReloadAccesses reads the configuration file again and puts its accesses in
 // the place of those that count now. It is an owner's call.
-func (s *Service) ReloadAccesses(ctx context.Context, g Grant) (Reloaded, error) {
-	if !g.Can(ScopeAccounts) {
-		return Reloaded{}, ErrForbidden
+func (s *Service) ReloadAccesses(ctx context.Context, g policy.Grant) (Reloaded, error) {
+	if !g.Can(policy.ScopeAccounts) {
+		return Reloaded{}, policy.ErrForbidden
 	}
 	if s.Reload == nil {
 		return Reloaded{}, ErrUnsupported
@@ -58,8 +59,8 @@ func (s *Service) ReloadAccesses(ctx context.Context, g Grant) (Reloaded, error)
 
 // Stands reports whether a caller's access is still what it was when the
 // caller was let in. The error is ErrAccessEnded if not.
-func (s *Service) Stands(ctx context.Context, p Principal) error {
-	return stands(ctx, s.Authority, p.Tenant, p.Credential, GrantDigest(p.Grant))
+func (s *Service) Stands(ctx context.Context, p policy.Principal) error {
+	return stands(ctx, s.Authority, p.Tenant, p.Credential, policy.GrantDigest(p.Grant))
 }
 
 // EndLeftBehind ends the approvals and jobs that wait for an access which is
@@ -69,10 +70,10 @@ func (s *Service) EndLeftBehind(ctx context.Context) (approvals, waiting int, er
 	var errs []error
 	ended := func(tenant, credential, digest string) bool {
 		err := stands(ctx, s.Authority, tenant, credential, digest)
-		if err != nil && !errors.Is(err, ErrAccessEnded) {
+		if err != nil && !errors.Is(err, policy.ErrAccessEnded) {
 			errs = append(errs, err)
 		}
-		return errors.Is(err, ErrAccessEnded)
+		return errors.Is(err, policy.ErrAccessEnded)
 	}
 	if s.Jobs != nil {
 		list, err := s.Jobs.Unfinished(ctx)

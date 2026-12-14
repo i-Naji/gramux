@@ -12,14 +12,15 @@ import (
 
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // scholar may look at everything about the chat with Alice, and search
 // public posts.
-var scholar = app.Grant{Name: "scholar", Tenant: "T1", Accounts: []string{"U1"}, ReadChats: []string{"user:501"},
-	Scopes: []string{app.ScopeRead, app.ScopeChats, app.ScopeFiles, app.ScopeMark, app.ScopeResearch, app.ScopeEvidence}}
+var scholar = policy.Grant{Name: "scholar", Tenant: "T1", Accounts: []string{"U1"}, ReadChats: []string{"user:501"},
+	Scopes: []string{policy.ScopeRead, policy.ScopeChats, policy.ScopeFiles, policy.ScopeMark, policy.ScopeResearch, policy.ScopeEvidence}}
 
-func without(g app.Grant, scope string) app.Grant {
+func without(g policy.Grant, scope string) policy.Grant {
 	var left []string
 	for _, s := range g.Scopes {
 		if s != scope {
@@ -93,60 +94,60 @@ func TestQuestionsAboutAChatNeedTheGrant(t *testing.T) {
 	w := extrasWorld(t)
 	calls := map[string]struct {
 		scope string
-		run   func(g app.Grant, chat string) error
+		run   func(g policy.Grant, chat string) error
 	}{
-		"thread": {app.ScopeRead, func(g app.Grant, c string) error {
+		"thread": {policy.ScopeRead, func(g policy.Grant, c string) error {
 			g.ReadChats = append([]string{"channel:790"}, g.ReadChats...) // where the comments are
 			_, err := w.svc.ThreadRead(ctx, g, "U1", c, 11, app.HistoryQuery{})
 			return err
 		}},
-		"topics": {app.ScopeRead, func(g app.Grant, c string) error {
+		"topics": {policy.ScopeRead, func(g policy.Grant, c string) error {
 			_, err := w.svc.TopicList(ctx, g, "U1", c, app.TopicQuery{})
 			return err
 		}},
-		"info": {app.ScopeRead, func(g app.Grant, c string) error { _, err := w.svc.ChatInfo(ctx, g, "U1", c); return err }},
-		"photos": {app.ScopeRead, func(g app.Grant, c string) error {
+		"info": {policy.ScopeRead, func(g policy.Grant, c string) error { _, err := w.svc.ChatInfo(ctx, g, "U1", c); return err }},
+		"photos": {policy.ScopeRead, func(g policy.Grant, c string) error {
 			_, err := w.svc.ProfilePhotos(ctx, g, "U1", c, app.PhotosQuery{})
 			return err
 		}},
-		"photo": {app.ScopeFiles, func(g app.Grant, c string) error {
+		"photo": {policy.ScopeFiles, func(g policy.Grant, c string) error {
 			_, err := w.svc.SaveProfilePhoto(ctx, g, "U1", c, "31")
 			return err
 		}},
 		// It names other chats of the account, as the chat list does.
-		"common": {app.ScopeChats, func(g app.Grant, c string) error {
+		"common": {policy.ScopeChats, func(g policy.Grant, c string) error {
 			_, err := w.svc.CommonChats(ctx, g, "U1", c, app.CommonQuery{})
 			return err
 		}},
-		"common read": {app.ScopeRead, func(g app.Grant, c string) error {
+		"common read": {policy.ScopeRead, func(g policy.Grant, c string) error {
 			_, err := w.svc.CommonChats(ctx, g, "U1", c, app.CommonQuery{})
 			return err
 		}},
-		"readers": {app.ScopeRead, func(g app.Grant, c string) error {
+		"readers": {policy.ScopeRead, func(g policy.Grant, c string) error {
 			_, err := w.svc.MessageReaders(ctx, g, "U1", c, 5)
 			return err
 		}},
-		"reactions": {app.ScopeRead, func(g app.Grant, c string) error {
+		"reactions": {policy.ScopeRead, func(g policy.Grant, c string) error {
 			_, err := w.svc.MessageReactions(ctx, g, "U1", c, 5, app.ReactionsQuery{})
 			return err
 		}},
-		"unseen": {app.ScopeRead, func(g app.Grant, c string) error {
+		"unseen": {policy.ScopeRead, func(g policy.Grant, c string) error {
 			_, err := w.svc.UnseenList(ctx, g, "U1", c, app.UnseenQuery{What: "mentions"})
 			return err
 		}},
-		"saved chats": {app.ScopeRead, func(g app.Grant, c string) error {
+		"saved chats": {policy.ScopeRead, func(g policy.Grant, c string) error {
 			_, err := w.svc.SavedList(ctx, g, "U1", c, app.SavedQuery{})
 			return err
 		}},
-		"saved messages": {app.ScopeRead, func(g app.Grant, c string) error {
+		"saved messages": {policy.ScopeRead, func(g policy.Grant, c string) error {
 			_, err := w.svc.SavedRead(ctx, g, "U1", c, "channel:798", app.HistoryQuery{})
 			return err
 		}},
-		"export": {app.ScopeFiles, func(g app.Grant, c string) error {
+		"export": {policy.ScopeFiles, func(g policy.Grant, c string) error {
 			_, err := w.svc.ChatExport(ctx, g, "U1", c, app.ExportRequest{})
 			return err
 		}},
-		"export read": {app.ScopeRead, func(g app.Grant, c string) error {
+		"export read": {policy.ScopeRead, func(g policy.Grant, c string) error {
 			_, err := w.svc.ChatExport(ctx, g, "U1", c, app.ExportRequest{})
 			return err
 		}},
@@ -155,10 +156,10 @@ func TestQuestionsAboutAChatNeedTheGrant(t *testing.T) {
 		if err := c.run(scholar, "user:501"); err != nil {
 			t.Errorf("%s with the grant: %v", name, err)
 		}
-		if err := c.run(scholar, "user:502"); !errors.Is(err, app.ErrForbidden) {
+		if err := c.run(scholar, "user:502"); !errors.Is(err, policy.ErrForbidden) {
 			t.Errorf("%s of a chat off the read list: %v", name, err)
 		}
-		if err := c.run(without(scholar, c.scope), "user:501"); !errors.Is(err, app.ErrForbidden) {
+		if err := c.run(without(scholar, c.scope), "user:501"); !errors.Is(err, policy.ErrForbidden) {
 			t.Errorf("%s without the %s scope: %v", name, c.scope, err)
 		}
 	}
@@ -166,9 +167,9 @@ func TestQuestionsAboutAChatNeedTheGrant(t *testing.T) {
 	// for a token that may research any channel and see what posts say.
 	narrow := scholar
 	narrow.Sources = []string{"@a_channel"}
-	for name, g := range map[string]app.Grant{"without research": without(scholar, app.ScopeResearch),
-		"without evidence": without(scholar, app.ScopeEvidence), "limited to some channels": narrow} {
-		if _, err := w.svc.PostSearch(ctx, g, "U1", app.PostQuery{Hashtag: "vpn"}); !errors.Is(err, app.ErrForbidden) {
+	for name, g := range map[string]policy.Grant{"without research": without(scholar, policy.ScopeResearch),
+		"without evidence": without(scholar, policy.ScopeEvidence), "limited to some channels": narrow} {
+		if _, err := w.svc.PostSearch(ctx, g, "U1", app.PostQuery{Hashtag: "vpn"}); !errors.Is(err, policy.ErrForbidden) {
 			t.Errorf("a search of posts %s: %v", name, err)
 		}
 	}

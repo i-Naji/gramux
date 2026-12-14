@@ -11,14 +11,11 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/i-Naji/gramux/internal/actions"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/journal"
+	"github.com/i-Naji/gramux/internal/policy"
 	"github.com/i-Naji/gramux/internal/recovery"
 )
-
-// ScopeInteract allows an account to talk to the bots on the grant's list:
-// start them, send them text, read the chat and press callback buttons.
-const ScopeInteract = "interact"
 
 // States of an action on a bot.
 const (
@@ -135,15 +132,6 @@ var (
 	startParam  = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 )
 
-func (g Grant) bot(name string) bool {
-	for _, b := range g.Bots {
-		if b == "*" || b == name {
-			return true
-		}
-	}
-	return false
-}
-
 func checkKey(key string) error {
 	if n := len([]rune(key)); n > 128 {
 		return bad("idempotency_key", "is %d characters; the limit is 128", n)
@@ -188,12 +176,7 @@ func (s *Service) sleep(ctx context.Context, d time.Duration) error {
 	if s.Pause != nil {
 		return s.Pause(ctx, d)
 	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-time.After(d):
-		return nil
-	}
+	return engine.Sleep(ctx, d)
 }
 
 // Waiting for a bot.
@@ -279,7 +262,7 @@ func orPanic(err error) error {
 
 // record writes the log line of one call: who, on which account, what, and
 // how it ended. It carries no text of any message.
-func (s *Service) record(what string, g Grant, a engine.Account, began time.Time, err error, attrs ...any) {
+func (s *Service) record(what string, g policy.Grant, a engine.Account, began time.Time, err error, attrs ...any) {
 	err = orPanic(err)
 	s.audit(what, g, a, err, attrs...)
 	if s.Log == nil {
@@ -348,7 +331,7 @@ func diff(before, after []engine.ChatMessage) (changed []engine.ChatMessage, del
 }
 
 // BotRead returns the chat with a bot.
-func (s *Service) BotRead(ctx context.Context, g Grant, account, bot string, o BotReadOptions) (view BotView, err error) {
+func (s *Service) BotRead(ctx context.Context, g policy.Grant, account, bot string, o BotReadOptions) (view BotView, err error) {
 	c, err := s.enter("bot read", g, account, bot)
 	a, name := c.a, c.target
 	defer func() { c.done(err, "bot", named(c.bot, bot), "messages", len(view.Messages)) }()
@@ -393,7 +376,7 @@ func notApplied(err error) bool {
 	var input *InputError
 	return errors.As(err, &flood) || errors.As(err, &input) || errors.Is(err, ErrUnsupported) || errors.Is(err, engine.ErrRejected) || errors.Is(err, engine.ErrNotFound) ||
 		errors.Is(err, engine.ErrDenied) || errors.Is(err, engine.ErrNotAuthorized) || errors.Is(err, engine.ErrNotSent) ||
-		errors.Is(err, engine.ErrLimited) || errors.Is(err, ErrStopping) || errors.Is(err, engine.ErrReserved) || errors.Is(err, ErrAccessEnded) || errors.Is(err, errWaiting)
+		errors.Is(err, engine.ErrLimited) || errors.Is(err, ErrStopping) || errors.Is(err, engine.ErrReserved) || errors.Is(err, policy.ErrAccessEnded) || errors.Is(err, errWaiting)
 }
 
 func (s *Service) note(what string, err error, attrs ...any) {
@@ -404,7 +387,7 @@ func (s *Service) note(what string, err error, attrs ...any) {
 
 // BotSend sends text to a bot, or starts it, and returns what the bot said
 // back within the wait.
-func (s *Service) BotSend(ctx context.Context, g Grant, account, bot string, in BotSend) (res ActionResult, err error) {
+func (s *Service) BotSend(ctx context.Context, g policy.Grant, account, bot string, in BotSend) (res ActionResult, err error) {
 	what := "bot send"
 	if in.Start {
 		what = "bot start"
@@ -557,7 +540,7 @@ type pressed struct {
 
 // BotPress presses one callback button and returns the bot's answer with
 // the messages that changed, arrived or were deleted.
-func (s *Service) BotPress(ctx context.Context, g Grant, account, bot string, in BotPress) (res ActionResult, err error) {
+func (s *Service) BotPress(ctx context.Context, g policy.Grant, account, bot string, in BotPress) (res ActionResult, err error) {
 	c, err := s.enter("bot press", g, account, bot)
 	a, name := c.a, c.target
 	defer func() {
@@ -679,7 +662,7 @@ func (s *Service) BotPress(ctx context.Context, g Grant, account, bot string, in
 		})
 		switch {
 		case err == nil:
-			s.finish(pctx, h, actions.Done, ActionResult{ActionID: h.ID, State: ActionDone, Bot: name, LastID: in.MessageID})
+			s.finish(pctx, h, journal.Done, ActionResult{ActionID: h.ID, State: ActionDone, Bot: name, LastID: in.MessageID})
 		case notApplied(err):
 			if _, err := h.Refuse(context.WithoutCancel(pctx), 0); err != nil {
 				s.note("bot press: recording a refusal", err, "action", h.ID)

@@ -10,13 +10,8 @@ import (
 
 	"github.com/i-Naji/gramux/internal/caps"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
-
-// ScopeAdmin allows managing the account: contacts, folders, groups and
-// channels, topics, the profile and sessions. It is never given by
-// default; each write is audited and can wait for the owner's approval
-// (approve "admin").
-const ScopeAdmin = "admin"
 
 // adminOp says what an admin operation touches.
 type adminOp struct {
@@ -57,7 +52,7 @@ type AdminResult struct {
 }
 
 // Admin carries out one management operation.
-func (s *Service) Admin(ctx context.Context, g Grant, account string, op engine.AdminOp) (res AdminResult, err error) {
+func (s *Service) Admin(ctx context.Context, g policy.Grant, account string, op engine.AdminOp) (res AdminResult, err error) {
 	info, known := adminOps[op.Op]
 	if !known {
 		return AdminResult{}, bad("op", "is not an operation of this tool")
@@ -250,7 +245,7 @@ func (s *Service) unban(ctx context.Context, c *call, admin engine.Admin, op eng
 }
 
 // checkAdmin checks an operation's arguments before anything is asked.
-func checkAdmin(ctx context.Context, g Grant, op engine.AdminOp, info adminOp) error {
+func checkAdmin(ctx context.Context, g policy.Grant, op engine.AdminOp, info adminOp) error {
 	isPerson := func(id string) bool { return strings.HasPrefix(id, "user:") && chatID.MatchString(id) }
 	switch {
 	case info.chat && !info.person && isPerson(op.Chat):
@@ -300,7 +295,7 @@ func checkAdmin(ctx context.Context, g Grant, op engine.AdminOp, info adminOp) e
 	// Whom a new group takes in is messaged by it: they are named on the
 	// send list like any recipient.
 	for _, u := range op.Users {
-		if !isPerson(u) || !g.sendable(u) {
+		if !isPerson(u) || !g.Sendable(u) {
 			return bad("users", "are people on this token's send list, such as user:123")
 		}
 	}

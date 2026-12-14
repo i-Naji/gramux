@@ -8,6 +8,7 @@ import (
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/approval"
 	"github.com/i-Naji/gramux/internal/jobs"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // What waits for an access goes with it. That nobody can say whether the
@@ -41,8 +42,8 @@ func TestWhatWaitsIsEndedWithItsAccess(t *testing.T) {
 	if a, j := state(); a != approval.Pending || j != jobs.Queued {
 		t.Fatalf("after the faults: %s %s", a, j)
 	}
-	w.auth.revoke("t:" + app.GrantDigest(g))
-	w.auth.revoke("t:" + app.GrantDigest(owner))
+	w.auth.revoke("t:" + policy.GrantDigest(g))
+	w.auth.revoke("t:" + policy.GrantDigest(owner))
 	if a, j, err := w.svc.EndLeftBehind(ctx); a != 1 || j != 1 || err != nil {
 		t.Errorf("with both gone: %d %d %v", a, j, err)
 	}

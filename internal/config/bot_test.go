@@ -2,11 +2,12 @@ package config
 
 import (
 	"errors"
-	"github.com/i-Naji/gramux/internal/app"
-	"github.com/i-Naji/gramux/internal/engine"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 func TestBotAccountsAreChecked(t *testing.T) {
@@ -178,7 +179,7 @@ func TestAnAccessExpiresAndFoldersAreListed(t *testing.T) {
 	if _, ok := GrantOf(c, "gmx_x"); ok {
 		t.Error("an expired access still works")
 	}
-	var expired *app.ExpiredError
+	var expired *policy.ExpiredError
 	if _, err := c.Authenticate("gmx_x"); !errors.As(err, &expired) || expired.At.Format(time.RFC3339) != past {
 		t.Errorf("expired: %v", err)
 	}
@@ -248,11 +249,11 @@ func TestOnlyTheNamedAccessesAskInTheirClient(t *testing.T) {
 		tenant, access, credential string
 		want                       bool
 	}{{"A", "claude", "t:1", true}, {"B", "codex", "t:2", true}, {"A", "codex", "t:3", false}, {"A", "other", "t:4", false}, {"A", "claude", "o:family", false}, {"A", "claude", "", false}} {
-		if got := c.Elicits(app.Principal{Tenant: x.tenant, Access: x.access, Credential: x.credential}); got != x.want {
+		if got := c.Elicits(policy.Principal{Tenant: x.tenant, Access: x.access, Credential: x.credential}); got != x.want {
 			t.Errorf("%+v: %v", x, got)
 		}
 	}
-	if (&Config{}).Elicits(app.Principal{Tenant: "A", Access: "claude", Credential: "t:1"}) {
+	if (&Config{}).Elicits(policy.Principal{Tenant: "A", Access: "claude", Credential: "t:1"}) {
 		t.Error("asked without a list")
 	}
 }

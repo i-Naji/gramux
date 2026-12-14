@@ -10,13 +10,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/i-Naji/gramux/internal/actions"
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/approval"
 	"github.com/i-Naji/gramux/internal/caps"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/fake"
+	"github.com/i-Naji/gramux/internal/journal"
 	"github.com/i-Naji/gramux/internal/maintain"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // timeline lets a test step into the engine's calls. n counts them from 1.
@@ -87,7 +88,7 @@ func step(w *world, send func(n int, next func() (int, error)) (int, error)) *ti
 func (w *world) restart() {
 	old := w.svc
 	w.svc = &app.Service{Jobs: old.Jobs, Accounts: old.Accounts, Limits: old.Limits, Now: old.Now, Chats: old.Chats, Authority: old.Authority,
-		Actions: actions.NewStore(w.db, w.clk.Now), BotWriter: old.BotWriter, BotStore: old.BotStore, OwnerBots: old.OwnerBots,
+		Actions: journal.NewStore(w.db, w.clk.Now), BotWriter: old.BotWriter, BotStore: old.BotStore, OwnerBots: old.OwnerBots,
 		ApprovalBots: old.ApprovalBots, ApprovalWindow: old.ApprovalWindow, Audit: old.Audit, Identities: old.Identities,
 		FilesDir: old.FilesDir, Files: old.Files, AccountCaps: old.AccountCaps, Pause: old.Pause, Work: app.NewWork(nil)}
 	if old.Approvals != nil {
@@ -538,7 +539,7 @@ func TestAChangedRequestUnderAKeyIsRefused(t *testing.T) {
 	data := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
 	later := func(w *world) time.Time { return w.clk.Now().Add(time.Hour) }
 	reader := sender
-	reader.Scopes, reader.ReadChats, reader.SendTo = []string{app.ScopeSend, app.ScopeRead}, []string{"user:501", "user:502"}, []string{"user:502", "user:501"}
+	reader.Scopes, reader.ReadChats, reader.SendTo = []string{policy.ScopeSend, policy.ScopeRead}, []string{"user:501", "user:502"}, []string{"user:502", "user:501"}
 	forward := func(w *world, in app.ForwardRequest) error {
 		in.IdempotencyKey = "k"
 		_, err := w.svc.ChatForward(w.as(reader), reader, "U1", "user:502", in)
@@ -629,7 +630,7 @@ func TestAChangedRequestUnderAKeyIsRefused(t *testing.T) {
 }
 
 // approvedText makes a text of n messages wait, and returns its approval.
-func approvedText(t *testing.T, w *world, g app.Grant, n int) string {
+func approvedText(t *testing.T, w *world, g policy.Grant, n int) string {
 	t.Helper()
 	res, err := w.svc.ChatSend(w.as(g), g, "U1", "user:502", app.ChatSendRequest{Text: letters(n), IdempotencyKey: "k"})
 	if err != nil || res.State != app.PendingApproval {
@@ -940,7 +941,7 @@ func (e editFails) EditMessage(context.Context, engine.Account, string, int, str
 // that the service was at when it stopped is never made again.
 func TestAnApprovedPressIsMadeOnce(t *testing.T) {
 	w, f, g := approvalWorld(t)
-	g.Scopes, g.Bots, g.Approve = append([]string{app.ScopeInteract}, g.Scopes...), []string{"*"}, []string{"press"}
+	g.Scopes, g.Bots, g.Approve = append([]string{policy.ScopeInteract}, g.Scopes...), []string{"*"}, []string{"press"}
 	w.svc.AnswerGrace = time.Millisecond
 	first, err := w.svc.BotSend(w.as(g), g, "U1", shop, app.BotSend{Start: true})
 	if err != nil {
@@ -982,7 +983,7 @@ func TestAnApprovedPressIsMadeOnce(t *testing.T) {
 	if _, done, err := w.svc.Approvals.Approve(ctx, id); !done || err != nil {
 		t.Fatal(err)
 	}
-	held, err := w.svc.Actions.Begin(ctx, actions.New{Tenant: "T1", Account: "U1", Caller: g.Name, Kind: "press", Bot: shop})
+	held, err := w.svc.Actions.Begin(ctx, journal.New{Tenant: "T1", Account: "U1", Caller: g.Name, Kind: "press", Bot: shop})
 	if err != nil {
 		t.Fatal(err)
 	}

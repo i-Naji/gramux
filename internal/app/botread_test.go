@@ -8,10 +8,11 @@ import (
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/botstore"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
-var botReader = app.Grant{Name: "botreader", Tenant: "T1", Accounts: []string{"U1"},
-	Scopes: []string{app.ScopeChats, app.ScopeRead}, ReadChats: []string{app.Me, "chat:601"}}
+var botReader = policy.Grant{Name: "botreader", Tenant: "T1", Accounts: []string{"U1"},
+	Scopes: []string{policy.ScopeChats, policy.ScopeRead}, ReadChats: []string{policy.Me, "chat:601"}}
 
 func TestABotReadsWhatItReceivedWithItsCoverage(t *testing.T) {
 	w := newWorld(t)
@@ -30,7 +31,7 @@ func TestABotReadsWhatItReceivedWithItsCoverage(t *testing.T) {
 		t.Fatal(err)
 	}
 	// me is the owner's chat with the bot.
-	me, err := w.svc.ResolveChat(ctx, botReader, "U1", app.Me)
+	me, err := w.svc.ResolveChat(ctx, botReader, "U1", policy.Me)
 	if err != nil || me != "user:42" {
 		t.Fatalf("me: %q %v", me, err)
 	}
@@ -53,7 +54,7 @@ func TestABotReadsWhatItReceivedWithItsCoverage(t *testing.T) {
 	w.db.Exec(`DELETE FROM bot_owner`)
 	fresh := botReader
 	fresh.Name = "fresh"
-	if _, err := w.svc.ResolveChat(ctx, fresh, "U1", app.Me); err == nil {
+	if _, err := w.svc.ResolveChat(ctx, fresh, "U1", policy.Me); err == nil {
 		t.Error("me without an owner")
 	}
 }

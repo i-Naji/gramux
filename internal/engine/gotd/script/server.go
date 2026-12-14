@@ -7,7 +7,6 @@ package script
 import (
 	"context"
 	"errors"
-	"github.com/i-Naji/gramux/internal/engine/botscript"
 	"sort"
 	"strings"
 	"sync"
@@ -15,8 +14,8 @@ import (
 	"github.com/gotd/td/bin"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
-
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/engine/botscript"
 	"github.com/i-Naji/gramux/internal/fixture"
 )
 

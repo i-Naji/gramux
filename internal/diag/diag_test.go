@@ -53,10 +53,10 @@ func TestFailedCountsOnlyRequiredChecks(t *testing.T) {
 
 func TestHintsLeaveOutTheDefaultConfiguration(t *testing.T) {
 	env := func(k string) string { return map[string]string{"HOME": "/h"}[k] }
-	if got := configArg("/h/.config/gramux/config.json", env); got != "" {
+	if got := ConfigArg("/h/.config/gramux/config.json", env); got != "" {
 		t.Errorf("default path: %q", got)
 	}
-	if got := configArg("/other dir/live.json", env); got != " --config '/other dir/live.json'" {
+	if got := ConfigArg("/other dir/live.json", env); got != " --config '/other dir/live.json'" {
 		t.Errorf("other path: %q", got)
 	}
 }

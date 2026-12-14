@@ -11,6 +11,7 @@ import (
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/fake"
 	"github.com/i-Naji/gramux/internal/jobs"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 func auditWorld(t *testing.T) *world {
@@ -27,7 +28,7 @@ func TestWritesAndRefusalsAreAuditedAndReadsAreNot(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A refused send, and a read that is allowed: only the refusal counts.
-	if _, err := w.svc.ChatSend(ctx, sender, "U1", "user:501", app.ChatSendRequest{Text: "x", IdempotencyKey: "k2"}); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.ChatSend(ctx, sender, "U1", "user:501", app.ChatSendRequest{Text: "x", IdempotencyKey: "k2"}); !errors.Is(err, policy.ErrForbidden) {
 		t.Fatal(err)
 	}
 	if _, err := w.svc.ChatRead(ctx, reader, "U1", "user:501", app.HistoryQuery{}); err != nil {
@@ -65,7 +66,7 @@ func TestWritesAndRefusalsAreAuditedAndReadsAreNot(t *testing.T) {
 
 func TestAuditOwnStaysWithinTheGrant(t *testing.T) {
 	w := auditWorld(t)
-	if _, err := w.svc.AuditOwn(ctx, sender, app.AuditQuery{Account: "U2"}); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.AuditOwn(ctx, sender, app.AuditQuery{Account: "U2"}); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("another account: %v", err)
 	}
 	other := sender

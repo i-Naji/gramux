@@ -12,10 +12,11 @@ import (
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/fake"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
-var inboxer = app.Grant{Name: "inboxer", Tenant: "T1", Accounts: []string{"U1"},
-	Scopes: []string{app.ScopeChats, app.ScopeRead}, ReadChats: []string{"user:501"}}
+var inboxer = policy.Grant{Name: "inboxer", Tenant: "T1", Accounts: []string{"U1"},
+	Scopes: []string{policy.ScopeChats, policy.ScopeRead}, ReadChats: []string{"user:501"}}
 
 func inboxWorld(t *testing.T) *world {
 	t.Helper()
@@ -74,10 +75,10 @@ func TestTheInboxShowsWhatOthersWroteSinceTheLastRead(t *testing.T) {
 
 func TestTheInboxNeedsTheChatsAndReadScopes(t *testing.T) {
 	w := inboxWorld(t)
-	for _, scopes := range [][]string{{app.ScopeChats}, {app.ScopeRead}} {
+	for _, scopes := range [][]string{{policy.ScopeChats}, {policy.ScopeRead}} {
 		g := inboxer
 		g.Scopes = scopes
-		if _, err := w.svc.Inbox(ctx, g, "U1", app.InboxQuery{}); !errors.Is(err, app.ErrForbidden) {
+		if _, err := w.svc.Inbox(ctx, g, "U1", app.InboxQuery{}); !errors.Is(err, policy.ErrForbidden) {
 			t.Errorf("scopes %v: %v", scopes, err)
 		}
 	}
@@ -89,7 +90,7 @@ func TestTheInboxNeedsTheChatsAndReadScopes(t *testing.T) {
 	}
 }
 
-var marker = app.Grant{Name: "marker", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeMark}, ReadChats: []string{"user:501"}}
+var marker = policy.Grant{Name: "marker", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeMark}, ReadChats: []string{"user:501"}}
 
 func TestAListedChatIsMarkedReadOrUnread(t *testing.T) {
 	w := newWorld(t)
@@ -115,12 +116,12 @@ func TestAListedChatIsMarkedReadOrUnread(t *testing.T) {
 		t.Errorf("the log:\n%s", log.String())
 	}
 	noScope := marker
-	noScope.Scopes = []string{app.ScopeRead, app.ScopeChats, app.ScopeSend}
+	noScope.Scopes = []string{policy.ScopeRead, policy.ScopeChats, policy.ScopeSend}
 	for name, c := range map[string]struct {
-		g    app.Grant
+		g    policy.Grant
 		chat string
 	}{"no mark scope": {noScope, "user:501"}, "a chat not on the read list": {marker, "user:502"}} {
-		if _, err := w.svc.ChatMark(ctx, c.g, "U1", c.chat, app.MarkRequest{As: "read"}); !errors.Is(err, app.ErrForbidden) {
+		if _, err := w.svc.ChatMark(ctx, c.g, "U1", c.chat, app.MarkRequest{As: "read"}); !errors.Is(err, policy.ErrForbidden) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -215,7 +216,7 @@ func (u unreadable) ChatHistory(ctx context.Context, a engine.Account, chat stri
 func TestAPanicOnOneChatOfTheInboxIsThatChatsError(t *testing.T) {
 	w := sendWorld(t)
 	w.svc.Chats = unreadable{w.eng, "user:501"}
-	g := app.Grant{Name: "x", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats, app.ScopeRead}, ReadChats: []string{"*"}}
+	g := policy.Grant{Name: "x", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeChats, policy.ScopeRead}, ReadChats: []string{"*"}}
 	view, err := w.svc.Inbox(ctx, g, "U1", app.InboxQuery{Muted: true})
 	if err != nil || len(view.Chats) < 2 {
 		t.Fatalf("inbox: %+v %v", view, err)

@@ -13,6 +13,7 @@ import (
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/oauth"
+	"github.com/i-Naji/gramux/internal/policy"
 	"github.com/i-Naji/gramux/internal/testkit"
 )
 
@@ -58,7 +59,7 @@ func TestAServiceOfTwoTenantsKeepsThemApart(t *testing.T) {
 	const remote = oauth.Prefix + "remote"
 	until := time.Now().Add(time.Hour).Unix()
 	if _, err := inst.db.Exec(`INSERT INTO oauth_token (hash, kind, client, access, expires, family, access_credential, grant_digest)
-		VALUES (?1, 'access', 'c', 'claude', ?2, 'f', ?3, ?4), ('r', 'refresh', 'c', 'claude', ?2, 'f', ?3, ?4)`, config.Hash(remote), until, offered.Credential, app.GrantDigest(offered.Grant)); err != nil {
+		VALUES (?1, 'access', 'c', 'claude', ?2, 'f', ?3, ?4), ('r', 'refresh', 'c', 'claude', ?2, 'f', ?3, ?4)`, config.Hash(remote), until, offered.Credential, policy.GrantDigest(offered.Grant)); err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewServer(inst.handler)
@@ -149,7 +150,7 @@ func TestARemoteClientDoesNotComeBackWithTheOldConfiguration(t *testing.T) {
 			p := cfg.OAuthAccesses()[0]
 			until := time.Now().Add(time.Hour).Unix()
 			if _, err := inst.db.Exec(`INSERT INTO oauth_token (hash, kind, client, access, expires, family, access_credential, grant_digest)
-				VALUES (?, 'access', 'c', 'claude', ?, 'f', ?, ?)`, config.Hash(remote), until, p.Credential, app.GrantDigest(p.Grant)); err != nil {
+				VALUES (?, 'access', 'c', 'claude', ?, 'f', ?, ?)`, config.Hash(remote), until, p.Credential, policy.GrantDigest(p.Grant)); err != nil {
 				t.Fatal(err)
 			}
 			_ = inst.close()

@@ -11,10 +11,11 @@ import (
 	"time"
 	"unicode/utf16"
 
-	"github.com/i-Naji/gramux/internal/actions"
 	"github.com/i-Naji/gramux/internal/approval"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/jobs"
+	"github.com/i-Naji/gramux/internal/journal"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 type approvedKey struct{}
@@ -156,7 +157,7 @@ func (s *Service) held(ctx context.Context, c *call, bot string) (bool, error) {
 	if c.entry.key == "" || s.Actions == nil {
 		return true, nil
 	}
-	over, err := s.Actions.Over(ctx, actions.New{Tenant: c.a.Tenant, Account: c.a.User, Caller: c.g.Name, Key: c.entry.key,
+	over, err := s.Actions.Over(ctx, journal.New{Tenant: c.a.Tenant, Account: c.a.User, Caller: c.g.Name, Key: c.entry.key,
 		Kind: c.entry.kind, Bot: c.target}, func() ([]byte, error) { return c.request(ctx) })
 	switch {
 	case errors.Is(err, jobs.ErrKeyReused):
@@ -274,9 +275,9 @@ func (s *Service) hold(ctx context.Context, c *call, payload any, preview string
 	}
 	// The approval belongs to the caller's credential and to all that its
 	// access allows, also when this request works with less of it.
-	p, _ := PrincipalFrom(ctx)
+	p, _ := policy.PrincipalFrom(ctx)
 	if p.Credential == "" {
-		return nil, ErrForbidden
+		return nil, policy.ErrForbidden
 	}
 	card, owner, err := s.asks(ctx, c.a)
 	if err != nil {
@@ -326,7 +327,7 @@ func (s *Service) hold(ctx context.Context, c *call, payload any, preview string
 	if err != nil {
 		return nil, err
 	}
-	grant, err := json.Marshal(p.narrowed(c.a))
+	grant, err := json.Marshal(p.Narrowed(c.a))
 	if err != nil {
 		return nil, err
 	}
@@ -340,7 +341,7 @@ func (s *Service) hold(ctx context.Context, c *call, payload any, preview string
 	// The same write asked again while it waits waits for the same card.
 	r, made, ended, err := s.Approvals.Ask(ctx, approval.Request{Tenant: c.a.Tenant, Account: c.a.User, Caller: c.g.Name, Action: c.what, Chat: c.target,
 		Payload: string(raw), PayloadHash: digest(marks), Grant: string(grant), Expires: expires.UTC().Truncate(time.Second),
-		Credential: p.Credential, GrantDigest: GrantDigest(p.Grant)})
+		Credential: p.Credential, GrantDigest: policy.GrantDigest(p.Grant)})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", engine.ErrNotSent, err)
 	}
@@ -416,14 +417,6 @@ func (s *Service) room(ctx context.Context, c *call, credential string, fields [
 	return nil, fmt.Errorf("%w: %d requests of this access wait for the owner's approval already, the most there can be", errWaiting, n)
 }
 
-// narrowed is the whole access with only this account, which is all that a
-// write needs: how it is carried out, and no wider than it was asked.
-func (p Principal) narrowed(a engine.Account) Grant {
-	g := p.Grant
-	g.Accounts = []string{a.User}
-	return g
-}
-
 // asks is who asks the owner about an account's writes, and where: the approval
 // bot of its tenant, or the account itself in its Saved Messages.
 func (s *Service) asks(ctx context.Context, a engine.Account) (card engine.Account, owner string, err error) {
@@ -448,7 +441,7 @@ func (s *Service) asks(ctx context.Context, a engine.Account) (card engine.Accou
 
 // carryOut runs an approved request as its caller asked for it, with what the
 // access allows now and no more accounts than it was asked with.
-func (s *Service) carryOut(ctx context.Context, asked Grant, r approval.Request) (any, error) {
+func (s *Service) carryOut(ctx context.Context, asked policy.Grant, r approval.Request) (any, error) {
 	op, err := lookup(r.Action)
 	if err != nil || op.Carry == nil {
 		return nil, errChanged // an operation of another build
@@ -463,7 +456,7 @@ func (s *Service) carryOut(ctx context.Context, asked Grant, r approval.Request)
 	now.Accounts = slices.DeleteFunc(slices.Clone(now.Accounts), func(a string) bool { return !slices.Contains(asked.Accounts, a) })
 	// What names on its lists stand for is not known after a restart.
 	s.ResolveLists(ctx, now, r.Account)
-	return op.Carry(s, ctx, Principal{Tenant: r.Tenant, Access: now.Name, Credential: r.Credential, Expires: now.Expires, Grant: now}, r)
+	return op.Carry(s, ctx, policy.Principal{Tenant: r.Tenant, Access: now.Name, Credential: r.Credential, Expires: now.Expires, Grant: now}, r)
 }
 
 // How much of a request a card shows, in UTF-16 units of Telegram's 4096.

@@ -10,11 +10,12 @@ import (
 
 	"github.com/i-Naji/gramux/internal/audit"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // audit records a call when it is a write or was refused. A failure to
 // record is logged: the call itself has already happened.
-func (s *Service) audit(what string, g Grant, a engine.Account, err error, attrs ...any) {
+func (s *Service) audit(what string, g policy.Grant, a engine.Account, err error, attrs ...any) {
 	if s.Audit == nil {
 		return
 	}
@@ -82,12 +83,12 @@ type AuditView struct {
 
 // AuditOwn returns what the caller itself did and was refused, newest
 // first. A caller never sees another's entries.
-func (s *Service) AuditOwn(ctx context.Context, g Grant, q AuditQuery) (AuditView, error) {
+func (s *Service) AuditOwn(ctx context.Context, g policy.Grant, q AuditQuery) (AuditView, error) {
 	if s.Audit == nil {
 		return AuditView{}, ErrUnsupported
 	}
-	if q.Account != "" && !g.account(q.Account) {
-		return AuditView{}, ErrForbidden
+	if q.Account != "" && !g.Account(q.Account) {
+		return AuditView{}, policy.ErrForbidden
 	}
 	if q.Limit < 0 || q.Limit > 200 {
 		return AuditView{}, bad("limit", "is 1 to 200; default 50")

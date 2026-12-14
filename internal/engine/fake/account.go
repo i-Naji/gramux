@@ -3,10 +3,11 @@ package fake
 import (
 	"context"
 	"fmt"
-	"github.com/i-Naji/gramux/internal/engine"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/i-Naji/gramux/internal/engine"
 )
 
 // MarkRead implements engine.ChatMarker; LastMark records it.

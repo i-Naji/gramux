@@ -8,10 +8,8 @@ import (
 
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/format"
+	"github.com/i-Naji/gramux/internal/policy"
 )
-
-// ScopeSend allows sending text to the chats on the grant's SendTo list.
-const ScopeSend = "send"
 
 // ChatSendRequest is text for a chat.
 type ChatSendRequest struct {
@@ -30,19 +28,10 @@ type ChatSendRequest struct {
 	SendAs string `json:"send_as,omitempty"`
 }
 
-func (g Grant) sendable(chat string) bool {
-	for _, c := range g.SendTo {
-		if c == chat {
-			return true
-		}
-	}
-	return false
-}
-
 // ChatSend sends one message to a chat of the list. It is journaled before
 // it goes out and goes out under the journal's identifier, so a repeated
 // key, or a retry after a lost answer, never sends a second copy.
-func (s *Service) ChatSend(ctx context.Context, g Grant, account, chat string, in ChatSendRequest) (res ActionResult, err error) {
+func (s *Service) ChatSend(ctx context.Context, g policy.Grant, account, chat string, in ChatSendRequest) (res ActionResult, err error) {
 	c, err := s.enter("chat send", g, account, chat)
 	defer func() {
 		c.done(err, "chat", chat, "reply_to", in.ReplyTo, "action", res.ActionID, "sent", res.MessageID,

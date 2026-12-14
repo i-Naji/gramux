@@ -6,12 +6,8 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
-
-// ScopeRead allows reading the messages of the chats on the grant's
-// ReadChats list. It reads from Telegram when asked, keeps nothing and marks
-// nothing as read.
-const ScopeRead = "read"
 
 // Pages of a chat read.
 const (
@@ -47,17 +43,8 @@ type ChatView struct {
 	Kept *Kept `json:"kept,omitempty"`
 }
 
-func (g Grant) readable(chat string) bool {
-	for _, c := range g.ReadChats {
-		if c == "*" || c == chat {
-			return true
-		}
-	}
-	return false
-}
-
 // ChatRead reads a page of one chat of the account's list.
-func (s *Service) ChatRead(ctx context.Context, g Grant, account, chat string, q HistoryQuery) (view ChatView, err error) {
+func (s *Service) ChatRead(ctx context.Context, g policy.Grant, account, chat string, q HistoryQuery) (view ChatView, err error) {
 	c, err := s.enter("chat read", g, account, chat)
 	a := c.a
 	defer func() {

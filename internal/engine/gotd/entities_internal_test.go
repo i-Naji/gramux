@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/gotd/td/tg"
-
 	"github.com/i-Naji/gramux/internal/format"
 )
 

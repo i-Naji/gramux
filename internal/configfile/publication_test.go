@@ -48,7 +48,7 @@ func TestCommitPreservesNewerEdit(t *testing.T) {
 	if data, err := os.ReadFile(c.Doc.Path); err != nil || !bytes.Equal(data, newer) {
 		t.Fatal("concurrent change lost")
 	}
-	for _, path := range c.TokenFiles() {
+	for _, path := range tokenFiles(c) {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatal("published a credential")
 		}
@@ -60,7 +60,7 @@ func TestCommitRestoresCredentialsOnLateConflict(t *testing.T) {
 	if err := os.Mkdir(TokenDir(c.Doc.Path), 0700); err != nil {
 		t.Fatal(err)
 	}
-	paths := c.TokenFiles()
+	paths := tokenFiles(c)
 	for _, i := range []int{0, 2} {
 		if err := os.WriteFile(paths[i], []byte("unchanged"), 0600); err != nil {
 			t.Fatal(err)
@@ -86,4 +86,13 @@ func TestCommitRestoresCredentialsOnLateConflict(t *testing.T) {
 	if res, err := c.Commit(); err != nil || !res.Wrote || res.Backup == "" {
 		t.Fatalf("retry failed: %+v, %v", res, err)
 	}
+}
+
+// tokenFiles are the token files the change writes.
+func tokenFiles(c *Change) []string {
+	var out []string
+	for _, t := range c.tokens {
+		out = append(out, t.path)
+	}
+	return out
 }

@@ -8,18 +8,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/i-Naji/gramux/internal/actions"
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/botscript"
 	"github.com/i-Naji/gramux/internal/jobs"
+	"github.com/i-Naji/gramux/internal/journal"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 const shop = botscript.Username
 
 // talker may talk to the shop bot on U1.
-var talker = app.Grant{Name: "talker", Tenant: "T1", Accounts: []string{"U1"},
-	Scopes: []string{app.ScopeInteract}, Bots: []string{shop}}
+var talker = policy.Grant{Name: "talker", Tenant: "T1", Accounts: []string{"U1"},
+	Scopes: []string{policy.ScopeInteract}, Bots: []string{shop}}
 
 // botWorld is a world whose service can talk to bots. pauses counts the
 // waits the service asked for; no real time passes.
@@ -31,7 +32,7 @@ func botWorld(t *testing.T) (w *world, pauses *int) {
 	w = newWorld(t)
 	pauses = new(int)
 	w.svc.Chats = w.eng
-	w.svc.Actions = actions.NewStore(w.db, w.clk.Now)
+	w.svc.Actions = journal.NewStore(w.db, w.clk.Now)
 	w.svc.Pause = func(context.Context, time.Duration) error { *pauses++; return nil }
 	return w, pauses
 }
@@ -108,7 +109,7 @@ func TestAnAccountHoldsAConversationWithABot(t *testing.T) {
 
 func TestTalkingToABotNeedsTheScopeAndTheBotOnTheList(t *testing.T) {
 	w, _ := botWorld(t)
-	try := func(g app.Grant, account, bot string) error {
+	try := func(g policy.Grant, account, bot string) error {
 		_, err := w.svc.BotSend(ctx, g, account, bot, app.BotSend{Start: true})
 		if err == nil {
 			return nil
@@ -123,31 +124,31 @@ func TestTalkingToABotNeedsTheScopeAndTheBotOnTheList(t *testing.T) {
 	}
 	// Each refusal differs from the grant that works in one thing only.
 	noScope := talker
-	noScope.Scopes = []string{app.ScopeResearch, app.ScopeJoin, app.ScopeDeliver, app.ScopeEvidence, app.ScopeAccounts}
-	if err := try(noScope, "U1", shop); !errors.Is(err, app.ErrForbidden) {
+	noScope.Scopes = []string{policy.ScopeResearch, policy.ScopeJoin, policy.ScopeDeliver, policy.ScopeEvidence, policy.ScopeAccounts}
+	if err := try(noScope, "U1", shop); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("a grant without the interact scope: %v", err)
 	}
 	// U9 is an account of the same tenant that the grant does not list.
 	w.svc.Accounts[engine.Account{Tenant: "T1", User: "U9"}] = true
-	if err := try(talker, "U9", shop); !errors.Is(err, app.ErrForbidden) {
+	if err := try(talker, "U9", shop); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("an account of the tenant that the grant does not list: %v", err)
 	}
 	unlisted := talker
 	unlisted.Bots = []string{"@other_bot"}
-	if err := try(unlisted, "U1", shop); !errors.Is(err, app.ErrForbidden) {
+	if err := try(unlisted, "U1", shop); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("a bot that is not on the grant's list: %v", err)
 	}
 	none := talker
 	none.Bots = nil
-	if err := try(none, "U1", shop); !errors.Is(err, app.ErrForbidden) {
+	if err := try(none, "U1", shop); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("a grant that lists no bots: %v", err)
 	}
-	if err := try(talker, "U2", shop); !errors.Is(err, app.ErrForbidden) {
+	if err := try(talker, "U2", shop); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("an account outside the grant: %v", err)
 	}
 	other := talker
 	other.Tenant = "T2"
-	if err := try(other, "U1", shop); !errors.Is(err, app.ErrForbidden) {
+	if err := try(other, "U1", shop); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("another tenant on this tenant's account: %v", err)
 	}
 	any := talker

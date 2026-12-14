@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/i-Naji/gramux/internal/app"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 func TestAReplyNamesTheMessageItAnswers(t *testing.T) {
@@ -35,12 +36,12 @@ func TestTheAccountsOwnMessageIsEditedInAListedChat(t *testing.T) {
 		t.Errorf("Bob's message: %v", err)
 	}
 	noScope := sender
-	noScope.Scopes = []string{app.ScopeRead, app.ScopeDelete}
+	noScope.Scopes = []string{policy.ScopeRead, policy.ScopeDelete}
 	for name, c := range map[string]struct {
-		g    app.Grant
+		g    policy.Grant
 		chat string
 	}{"no send scope": {noScope, "user:502"}, "a chat not on the send list": {sender, "user:501"}} {
-		if _, err := w.svc.ChatEdit(ctx, c.g, "U1", c.chat, sent.MessageID, app.EditRequest{Text: "x"}); !errors.Is(err, app.ErrForbidden) {
+		if _, err := w.svc.ChatEdit(ctx, c.g, "U1", c.chat, sent.MessageID, app.EditRequest{Text: "x"}); !errors.Is(err, policy.ErrForbidden) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -53,7 +54,7 @@ func TestTheAccountsOwnMessageIsEditedInAListedChat(t *testing.T) {
 	}
 }
 
-var deleter = app.Grant{Name: "deleter", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeSend, app.ScopeDelete}, SendTo: []string{"user:502"}}
+var deleter = policy.Grant{Name: "deleter", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeSend, policy.ScopeDelete}, SendTo: []string{"user:502"}}
 
 func TestOnlyTheAccountsOwnMessagesAreDeletedInAListedChat(t *testing.T) {
 	w := sendWorld(t)
@@ -75,12 +76,12 @@ func TestOnlyTheAccountsOwnMessagesAreDeletedInAListedChat(t *testing.T) {
 		t.Errorf("the log:\n%s", log.String())
 	}
 	noScope := deleter
-	noScope.Scopes = []string{app.ScopeSend}
+	noScope.Scopes = []string{policy.ScopeSend}
 	for name, c := range map[string]struct {
-		g    app.Grant
+		g    policy.Grant
 		chat string
 	}{"no delete scope": {noScope, "user:502"}, "a chat not on the send list": {deleter, "user:501"}} {
-		if _, err := w.svc.ChatDelete(ctx, c.g, "U1", c.chat, app.DeleteRequest{IDs: []int{1}}); !errors.Is(err, app.ErrForbidden) {
+		if _, err := w.svc.ChatDelete(ctx, c.g, "U1", c.chat, app.DeleteRequest{IDs: []int{1}}); !errors.Is(err, policy.ErrForbidden) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -96,7 +97,7 @@ func TestOnlyTheAccountsOwnMessagesAreDeletedInAListedChat(t *testing.T) {
 	}
 }
 
-var forwarder = app.Grant{Name: "forwarder", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeSend, app.ScopeRead},
+var forwarder = policy.Grant{Name: "forwarder", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeSend, policy.ScopeRead},
 	ReadChats: []string{"user:501"}, SendTo: []string{"user:502"}}
 
 func TestMessagesAreForwardedFromAReadChatToASendChatOnce(t *testing.T) {
@@ -117,7 +118,7 @@ func TestMessagesAreForwardedFromAReadChatToASendChatOnce(t *testing.T) {
 	for name, c := range map[string]struct {
 		from, to string
 	}{"from a chat off the read list": {"user:502", "user:502"}, "to a chat off the send list": {"user:501", "user:501"}} {
-		if _, err := w.svc.ChatForward(ctx, forwarder, "U1", c.to, app.ForwardRequest{From: c.from, IDs: []int{10}}); !errors.Is(err, app.ErrForbidden) {
+		if _, err := w.svc.ChatForward(ctx, forwarder, "U1", c.to, app.ForwardRequest{From: c.from, IDs: []int{10}}); !errors.Is(err, policy.ErrForbidden) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -149,7 +150,7 @@ func TestAReactionIsSetInAListedChat(t *testing.T) {
 	if _, err := w.svc.ChatReact(ctx, sender, "U1", "user:502", 20, app.ReactRequest{Emoji: "🦄"}); app.Code(err) != "rejected" {
 		t.Errorf("a reaction Telegram refuses: %v", err)
 	}
-	if _, err := w.svc.ChatReact(ctx, sender, "U1", "user:501", 11, app.ReactRequest{Emoji: "👍"}); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.ChatReact(ctx, sender, "U1", "user:501", 11, app.ReactRequest{Emoji: "👍"}); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("a chat off the send list: %v", err)
 	}
 	var input *app.InputError

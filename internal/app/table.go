@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // Telegram's limits for a message made of blocks.
@@ -50,7 +51,7 @@ func checkTables(tables []engine.Table) error {
 
 // TablesSend sends tables to a chat of the send list as one message,
 // journaled like any send.
-func (s *Service) TablesSend(ctx context.Context, g Grant, account, chat string, in TablesRequest) (res ActionResult, err error) {
+func (s *Service) TablesSend(ctx context.Context, g policy.Grant, account, chat string, in TablesRequest) (res ActionResult, err error) {
 	c, err := s.enter("table send", g, account, chat)
 	defer func() {
 		c.done(err, "chat", chat, "tables", len(in.Tables), "action", res.ActionID, "sent", res.MessageID, "repeated", res.Repeated, "state", res.State)

@@ -14,11 +14,11 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/sync/errgroup"
-
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/media"
+	"github.com/i-Naji/gramux/internal/policy"
 	"github.com/i-Naji/gramux/internal/recovery"
+	"golang.org/x/sync/errgroup"
 )
 
 // Limits of a sent file.
@@ -80,7 +80,7 @@ var errNoFile = bad("path", "names no file of the files folder: a file in %s/ th
 // inFolder finds the part of the files folder that a path is in, and its name
 // there. A downloaded file goes only with the access to the chat it came from;
 // one that is not on record could be from any.
-func (s *Service) inFolder(ctx context.Context, g Grant, a engine.Account, path string) (dir, name string, err error) {
+func (s *Service) inFolder(ctx context.Context, g policy.Grant, a engine.Account, path string) (dir, name string, err error) {
 	folder := filepath.Join(s.FilesDir, a.Tenant, a.User)
 	if filepath.IsAbs(path) { // as a download says where it is
 		rel, err := filepath.Rel(folder, path)
@@ -111,8 +111,8 @@ func (s *Service) inFolder(ctx context.Context, g Grant, a engine.Account, path 
 	if !known {
 		return "", "", errNoFile
 	}
-	if !g.Can(ScopeRead) || !g.readable(f.Chat) {
-		return "", "", ErrForbidden
+	if !g.Can(policy.ScopeRead) || !g.Readable(f.Chat) {
+		return "", "", policy.ErrForbidden
 	}
 	// The service writes plain files there: a link was put in by someone else.
 	if info, err := os.Lstat(filepath.Join(dir, name)); err != nil || !info.Mode().IsRegular() || info.Size() != f.Bytes {
@@ -147,7 +147,7 @@ func (s *Service) outFiles(ctx context.Context, c *call, in ...FileSendRequest) 
 
 // outFile finds what a request names. A file on disk that changes before it goes
 // up is not sent.
-func (s *Service) outFile(ctx context.Context, g Grant, a engine.Account, in FileSendRequest) (engine.OutFile, error) {
+func (s *Service) outFile(ctx context.Context, g policy.Grant, a engine.Account, in FileSendRequest) (engine.OutFile, error) {
 	var f engine.OutFile
 	switch {
 	case (in.Path == "") == (in.Data == ""):
@@ -166,8 +166,8 @@ func (s *Service) outFile(ctx context.Context, g Grant, a engine.Account, in Fil
 			Open: func() (io.ReadCloser, error) { return inMemory{bytes.NewReader(data)}, nil }}
 		f.MimeType = mimeOf(f.Name, data[:min(len(data), 512)])
 	default:
-		if !g.Can(ScopeFiles) {
-			return f, ErrForbidden
+		if !g.Can(policy.ScopeFiles) {
+			return f, policy.ErrForbidden
 		}
 		if s.FilesDir == "" {
 			return f, ErrUnsupported
@@ -280,7 +280,7 @@ func (inMemory) Close() error { return nil }
 // ChatSendFile sends a file to a chat of the send list. It is journaled
 // before it goes out and goes out under the journal's identifier, so a
 // repeated key, or a retry after a lost answer, never sends a second copy.
-func (s *Service) ChatSendFile(ctx context.Context, g Grant, account, chat string, in FileSendRequest) (res ActionResult, err error) {
+func (s *Service) ChatSendFile(ctx context.Context, g policy.Grant, account, chat string, in FileSendRequest) (res ActionResult, err error) {
 	var f engine.OutFile
 	c, err := s.enter("chat send file", g, account, chat)
 	defer func() {

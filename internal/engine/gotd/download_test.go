@@ -7,10 +7,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/i-Naji/gramux/internal/engine"
-
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
+	"github.com/i-Naji/gramux/internal/engine"
 )
 
 func TestAFileOfAChatIsDownloaded(t *testing.T) {

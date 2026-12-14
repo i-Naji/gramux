@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // Pages of the lists below.
@@ -51,12 +52,12 @@ func (e *notListed) Error() string {
 	return "the comments are messages of " + e.chat + ", the channel's discussion group, which is not on this token's read list"
 }
 
-func (e *notListed) Unwrap() error { return ErrForbidden }
+func (e *notListed) Unwrap() error { return policy.ErrForbidden }
 
 // ThreadRead reads the comments under a post, or the messages of a topic,
 // of a chat of the read list. The group that comments are in has to be on the
 // list too.
-func (s *Service) ThreadRead(ctx context.Context, g Grant, account, chat string, rootID int, q HistoryQuery) (view ThreadView, err error) {
+func (s *Service) ThreadRead(ctx context.Context, g policy.Grant, account, chat string, rootID int, q HistoryQuery) (view ThreadView, err error) {
 	c, err := s.enter("thread read", g, account, chat)
 	defer func() { c.done(err, "chat", chat, "root", rootID, "messages", len(view.Messages)) }()
 	if err != nil {
@@ -73,7 +74,7 @@ func (s *Service) ThreadRead(ctx context.Context, g Grant, account, chat string,
 	if err != nil {
 		return ThreadView{}, err
 	}
-	if !c.g.readable(t.Chat) {
+	if !c.g.Readable(t.Chat) {
 		return ThreadView{}, &notListed{t.Chat}
 	}
 	return ThreadView{ChatView: chatView(t.Chat, t.Messages), Count: t.Count}, nil
@@ -87,7 +88,7 @@ type TopicQuery struct {
 }
 
 // TopicList lists the topics of a forum of the read list.
-func (s *Service) TopicList(ctx context.Context, g Grant, account, chat string, q TopicQuery) (view engine.TopicPage, err error) {
+func (s *Service) TopicList(ctx context.Context, g policy.Grant, account, chat string, q TopicQuery) (view engine.TopicPage, err error) {
 	c, err := s.enter("topics", g, account, chat)
 	defer func() { c.done(err, "chat", chat, "topics", len(view.Topics)) }()
 	if err != nil {
@@ -105,7 +106,7 @@ func (s *Service) TopicList(ctx context.Context, g Grant, account, chat string, 
 }
 
 // ChatInfo says what a person or chat of the read list tells about itself.
-func (s *Service) ChatInfo(ctx context.Context, g Grant, account, chat string) (info engine.ChatInfo, err error) {
+func (s *Service) ChatInfo(ctx context.Context, g policy.Grant, account, chat string) (info engine.ChatInfo, err error) {
 	c, err := s.enter("chat info", g, account, chat)
 	defer func() { c.done(err, "chat", chat) }()
 	if err != nil {
@@ -126,7 +127,7 @@ type PhotosView struct {
 }
 
 // ProfilePhotos lists the profile photos of a person of the read list.
-func (s *Service) ProfilePhotos(ctx context.Context, g Grant, account, chat string, q PhotosQuery) (view PhotosView, err error) {
+func (s *Service) ProfilePhotos(ctx context.Context, g policy.Grant, account, chat string, q PhotosQuery) (view PhotosView, err error) {
 	c, err := s.enter("profile photos", g, account, chat)
 	defer func() { c.done(err, "chat", chat, "photos", len(view.Photos)) }()
 	if err != nil {
@@ -143,7 +144,7 @@ func (s *Service) ProfilePhotos(ctx context.Context, g Grant, account, chat stri
 var photoID = regexp.MustCompile(`^-?[0-9]{1,19}$`)
 
 // SaveProfilePhoto saves one of them to the files folder.
-func (s *Service) SaveProfilePhoto(ctx context.Context, g Grant, account, chat, photo string) (saved SavedFile, err error) {
+func (s *Service) SaveProfilePhoto(ctx context.Context, g policy.Grant, account, chat, photo string) (saved SavedFile, err error) {
 	c, err := s.enter("profile photo download", g, account, chat)
 	defer func() { c.done(err, "chat", chat, "bytes", saved.Size) }()
 	if err != nil {
@@ -183,14 +184,14 @@ type CommonQuery struct {
 // CommonChats lists the groups a person of the read list and the account
 // are both in. It names chats of the account, so it needs the chats scope
 // too.
-func (s *Service) CommonChats(ctx context.Context, g Grant, account, chat string, q CommonQuery) (view FoundView, err error) {
+func (s *Service) CommonChats(ctx context.Context, g policy.Grant, account, chat string, q CommonQuery) (view FoundView, err error) {
 	c, err := s.enter("common chats", g, account, chat)
 	defer func() { c.done(err, "chat", chat, "found", len(view.Chats)) }()
 	if err != nil {
 		return FoundView{}, err
 	}
-	if !g.Can(ScopeChats) {
-		return FoundView{}, ErrForbidden
+	if !g.Can(policy.ScopeChats) {
+		return FoundView{}, policy.ErrForbidden
 	}
 	limit, err := page(q.Limit, DefaultFound)
 	if err != nil {
@@ -205,7 +206,7 @@ func (s *Service) CommonChats(ctx context.Context, g Grant, account, chat string
 
 // MessageReaders says whether a message the account sent was read, and by
 // whom in a small group, as far as Telegram tells.
-func (s *Service) MessageReaders(ctx context.Context, g Grant, account, chat string, msgID int) (res engine.Readers, err error) {
+func (s *Service) MessageReaders(ctx context.Context, g policy.Grant, account, chat string, msgID int) (res engine.Readers, err error) {
 	c, err := s.enter("message readers", g, account, chat)
 	defer func() { c.done(err, "chat", chat, "message", msgID, "state", res.State) }()
 	if err != nil {
@@ -225,7 +226,7 @@ type ReactionsQuery struct {
 
 // MessageReactions lists who reacted to a message of a chat of the read
 // list, and how.
-func (s *Service) MessageReactions(ctx context.Context, g Grant, account, chat string, msgID int, q ReactionsQuery) (view engine.ReactionPage, err error) {
+func (s *Service) MessageReactions(ctx context.Context, g policy.Grant, account, chat string, msgID int, q ReactionsQuery) (view engine.ReactionPage, err error) {
 	c, err := s.enter("message reactions", g, account, chat)
 	defer func() { c.done(err, "chat", chat, "message", msgID, "people", len(view.People)) }()
 	if err != nil {
@@ -250,7 +251,7 @@ type UnseenQuery struct {
 
 // UnseenList returns the messages with unseen mentions or reactions of a
 // chat of the read list, newest first. They stay unseen.
-func (s *Service) UnseenList(ctx context.Context, g Grant, account, chat string, q UnseenQuery) (view ChatView, err error) {
+func (s *Service) UnseenList(ctx context.Context, g policy.Grant, account, chat string, q UnseenQuery) (view ChatView, err error) {
 	c, err := s.enter("unseen", g, account, chat)
 	defer func() { c.done(err, "chat", chat, "what", q.What, "messages", len(view.Messages)) }()
 	if err != nil {
@@ -282,14 +283,14 @@ var hashtag = regexp.MustCompile(`^[\p{L}\p{N}_]{1,64}$`)
 // PostSearch finds posts of any public channel that carry a hashtag. No
 // list names those channels, so it is for a grant that may research any
 // channel and see what posts say.
-func (s *Service) PostSearch(ctx context.Context, g Grant, account string, q PostQuery) (view GlobalView, err error) {
+func (s *Service) PostSearch(ctx context.Context, g policy.Grant, account string, q PostQuery) (view GlobalView, err error) {
 	c, err := s.enter("post search", g, account, "")
 	defer func() { c.done(err, "found", len(view.Messages)) }()
 	if err != nil {
 		return GlobalView{}, err
 	}
-	if !g.Can(ScopeEvidence) || len(g.Sources) > 0 {
-		return GlobalView{}, ErrForbidden
+	if !g.Can(policy.ScopeEvidence) || len(g.Sources) > 0 {
+		return GlobalView{}, policy.ErrForbidden
 	}
 	tag := strings.TrimPrefix(q.Hashtag, "#")
 	if !hashtag.MatchString(tag) {
@@ -314,7 +315,7 @@ type SavedQuery struct {
 
 // SavedList lists the parts of the account's Saved Messages, by the chat
 // each was saved from. chat is the account's chat with itself.
-func (s *Service) SavedList(ctx context.Context, g Grant, account, chat string, q SavedQuery) (view engine.SavedPage, err error) {
+func (s *Service) SavedList(ctx context.Context, g policy.Grant, account, chat string, q SavedQuery) (view engine.SavedPage, err error) {
 	c, err := s.enter("saved chats", g, account, chat)
 	defer func() { c.done(err, "chats", len(view.Chats)) }()
 	if err != nil {
@@ -329,7 +330,7 @@ func (s *Service) SavedList(ctx context.Context, g Grant, account, chat string, 
 }
 
 // SavedRead reads what was saved from one chat, oldest first.
-func (s *Service) SavedRead(ctx context.Context, g Grant, account, chat, from string, q HistoryQuery) (view ChatView, err error) {
+func (s *Service) SavedRead(ctx context.Context, g policy.Grant, account, chat, from string, q HistoryQuery) (view ChatView, err error) {
 	c, err := s.enter("saved read", g, account, chat)
 	defer func() { c.done(err, "from", from, "messages", len(view.Messages)) }()
 	if err != nil {

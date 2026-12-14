@@ -122,3 +122,15 @@ func (e *OtherUser) Advice() string {
 
 // Unwrap makes it an account without an authorization of its own.
 func (e *OtherUser) Unwrap() error { return ErrNotAuthorized }
+
+// Sleep waits for d, and returns the context's error if it ends first.
+func Sleep(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}

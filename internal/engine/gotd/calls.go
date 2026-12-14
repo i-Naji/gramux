@@ -15,9 +15,8 @@ import (
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
-	"golang.org/x/time/rate"
-
 	"github.com/i-Naji/gramux/internal/engine"
+	"golang.org/x/time/rate"
 )
 
 // Limits are how one account's calls to Telegram are paced and how long
@@ -56,18 +55,7 @@ func DefaultLimits() Limits {
 		Budget:        20 * time.Second,
 		ServerRetries: 3,
 		Breaker:       3, BreakerWindow: 10 * time.Minute, Suspend: 5 * time.Minute,
-		PeerFloodPause: time.Hour, Pacing: true, PerSecond: 10, Burst: 5, Now: time.Now, Sleep: sleep,
-	}
-}
-
-func sleep(ctx context.Context, d time.Duration) error {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
-		return nil
+		PeerFloodPause: time.Hour, Pacing: true, PerSecond: 10, Burst: 5, Now: time.Now, Sleep: engine.Sleep,
 	}
 }
 

@@ -16,7 +16,7 @@ import (
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/engine"
-	httpapi "github.com/i-Naji/gramux/internal/transport/admin"
+	"github.com/i-Naji/gramux/internal/transport/httpapi"
 )
 
 // safeBuffer is written by the login loop and read by the test.

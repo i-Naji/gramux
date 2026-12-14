@@ -7,9 +7,10 @@ import (
 
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
-var reader = app.Grant{Name: "reader", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeRead}, ReadChats: []string{"user:501"}}
+var reader = policy.Grant{Name: "reader", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeRead}, ReadChats: []string{"user:501"}}
 
 func readWorld(t *testing.T) *world {
 	t.Helper()
@@ -42,9 +43,9 @@ func TestReadingNeedsTheScopeTheAccountAndTheChatOnTheList(t *testing.T) {
 	g := reader
 	g.Accounts = []string{"U1", "U9"}
 	noScope := g
-	noScope.Scopes = []string{app.ScopeChats, app.ScopeResearch, app.ScopeEvidence, app.ScopeInteract}
+	noScope.Scopes = []string{policy.ScopeChats, policy.ScopeResearch, policy.ScopeEvidence, policy.ScopeInteract}
 	for name, c := range map[string]struct {
-		g             app.Grant
+		g             policy.Grant
 		account, chat string
 	}{
 		"no read scope":         {noScope, "U1", "user:501"},
@@ -52,7 +53,7 @@ func TestReadingNeedsTheScopeTheAccountAndTheChatOnTheList(t *testing.T) {
 		"an account not listed": {g, "U3", "user:501"},
 		"an unknown account":    {g, "U9", "user:501"},
 	} {
-		if _, err := w.svc.ChatRead(ctx, c.g, c.account, c.chat, app.HistoryQuery{}); !errors.Is(err, app.ErrForbidden) {
+		if _, err := w.svc.ChatRead(ctx, c.g, c.account, c.chat, app.HistoryQuery{}); !errors.Is(err, policy.ErrForbidden) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

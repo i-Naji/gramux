@@ -13,6 +13,7 @@ import (
 	"github.com/i-Naji/gramux/internal/audit"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/fake"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // managed answers management operations as a test says.
@@ -92,7 +93,10 @@ func TestAKickThatStoppedHalfWayIsFinished(t *testing.T) {
 
 func TestAKickIsNotFinishedForAnAccessThatEndedNorByAServiceThatStops(t *testing.T) {
 	w, m := kickWorld(t, func(int) error { return errReset })
-	w.svc.Pause = func(context.Context, time.Duration) error { w.auth.revoke("t:" + app.GrantDigest(admin)); return nil }
+	w.svc.Pause = func(context.Context, time.Duration) error {
+		w.auth.revoke("t:" + policy.GrantDigest(admin))
+		return nil
+	}
 	if res, err := w.svc.Admin(w.as(admin), admin, "U1", kick); err != nil || res.State != "partly_done" || len(m.ops) != 1 {
 		t.Errorf("revoked: %+v %v, asked %v", res, err, m.ops)
 	}
@@ -140,7 +144,7 @@ func TestTheCardTellsWhatWasDoneOfAnOperation(t *testing.T) {
 	}
 }
 
-var joiner = app.Grant{Name: "joiner", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeJoin}}
+var joiner = policy.Grant{Name: "joiner", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeJoin}}
 
 func TestAnUncertainJoinIsRepeatedOnlyWhenAsked(t *testing.T) {
 	w := newWorld(t)

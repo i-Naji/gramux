@@ -8,11 +8,12 @@ import (
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/caps"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 func TestChangesShowOnlyReadableChats(t *testing.T) {
 	w := sendWorld(t)
-	g := app.Grant{Name: "watcher", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats, app.ScopeRead}, ReadChats: []string{"user:501"}}
+	g := policy.Grant{Name: "watcher", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeChats, policy.ScopeRead}, ReadChats: []string{"user:501"}}
 	start, err := w.svc.Changes(ctx, g, "U1", app.ChangesQuery{})
 	if err != nil || start.Cursor == "" {
 		t.Fatalf("start: %+v %v", start, err)
@@ -54,7 +55,7 @@ func TestACapStopsASendAndTheSameKeyWorksLater(t *testing.T) {
 	clk := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
 	w.svc.Caps = caps.New(w.db, func() time.Time { return clk })
 	w.svc.AccountCaps = map[engine.Account]caps.Limits{{Tenant: "T1", User: "U1"}: {PerHour: 1}}
-	g := app.Grant{Name: "sender", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats, app.ScopeSend}, SendTo: []string{"user:501"}}
+	g := policy.Grant{Name: "sender", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeChats, policy.ScopeSend}, SendTo: []string{"user:501"}}
 	if _, err := w.svc.ChatSend(ctx, g, "U1", "user:501", app.ChatSendRequest{Text: "one", IdempotencyKey: "c1"}); err != nil {
 		t.Fatal(err)
 	}

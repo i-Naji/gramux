@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/gotd/td/session"
-
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/store/sqlite/sqlitetest"

@@ -1,0 +1,62 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/i-Naji/gramux/internal/diag"
+)
+
+func (c *cli) statusCmd(ctx context.Context, args []string) error {
+	fs := c.flags("status", c.out)
+	path := fs.String("config", "", "configuration file")
+	if done, err := parse(fs, args); done {
+		return err
+	}
+	file, err := c.configPath(*path)
+	if err != nil {
+		return err
+	}
+	lines, failed := diag.Summary(ctx, file, 2*time.Second)
+	for _, l := range lines {
+		fmt.Fprintln(c.out, l)
+	}
+	if failed {
+		return errQuiet
+	}
+	return nil
+}
+
+func (c *cli) doctorCmd(ctx context.Context, args []string) error {
+	fs := c.flags("doctor", c.out)
+	path := fs.String("config", "", "configuration file")
+	o := diag.Options{}
+	fs.StringVar(&o.Access, "access", "", "the agent access to check (default: the only one)")
+	fs.StringVar(&o.TokenFile, "token-file", "", "the agent's token file, when it is not in the tokens directory")
+	fs.StringVar(&o.Tools, "tools", "", "tool selection to check (default: what the access can use)")
+	fs.StringVar(&o.Account, "account", "", "account binding to check")
+	fs.BoolVar(&o.LoginState, "login-state", false, "also ask each account's login state (may connect idle accounts)")
+	fs.DurationVar(&o.Timeout, "timeout", 5*time.Second, "limit for each call")
+	if done, err := parse(fs, args); done {
+		return err
+	}
+	file, err := c.configPath(*path)
+	if err != nil {
+		return err
+	}
+	o.ConfigPath, o.Getenv = file, c.getenv
+	if o.TokenFile != "" {
+		if o.TokenFile, err = absPath(o.TokenFile); err != nil {
+			return err
+		}
+	}
+	checks := diag.Doctor(ctx, o)
+	diag.Write(c.out, checks)
+	if diag.Failed(checks) {
+		fmt.Fprintln(c.out, "\nSome required checks did not pass.")
+		return errQuiet
+	}
+	fmt.Fprintln(c.out, "\nAll required checks passed.")
+	return nil
+}

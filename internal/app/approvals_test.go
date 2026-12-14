@@ -12,13 +12,14 @@ import (
 	"github.com/i-Naji/gramux/internal/botstore"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/identity"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 var cardBot = engine.Account{Tenant: "T1", User: "cards"}
 
 // approvalWorld is a person's account whose sends to Bob wait for the
 // owner, who approves through the bot "cards".
-func approvalWorld(t *testing.T) (*world, *fakeBotWriter, app.Grant) {
+func approvalWorld(t *testing.T) (*world, *fakeBotWriter, policy.Grant) {
 	t.Helper()
 	w := sendWorld(t)
 	f := &fakeBotWriter{}
@@ -180,7 +181,7 @@ func TestApprovalInSavedMessagesByReply(t *testing.T) {
 	w := sendWorld(t)
 	w.svc.Approvals, w.svc.ApprovalsInSaved, w.svc.ApprovalWindow = approval.New(w.db, w.clk.Now), true, 10*time.Minute
 	w.eng.ExtraChats = append(w.eng.ExtraChats, engine.Chat{ID: "user:500", Kind: "user", Title: "Saved Messages"})
-	g := app.Grant{Name: "helper", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats, app.ScopeSend},
+	g := policy.Grant{Name: "helper", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeChats, policy.ScopeSend},
 		SendTo: []string{"user:502", "user:500"}, Approve: []string{"send"}}
 	res, err := w.svc.ChatSend(w.as(g), g, "U1", "user:502", app.ChatSendRequest{Text: "see you at six", IdempotencyKey: "s1"})
 	if err != nil || res.State != "pending_approval" {
@@ -193,7 +194,7 @@ func TestApprovalInSavedMessagesByReply(t *testing.T) {
 	// The agent cannot answer the card itself.
 	ungated := g
 	ungated.Approve = nil
-	if _, err := w.svc.ChatSend(w.as(ungated), ungated, "U1", "user:500", app.ChatSendRequest{Text: "ok", ReplyTo: card, IdempotencyKey: "s2"}); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.ChatSend(w.as(ungated), ungated, "U1", "user:500", app.ChatSendRequest{Text: "ok", ReplyTo: card, IdempotencyKey: "s2"}); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("an agent's ok: %v", err)
 	}
 	// The owner's reply carries it out on the next sweep.

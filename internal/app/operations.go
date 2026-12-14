@@ -8,6 +8,7 @@ import (
 
 	"github.com/i-Naji/gramux/internal/approval"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // target is what an operation acts on.
@@ -20,20 +21,6 @@ const (
 	botTarget                   // a bot on the grant's list
 )
 
-// Words of --approve: each holds the operations that have it as their Class.
-const (
-	classSend   = "send"
-	classEdit   = "edit"
-	classDelete = "delete"
-	classReact  = "react"
-	classPress  = "press"
-	classJoin   = "join"
-	classAdmin  = "admin"
-)
-
-// Classes are the words that --approve takes.
-var Classes = []string{classSend, classEdit, classDelete, classReact, classPress, classJoin, classAdmin}
-
 // operation is one thing a caller or a job can do. It is a write when it has a
 // Class or a Why; anything else only reads.
 type operation struct {
@@ -43,7 +30,7 @@ type operation struct {
 	Why    string // for a write with no Class: why it never waits
 	// Carry does it once the owner approved it. The grant of p is what the
 	// access allows now, and no more than it was asked with.
-	Carry func(s *Service, ctx context.Context, p Principal, r approval.Request) (any, error)
+	Carry func(s *Service, ctx context.Context, p policy.Principal, r approval.Request) (any, error)
 
 	list list // where the chat has to be
 	bot  bool // a bot account can do it
@@ -66,8 +53,8 @@ var operations map[string]operation
 var errOperation = errors.New("app: not an operation, or it did not pass the gate")
 
 // carried is the Carry of an operation whose fields are a T.
-func carried[T any](do func(s *Service, ctx context.Context, g Grant, r approval.Request, in T) (any, error)) func(*Service, context.Context, Principal, approval.Request) (any, error) {
-	return func(s *Service, ctx context.Context, p Principal, r approval.Request) (any, error) {
+func carried[T any](do func(s *Service, ctx context.Context, g policy.Grant, r approval.Request, in T) (any, error)) func(*Service, context.Context, policy.Principal, approval.Request) (any, error) {
+	return func(s *Service, ctx context.Context, p policy.Principal, r approval.Request) (any, error) {
 		h, err := heldOf(r)
 		if err != nil {
 			return nil, err
@@ -87,7 +74,7 @@ func init() {
 	account := func(scope string, bot bool) operation {
 		return operation{Scope: scope, Target: accountTarget, bot: bot}
 	}
-	class := func(o operation, class string, carry func(*Service, context.Context, Principal, approval.Request) (any, error)) operation {
+	class := func(o operation, class string, carry func(*Service, context.Context, policy.Principal, approval.Request) (any, error)) operation {
 		o.Class, o.Carry = class, carry
 		return o
 	}
@@ -99,104 +86,104 @@ func init() {
 		o.host, o.Why = true, "it writes a file on the service's host and nothing at Telegram"
 		return o
 	}
-	toOwner := operation{Scope: ScopeOwner, Why: "it goes to the owner, who is the one to ask"}
-	organize := onChat(ScopeOrganize, readList, false)
+	toOwner := operation{Scope: policy.ScopeOwner, Why: "it goes to the owner, who is the one to ask"}
+	organize := onChat(policy.ScopeOrganize, readList, false)
 	tidy := "it changes the person's own chat list and can be undone there"
 
 	operations = map[string]operation{
 		// Reads.
-		"chat read": onChat(ScopeRead, readList, true), "chat wait": onChat(ScopeRead, readList, true), "chat list": account(ScopeChats, true),
-		"inbox": account(ScopeChats, false), "pinned": onChat(ScopeRead, readList, false), "message context": onChat(ScopeRead, readList, false),
-		"wait all": account(ScopeRead, false), "transcribe": onChat(ScopeRead, readList, false), "changes": account(ScopeRead, false),
-		"catch up": account(ScopeRead, false), "pending replies": account(ScopeRead, false), "chat search": onChat(ScopeRead, readList, false),
-		"search all": account(ScopeRead, false), "link preview": account(ScopeSend, false), "translate": onChat(ScopeRead, readList, false),
-		"bot presses": onChat(ScopeRead, readList, true), "bot events": account(ScopeRead, true), "thread read": onChat(ScopeRead, readList, false),
-		"topics": onChat(ScopeRead, readList, false), "chat info": onChat(ScopeRead, readList, false), "profile photos": onChat(ScopeRead, readList, false),
-		"common chats": onChat(ScopeRead, readList, false), "message readers": onChat(ScopeRead, readList, false),
-		"message reactions": onChat(ScopeRead, readList, false), "unseen": onChat(ScopeRead, readList, false), "post search": account(ScopeResearch, false),
-		"saved chats": onChat(ScopeRead, readList, false), "saved read": onChat(ScopeRead, readList, false), "contacts": account(ScopeContacts, false),
-		"find chats": account(ScopeChats, false), "resolve name": account(ScopeChats, false), "drafts": account(ScopeRead, false),
-		"scheduled list": onChat(ScopeRead, readList, false), "poll voters": onChat(ScopeRead, readList, false),
-		"inline query": onChat(ScopeSend, sendList, false), "bot read": {Scope: ScopeInteract, Target: botTarget}, "owner wait": {Scope: ScopeOwner},
+		"chat read": onChat(policy.ScopeRead, readList, true), "chat wait": onChat(policy.ScopeRead, readList, true), "chat list": account(policy.ScopeChats, true),
+		"inbox": account(policy.ScopeChats, false), "pinned": onChat(policy.ScopeRead, readList, false), "message context": onChat(policy.ScopeRead, readList, false),
+		"wait all": account(policy.ScopeRead, false), "transcribe": onChat(policy.ScopeRead, readList, false), "changes": account(policy.ScopeRead, false),
+		"catch up": account(policy.ScopeRead, false), "pending replies": account(policy.ScopeRead, false), "chat search": onChat(policy.ScopeRead, readList, false),
+		"search all": account(policy.ScopeRead, false), "link preview": account(policy.ScopeSend, false), "translate": onChat(policy.ScopeRead, readList, false),
+		"bot presses": onChat(policy.ScopeRead, readList, true), "bot events": account(policy.ScopeRead, true), "thread read": onChat(policy.ScopeRead, readList, false),
+		"topics": onChat(policy.ScopeRead, readList, false), "chat info": onChat(policy.ScopeRead, readList, false), "profile photos": onChat(policy.ScopeRead, readList, false),
+		"common chats": onChat(policy.ScopeRead, readList, false), "message readers": onChat(policy.ScopeRead, readList, false),
+		"message reactions": onChat(policy.ScopeRead, readList, false), "unseen": onChat(policy.ScopeRead, readList, false), "post search": account(policy.ScopeResearch, false),
+		"saved chats": onChat(policy.ScopeRead, readList, false), "saved read": onChat(policy.ScopeRead, readList, false), "contacts": account(policy.ScopeContacts, false),
+		"find chats": account(policy.ScopeChats, false), "resolve name": account(policy.ScopeChats, false), "drafts": account(policy.ScopeRead, false),
+		"scheduled list": onChat(policy.ScopeRead, readList, false), "poll voters": onChat(policy.ScopeRead, readList, false),
+		"inline query": onChat(policy.ScopeSend, sendList, false), "bot read": {Scope: policy.ScopeInteract, Target: botTarget}, "owner wait": {Scope: policy.ScopeOwner},
 
 		// Messages.
-		"chat send": class(onChat(ScopeSend, sendList, true), classSend, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, in ChatSendRequest) (any, error) {
+		"chat send": class(onChat(policy.ScopeSend, sendList, true), policy.ClassSend, carried(func(s *Service, ctx context.Context, g policy.Grant, r approval.Request, in ChatSendRequest) (any, error) {
 			return s.ChatSend(ctx, g, r.Account, r.Chat, in)
 		})),
-		"chat send file": class(onChat(ScopeSend, sendList, true), classSend, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, in FileSendRequest) (any, error) {
+		"chat send file": class(onChat(policy.ScopeSend, sendList, true), policy.ClassSend, carried(func(s *Service, ctx context.Context, g policy.Grant, r approval.Request, in FileSendRequest) (any, error) {
 			return s.ChatSendFile(ctx, g, r.Account, r.Chat, in)
 		})),
-		"album send": class(onChat(ScopeSend, sendList, false), classSend, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, in AlbumRequest) (any, error) {
+		"album send": class(onChat(policy.ScopeSend, sendList, false), policy.ClassSend, carried(func(s *Service, ctx context.Context, g policy.Grant, r approval.Request, in AlbumRequest) (any, error) {
 			return s.AlbumSend(ctx, g, r.Account, r.Chat, in)
 		})),
-		"poll send": class(onChat(ScopeSend, sendList, true), classSend, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, in PollRequest) (any, error) {
+		"poll send": class(onChat(policy.ScopeSend, sendList, true), policy.ClassSend, carried(func(s *Service, ctx context.Context, g policy.Grant, r approval.Request, in PollRequest) (any, error) {
 			return s.PollSend(ctx, g, r.Account, r.Chat, in)
 		})),
-		"card send": class(onChat(ScopeSend, sendList, false), classSend, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, in CardRequest) (any, error) {
+		"card send": class(onChat(policy.ScopeSend, sendList, false), policy.ClassSend, carried(func(s *Service, ctx context.Context, g policy.Grant, r approval.Request, in CardRequest) (any, error) {
 			return s.CardSend(ctx, g, r.Account, r.Chat, in)
 		})),
-		"table send": class(onChat(ScopeSend, sendList, false), classSend, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, in TablesRequest) (any, error) {
+		"table send": class(onChat(policy.ScopeSend, sendList, false), policy.ClassSend, carried(func(s *Service, ctx context.Context, g policy.Grant, r approval.Request, in TablesRequest) (any, error) {
 			return s.TablesSend(ctx, g, r.Account, r.Chat, in)
 		})),
-		"inline send": class(onChat(ScopeSend, sendList, false), classSend, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, in inlineFields) (any, error) {
+		"inline send": class(onChat(policy.ScopeSend, sendList, false), policy.ClassSend, carried(func(s *Service, ctx context.Context, g policy.Grant, r approval.Request, in inlineFields) (any, error) {
 			return s.InlineSend(ctx, g, r.Account, r.Chat, in.InlineSendRequest)
 		})),
-		"chat forward": class(onChat(ScopeSend, sendList, false), classSend, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, in forwardFields) (any, error) {
+		"chat forward": class(onChat(policy.ScopeSend, sendList, false), policy.ClassSend, carried(func(s *Service, ctx context.Context, g policy.Grant, r approval.Request, in forwardFields) (any, error) {
 			return s.ChatForward(ctx, g, r.Account, r.Chat, in.ForwardRequest)
 		})),
-		"scheduled send now": class(onChat(ScopeSend, sendList, false), classSend, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, in scheduledFields) (any, error) {
+		"scheduled send now": class(onChat(policy.ScopeSend, sendList, false), policy.ClassSend, carried(func(s *Service, ctx context.Context, g policy.Grant, r approval.Request, in scheduledFields) (any, error) {
 			return s.ScheduledChange(ctx, g, r.Account, r.Chat, in.ScheduledRequest)
 		})),
-		"bot send":  class(operation{Scope: ScopeInteract, Target: botTarget}, classSend, carried(carryBotSend)),
-		"bot start": class(operation{Scope: ScopeInteract, Target: botTarget}, classSend, carried(carryBotSend)),
-		"chat edit": class(onChat(ScopeSend, sendList, true), classEdit, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, in editFields) (any, error) {
+		"bot send":  class(operation{Scope: policy.ScopeInteract, Target: botTarget}, policy.ClassSend, carried(carryBotSend)),
+		"bot start": class(operation{Scope: policy.ScopeInteract, Target: botTarget}, policy.ClassSend, carried(carryBotSend)),
+		"chat edit": class(onChat(policy.ScopeSend, sendList, true), policy.ClassEdit, carried(func(s *Service, ctx context.Context, g policy.Grant, r approval.Request, in editFields) (any, error) {
 			return s.ChatEdit(ctx, g, r.Account, r.Chat, in.Message, in.EditRequest)
 		})),
-		"message pin": class(onChat(ScopeSend, sendList, false), classEdit, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, in pinFields) (any, error) {
+		"message pin": class(onChat(policy.ScopeSend, sendList, false), policy.ClassEdit, carried(func(s *Service, ctx context.Context, g policy.Grant, r approval.Request, in pinFields) (any, error) {
 			return s.MessagePin(ctx, g, r.Account, r.Chat, in.Message, in.PinRequest)
 		})),
-		"unpin all": class(onChat(ScopeSend, sendList, false), classEdit, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, _ struct{}) (any, error) {
+		"unpin all": class(onChat(policy.ScopeSend, sendList, false), policy.ClassEdit, carried(func(s *Service, ctx context.Context, g policy.Grant, r approval.Request, _ struct{}) (any, error) {
 			return s.UnpinAll(ctx, g, r.Account, r.Chat)
 		})),
-		"poll close": class(onChat(ScopeSend, sendList, false), classEdit, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, in messageField) (any, error) {
+		"poll close": class(onChat(policy.ScopeSend, sendList, false), policy.ClassEdit, carried(func(s *Service, ctx context.Context, g policy.Grant, r approval.Request, in messageField) (any, error) {
 			return s.PollClose(ctx, g, r.Account, r.Chat, in.Message)
 		})),
-		"chat delete": class(onChat(ScopeDelete, sendList, true), classDelete, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, in DeleteRequest) (any, error) {
+		"chat delete": class(onChat(policy.ScopeDelete, sendList, true), policy.ClassDelete, carried(func(s *Service, ctx context.Context, g policy.Grant, r approval.Request, in DeleteRequest) (any, error) {
 			return s.ChatDelete(ctx, g, r.Account, r.Chat, in)
 		})),
-		"scheduled delete": class(onChat(ScopeDelete, sendList, false), classDelete, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, in scheduledFields) (any, error) {
+		"scheduled delete": class(onChat(policy.ScopeDelete, sendList, false), policy.ClassDelete, carried(func(s *Service, ctx context.Context, g policy.Grant, r approval.Request, in scheduledFields) (any, error) {
 			return s.ScheduledChange(ctx, g, r.Account, r.Chat, in.ScheduledRequest)
 		})),
-		"chat react": class(onChat(ScopeSend, sendList, true), classReact, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, in reactFields) (any, error) {
+		"chat react": class(onChat(policy.ScopeSend, sendList, true), policy.ClassReact, carried(func(s *Service, ctx context.Context, g policy.Grant, r approval.Request, in reactFields) (any, error) {
 			return s.ChatReact(ctx, g, r.Account, r.Chat, in.Message, in.ReactRequest)
 		})),
-		"poll vote": class(onChat(ScopeSend, sendList, false), classReact, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, in voteFields) (any, error) {
+		"poll vote": class(onChat(policy.ScopeSend, sendList, false), policy.ClassReact, carried(func(s *Service, ctx context.Context, g policy.Grant, r approval.Request, in voteFields) (any, error) {
 			return s.PollVote(ctx, g, r.Account, r.Chat, in.Message, in.VoteRequest)
 		})),
-		"bot press": class(operation{Scope: ScopeInteract, Target: botTarget}, classPress, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, in pressFields) (any, error) {
+		"bot press": class(operation{Scope: policy.ScopeInteract, Target: botTarget}, policy.ClassPress, carried(func(s *Service, ctx context.Context, g policy.Grant, r approval.Request, in pressFields) (any, error) {
 			in.WaitSeconds = -1 // nobody waits for what the bot says to it
 			return s.BotPress(ctx, g, r.Account, r.Chat, in.BotPress)
 		})),
-		"draft save":  free(onChat(ScopeSend, sendList, false), "nothing is sent: the person looks it over"),
-		"draft clear": free(onChat(ScopeSend, sendList, false), "only the person sees drafts"),
-		"show doing":  free(onChat(ScopeSend, sendList, false), "it says nothing and is gone after some seconds"),
-		"chat mark":   free(onChat(ScopeMark, readList, false), "it has a scope of its own and changes no message"),
+		"draft save":  free(onChat(policy.ScopeSend, sendList, false), "nothing is sent: the person looks it over"),
+		"draft clear": free(onChat(policy.ScopeSend, sendList, false), "only the person sees drafts"),
+		"show doing":  free(onChat(policy.ScopeSend, sendList, false), "it says nothing and is gone after some seconds"),
+		"chat mark":   free(onChat(policy.ScopeMark, readList, false), "it has a scope of its own and changes no message"),
 		// A menu is in no chat: it can be set for the service's own bots as well.
-		"commands set":  {Scope: ScopeSend, bot: true, Why: "a menu is no message"},
-		"inline answer": free(account(ScopeSend, true), "a person asked for it, and chooses whether to send it"),
+		"commands set":  {Scope: policy.ScopeSend, bot: true, Why: "a menu is no message"},
+		"inline answer": free(account(policy.ScopeSend, true), "a person asked for it, and chooses whether to send it"),
 
 		// Files on the host.
-		"file download": onHost(onChat(ScopeFiles, readList, false)), "chat export": onHost(onChat(ScopeFiles, readList, false)),
-		"profile photo download": onHost(onChat(ScopeFiles, readList, false)),
+		"file download": onHost(onChat(policy.ScopeFiles, readList, false)), "chat export": onHost(onChat(policy.ScopeFiles, readList, false)),
+		"profile photo download": onHost(onChat(policy.ScopeFiles, readList, false)),
 
 		// Chats and memberships.
-		"join": class(operation{Scope: ScopeJoin, Target: accountTarget, bare: true}, classJoin, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, in joinFields) (any, error) {
+		"join": class(operation{Scope: policy.ScopeJoin, Target: accountTarget, bare: true}, policy.ClassJoin, carried(func(s *Service, ctx context.Context, g policy.Grant, r approval.Request, in joinFields) (any, error) {
 			return s.Join(ctx, g, r.Account, in.Source, in.Again)
 		})),
-		"join decide": class(onChat(ScopeSend, sendList, true), classJoin, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, in joinDecision) (any, error) {
+		"join decide": class(onChat(policy.ScopeSend, sendList, true), policy.ClassJoin, carried(func(s *Service, ctx context.Context, g policy.Grant, r approval.Request, in joinDecision) (any, error) {
 			return s.JoinDecide(ctx, g, r.Account, r.Chat, in.User, in.Approve)
 		})),
-		"chat leave": class(organize, classJoin, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, _ struct{}) (any, error) {
+		"chat leave": class(organize, policy.ClassJoin, carried(func(s *Service, ctx context.Context, g policy.Grant, r approval.Request, _ struct{}) (any, error) {
 			return s.ChatOrganize(ctx, g, r.Account, r.Chat, OrganizeRequest{Do: engine.Leave})
 		})),
 		"chat archive": free(organize, tidy), "chat unarchive": free(organize, tidy), "chat mute": free(organize, tidy), "chat unmute": free(organize, tidy),
@@ -206,18 +193,18 @@ func init() {
 		"owner notify": toOwner, "owner ask": toOwner, "owner status": toOwner,
 
 		// Research. The steps of a job are looked up by these names as well.
-		"research start":   {Scope: ScopeResearch, Target: accountTarget, bare: true, Why: "a job reads; joining and delivering are steps of their own"},
-		"research cancel":  {Scope: ScopeResearch, Target: accountTarget, bare: true, Why: "it only stops a job"},
-		"research join":    {Scope: ScopeJoin, Target: accountTarget, bare: true, Why: "a job cannot wait for a person: with approve join it does not join at all"},
-		"research deliver": {Scope: ScopeDeliver, Target: accountTarget, bare: true, Why: "it goes to the person's own Saved Messages, under a scope of its own"},
+		"research start":   {Scope: policy.ScopeResearch, Target: accountTarget, bare: true, Why: "a job reads; joining and delivering are steps of their own"},
+		"research cancel":  {Scope: policy.ScopeResearch, Target: accountTarget, bare: true, Why: "it only stops a job"},
+		"research join":    {Scope: policy.ScopeJoin, Target: accountTarget, bare: true, Why: "a job cannot wait for a person: with approve join it does not join at all"},
+		"research deliver": {Scope: policy.ScopeDeliver, Target: accountTarget, bare: true, Why: "it goes to the person's own Saved Messages, under a scope of its own"},
 	}
 	for name, info := range adminOps {
-		op := account(ScopeAdmin, false)
+		op := account(policy.ScopeAdmin, false)
 		if info.chat {
-			op = onChat(ScopeAdmin, sendList, false)
+			op = onChat(policy.ScopeAdmin, sendList, false)
 		}
 		if info.write {
-			op = class(op, classAdmin, carried(func(s *Service, ctx context.Context, g Grant, r approval.Request, in engine.AdminOp) (any, error) {
+			op = class(op, policy.ClassAdmin, carried(func(s *Service, ctx context.Context, g policy.Grant, r approval.Request, in engine.AdminOp) (any, error) {
 				return s.Admin(ctx, g, r.Account, in)
 			}))
 		}
@@ -278,7 +265,7 @@ type (
 	}
 )
 
-func carryBotSend(s *Service, ctx context.Context, g Grant, r approval.Request, in BotSend) (any, error) {
+func carryBotSend(s *Service, ctx context.Context, g policy.Grant, r approval.Request, in BotSend) (any, error) {
 	in.WaitSeconds = -1
 	return s.BotSend(ctx, g, r.Account, r.Chat, in)
 }

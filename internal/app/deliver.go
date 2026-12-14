@@ -8,10 +8,10 @@ import (
 	"math"
 	"time"
 
-	"github.com/i-Naji/gramux/internal/actions"
 	"github.com/i-Naji/gramux/internal/caps"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/jobs"
+	"github.com/i-Naji/gramux/internal/journal"
 )
 
 // write is a send that goes through the journal. It is written down before it
@@ -42,12 +42,12 @@ const clockSlip = 5 * time.Minute
 // again.
 func tooOld(attempted, now time.Time) bool {
 	age := now.Sub(attempted)
-	return age >= actions.AnswerKept || age < -clockSlip
+	return age >= journal.AnswerKept || age < -clockSlip
 }
 
 // begin takes the action of a call in the journal, for this call alone. An
 // approved write that is taken up again goes on with the action it had.
-func (s *Service) begin(ctx context.Context, c *call) (*actions.Held, error) {
+func (s *Service) begin(ctx context.Context, c *call) (*journal.Held, error) {
 	if !c.passed {
 		return nil, fmt.Errorf("%w: %w: %s", engine.ErrNotSent, errOperation, c.what)
 	}
@@ -59,10 +59,10 @@ func (s *Service) begin(ctx context.Context, c *call) (*actions.Held, error) {
 		return nil, err
 	}
 	m, _ := approvedFrom(ctx)
-	h, err := s.Actions.Begin(ctx, actions.New{Tenant: c.a.Tenant, Account: c.a.User, Caller: c.g.Name, Key: c.entry.key,
+	h, err := s.Actions.Begin(ctx, journal.New{Tenant: c.a.Tenant, Account: c.a.User, Caller: c.g.Name, Key: c.entry.key,
 		Kind: c.entry.kind, Bot: c.target, Request: request, ID: m.run.actionID()})
 	switch {
-	case err == nil && c.onlyTold && (!h.Again || h.State == actions.Reserved):
+	case err == nil && c.onlyTold && (!h.Again || h.State == journal.Reserved):
 		// The gate let it through for its outcome alone, and that was forgotten
 		// just now.
 		h.Release()
@@ -78,8 +78,8 @@ func (s *Service) begin(ctx context.Context, c *call) (*actions.Held, error) {
 
 // before is the outcome of an action that is over, for a key that is used
 // again. ok is false when there is something left to do.
-func before(h *actions.Held, target string) (res ActionResult, ok bool, err error) {
-	if !h.Again || h.State == actions.Reserved {
+func before(h *journal.Held, target string) (res ActionResult, ok bool, err error) {
+	if !h.Again || h.State == journal.Reserved {
 		return res, false, nil
 	}
 	if len(h.Result) > 0 {
@@ -92,7 +92,7 @@ func before(h *actions.Held, target string) (res ActionResult, ok bool, err erro
 		res.Chat = target // a receipt kept before Chat existed
 	}
 	switch {
-	case h.State == actions.Uncertain:
+	case h.State == journal.Uncertain:
 		res.State, res.Bot = ActionUncertain, target
 		if len(h.Result) == 0 { // nobody asked within the day
 			res.tell(h.Parts())
@@ -142,7 +142,7 @@ func (s *Service) journaled(ctx context.Context, c *call, w write) (ActionResult
 			return ActionResult{}, cause
 		}
 		now := h.Parts()
-		if now[i].State == actions.Attempted { // an earlier request for it has no answer
+		if now[i].State == journal.Attempted { // an earlier request for it has no answer
 			return unknown(cause)
 		}
 		res.State = ActionPartly
@@ -152,10 +152,10 @@ func (s *Service) journaled(ctx context.Context, c *call, w write) (ActionResult
 
 	next := len(parts)
 	for i, p := range parts {
-		if p.State == actions.Attempted && tooOld(p.Attempted, s.Now()) {
+		if p.State == journal.Attempted && tooOld(p.Attempted, s.Now()) {
 			res.State = ActionUncertain
 			res.tell(parts)
-			s.finish(ctx, h, actions.Uncertain, res)
+			s.finish(ctx, h, journal.Uncertain, res)
 			return res, nil
 		}
 		if !p.Over() {
@@ -230,7 +230,7 @@ func (s *Service) journaled(ctx context.Context, c *call, w write) (ActionResult
 		res.tell(h.Parts())
 	}
 	res.State, res.Parts = ActionDone, 0
-	s.finish(ctx, h, actions.Done, res)
+	s.finish(ctx, h, journal.Done, res)
 	return res, nil
 }
 
@@ -240,7 +240,7 @@ func (r *ActionResult) take(got ActionResult) {
 }
 
 // tell says which messages of an action that sends several arrived.
-func (r *ActionResult) tell(parts []actions.Part) {
+func (r *ActionResult) tell(parts []journal.Part) {
 	ids := arrived(parts)
 	r.MessageID, r.MessageIDs = first(ids), partsSent(ids, len(parts))
 	if len(parts) > 1 {
@@ -250,7 +250,7 @@ func (r *ActionResult) tell(parts []actions.Part) {
 
 // arrived are the message ids of the parts that did, 0 for one whose receipt
 // was lost.
-func arrived(parts []actions.Part) []int {
+func arrived(parts []journal.Part) []int {
 	var ids []int
 	for _, p := range parts {
 		if p.Over() {
@@ -271,7 +271,7 @@ func retryAfter(err error) int {
 
 // finish stores how an action ended for a later call with the same key. It
 // has ended whether or not that record is written.
-func (s *Service) finish(ctx context.Context, h *actions.Held, state string, res ActionResult) {
+func (s *Service) finish(ctx context.Context, h *journal.Held, state string, res ActionResult) {
 	res.Messages, res.Answer, res.Deleted, res.RetryAfter = nil, nil, nil, 0
 	body, err := json.Marshal(res)
 	if err == nil {

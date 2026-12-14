@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"github.com/gotd/td/tg"
-
 	"github.com/i-Naji/gramux/internal/chats"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/engine/gotd/state"
 )
 
 var _ engine.ChatReader = (*Engine)(nil)
@@ -282,4 +282,165 @@ func mediaKind(m tg.MessageMediaClass) string {
 		return kind
 	}
 	return "other"
+}
+
+func (c *Client) convert(ctx context.Context, p state.Peer, list []tg.MessageClass) ([]engine.Message, error) {
+	origin := func(channelID int64) (string, bool, error) {
+		name, _, found, err := c.Store.PeerName(ctx, c.UserID, channelID)
+		return name, found, err
+	}
+	out := make([]engine.Message, 0, len(list))
+	for _, mc := range list {
+		if msg, ok := mc.(*tg.Message); ok {
+			m, err := FromMessage(msg, p.Name, origin)
+			if err != nil {
+				return nil, err
+			}
+			m.Public = p.Public
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+func messages(res tg.MessagesMessagesClass) ([]tg.MessageClass, error) {
+	mod, ok := res.AsModified()
+	if !ok {
+		return nil, fmt.Errorf("gotd: unexpected messages reply %T", res)
+	}
+	return mod.GetMessages(), nil
+}
+
+func (e *Engine) readable(ctx context.Context, a engine.Account, peer string) (*Client, state.Peer, *tg.InputChannel, error) {
+	c, err := e.client(ctx, a)
+	if err != nil {
+		return nil, state.Peer{}, nil, err
+	}
+	p, err := c.peer(ctx, peer)
+	if err != nil {
+		return nil, p, nil, err
+	}
+	in, err := c.input(ctx, p)
+	p.Name = peer // what it reads is named as it was asked for
+	return c, p, in, err
+}
+
+func cursor(a engine.Account, peer string, oldest int) engine.Cursor {
+	return engine.Cursor(fmt.Sprintf("%s/%s/%d", a, peer, oldest))
+}
+
+func (e *Engine) History(ctx context.Context, a engine.Account, peer string, cur engine.Cursor) (engine.Page, error) {
+	req := &tg.MessagesGetHistoryRequest{}
+	if cur != "" {
+		// The cursor names its account and peer, so one issued elsewhere is
+		// refused before any request is made.
+		rest, ok := strings.CutPrefix(string(cur), a.String()+"/"+peer+"/")
+		oldest, err := strconv.Atoi(rest)
+		if !ok || err != nil || oldest <= 0 {
+			return engine.Page{}, engine.ErrUnknownCursor
+		}
+		// Start one record above the last one seen, so each page overlaps
+		// the previous by its boundary record.
+		req.OffsetID, req.AddOffset = oldest, -1
+	}
+	c, p, in, err := e.readable(ctx, a, peer)
+	if err != nil {
+		return engine.Page{}, err
+	}
+	req.Peer, req.Limit = asPeer(in), c.PageSize
+	if req.OffsetID != 0 {
+		// The first record of a later page is the overlap, so a limit of
+		// one would never move.
+		req.Limit = max(req.Limit, 2)
+	}
+	res, err := c.API.MessagesGetHistory(ctx, req)
+	if err != nil {
+		return engine.Page{}, classify(err)
+	}
+	list, err := messages(res)
+	if err != nil {
+		return engine.Page{}, err
+	}
+	if len(list) == 0 {
+		return engine.Page{End: true}, nil
+	}
+	oldest := list[0].GetID()
+	for _, m := range list {
+		oldest = min(oldest, m.GetID())
+	}
+	if len(list) == 1 && oldest == req.OffsetID {
+		// Only the overlap record came back: nothing older exists. A page
+		// that repeats more than that record is a stall, and is returned
+		// as it is so the caller sees a cursor that did not advance.
+		return engine.Page{End: true}, nil
+	}
+	msgs, err := c.convert(ctx, p, list)
+	if err != nil {
+		return engine.Page{}, err
+	}
+	return engine.Page{Messages: msgs, Next: cursor(a, peer, oldest)}, nil
+}
+
+func (e *Engine) Link(ctx context.Context, a engine.Account, ref engine.MsgRef) (string, error) {
+	c, _, in, err := e.readable(ctx, a, ref.Peer)
+	if err != nil {
+		return "", err
+	}
+	res, err := c.API.ChannelsExportMessageLink(ctx, &tg.ChannelsExportMessageLinkRequest{Channel: in, ID: ref.ID})
+	if err != nil {
+		return "", classify(err)
+	}
+	return res.Link, nil
+}
+
+// Fetch re-reads messages by ID, one request per peer and hundred IDs.
+func (e *Engine) Fetch(ctx context.Context, a engine.Account, refs []engine.MsgRef) ([]engine.Message, []engine.MsgRef, error) {
+	var found []engine.Message
+	var gone []engine.MsgRef
+	byPeer := map[string][]int{}
+	var order []string
+	for _, r := range refs {
+		if _, ok := byPeer[r.Peer]; !ok {
+			order = append(order, r.Peer)
+		}
+		byPeer[r.Peer] = append(byPeer[r.Peer], r.ID)
+	}
+	for _, peer := range order {
+		c, p, in, err := e.readable(ctx, a, peer)
+		if err != nil {
+			return nil, nil, err
+		}
+		for ids := byPeer[peer]; len(ids) > 0; {
+			n := min(len(ids), 100)
+			req := &tg.ChannelsGetMessagesRequest{Channel: in}
+			for _, id := range ids[:n] {
+				req.ID = append(req.ID, &tg.InputMessageID{ID: id})
+			}
+			res, err := c.API.ChannelsGetMessages(ctx, req)
+			if err != nil {
+				return nil, nil, classify(err)
+			}
+			list, err := messages(res)
+			if err != nil {
+				return nil, nil, err
+			}
+			got, err := c.convert(ctx, p, list)
+			if err != nil {
+				return nil, nil, err
+			}
+			have := map[int]bool{}
+			for _, m := range got {
+				have[m.Ref.ID] = true
+			}
+			found = append(found, got...)
+			// An emptied or absent entry means the message is gone.
+			for _, id := range ids[:n] {
+				if !have[id] {
+					gone = append(gone, engine.MsgRef{Peer: peer, ID: id})
+				}
+			}
+			ids = ids[n:]
+		}
+	}
+	return found, gone, nil
 }

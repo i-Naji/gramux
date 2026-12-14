@@ -2,7 +2,6 @@ package script
 
 import (
 	"fmt"
-	"github.com/i-Naji/gramux/internal/fixture"
 	"sort"
 	"strings"
 	"time"
@@ -10,6 +9,7 @@ import (
 	"github.com/gotd/td/bin"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
+	"github.com/i-Naji/gramux/internal/fixture"
 )
 
 type channel struct {

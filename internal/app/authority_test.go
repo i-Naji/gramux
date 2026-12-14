@@ -6,14 +6,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/i-Naji/gramux/internal/app"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // accesses is the authority of a test world: what each credential may do
 // now.
 type accesses struct {
 	mu    sync.Mutex
-	known map[string]app.Grant
+	known map[string]policy.Grant
 	asked int
 	// after, when set, runs before each answer of Current with the number of
 	// the question.
@@ -30,11 +30,11 @@ func (a *accesses) fail(n int, err error) {
 	a.failing, a.fault = n, err
 }
 
-func (a *accesses) Authenticate(string) (app.Principal, error) {
-	return app.Principal{}, errors.New("the tests of this package have no tokens")
+func (a *accesses) Authenticate(string) (policy.Principal, error) {
+	return policy.Principal{}, errors.New("the tests of this package have no tokens")
 }
 
-func (a *accesses) Current(_ context.Context, tenant, credential string) (app.Grant, error) {
+func (a *accesses) Current(_ context.Context, tenant, credential string) (policy.Grant, error) {
 	a.mu.Lock()
 	a.asked++
 	n, after := a.asked, a.after
@@ -46,24 +46,24 @@ func (a *accesses) Current(_ context.Context, tenant, credential string) (app.Gr
 	defer a.mu.Unlock()
 	if a.failing > 0 {
 		if a.failing--; a.failing == 0 {
-			return app.Grant{}, a.fault
+			return policy.Grant{}, a.fault
 		}
 	}
 	g, ok := a.known[credential]
 	switch {
 	case !ok || g.Tenant != tenant:
-		return app.Grant{}, app.ErrUnknownToken
+		return policy.Grant{}, policy.ErrUnknownToken
 	case !g.Expires.IsZero() && !time.Now().Before(g.Expires):
-		return app.Grant{}, &app.ExpiredError{At: g.Expires}
+		return policy.Grant{}, &policy.ExpiredError{At: g.Expires}
 	}
 	return g, nil
 }
 
-func (a *accesses) set(credential string, g app.Grant) {
+func (a *accesses) set(credential string, g policy.Grant) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.known == nil {
-		a.known = map[string]app.Grant{}
+		a.known = map[string]policy.Grant{}
 	}
 	a.known[credential] = g
 }
@@ -75,10 +75,10 @@ func (a *accesses) revoke(credential string) {
 }
 
 // login is a request with a token that has this grant from now on.
-func (w *world) login(token string, g app.Grant) context.Context {
+func (w *world) login(token string, g policy.Grant) context.Context {
 	w.auth.set("t:"+token, g)
-	return app.WithPrincipal(ctx, app.Principal{Tenant: g.Tenant, Access: g.Name, Credential: "t:" + token, Expires: g.Expires, Grant: g})
+	return policy.WithPrincipal(ctx, policy.Principal{Tenant: g.Tenant, Access: g.Name, Credential: "t:" + token, Expires: g.Expires, Grant: g})
 }
 
 // as is a request of an access that has this grant and a token of its own.
-func (w *world) as(g app.Grant) context.Context { return w.login(app.GrantDigest(g), g) }
+func (w *world) as(g policy.Grant) context.Context { return w.login(policy.GrantDigest(g), g) }

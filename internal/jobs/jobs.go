@@ -11,9 +11,10 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
-	"github.com/i-Naji/gramux/internal/store/sqlite"
 	"strings"
 	"time"
+
+	"github.com/i-Naji/gramux/internal/store/sqlite"
 )
 
 // States.

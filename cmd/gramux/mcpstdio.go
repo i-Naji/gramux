@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	neturl "net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -378,4 +379,37 @@ func events(body []byte) (out [][]byte) {
 	}
 	end()
 	return out
+}
+
+func (c *cli) bridgeCmd(ctx context.Context, args []string) error {
+	fs := c.flags("mcp", c.errOut) // stdout carries the protocol
+	url := fs.String("url", "http://127.0.0.1:8787/mcp", "the running service's MCP endpoint")
+	tokenFile := fs.String("token-file", "", "file holding the caller token")
+	account := fs.String("account", "", "keep the agent to this account; otherwise multi-account calls must name one")
+	tools := fs.String("tools", "", "sets and names of the tools to offer, such as core,bots or all; the everyday ones by default")
+	if done, err := parse(fs, args); done {
+		return err
+	}
+	to, err := neturl.Parse(*url)
+	if err != nil {
+		return err
+	}
+	if to.Scheme != "http" && to.Scheme != "https" {
+		return fmt.Errorf("--url %q: want an http:// or https:// address", *url)
+	}
+	q := to.Query()
+	for name, v := range map[string]string{"tools": *tools, "account": *account} {
+		if v != "" {
+			q.Set(name, v)
+		}
+	}
+	to.RawQuery = q.Encode()
+	token, err := c.tokenFrom(*tokenFile)
+	if err != nil {
+		return err
+	}
+	if token == "" {
+		return errors.New("mcp needs a token: --token-file FILE, GRAMUX_TOKEN or TELEGRAM_SERVICE_TOKEN")
+	}
+	return bridge(ctx, c.in, c.out, to.String(), token)
 }

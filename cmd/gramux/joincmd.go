@@ -5,10 +5,10 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/gotd/state"
 	"github.com/i-Naji/gramux/internal/identity"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // joinCmd lets a request to join go that waits or had no answer, so that the
@@ -29,7 +29,7 @@ func (c *cli) joinCmd(ctx context.Context, args []string) error {
 	if *account == "" {
 		return errors.New("join reset needs --account ID")
 	}
-	ref, err := app.ParseSource(source)
+	ref, err := policy.ParseSource(source)
 	if err != nil {
 		return fmt.Errorf("%q is not a channel: give @handle, a t.me link or an invite link", source)
 	}

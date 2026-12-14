@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // Limits of the calls below.
@@ -24,7 +25,7 @@ const (
 // later checks the time a message is left for, and returns the options of
 // its send. Once the time has passed it is only good for a key used before,
 // which settles what became of the first call.
-func (s *Service) later(ctx context.Context, g Grant, a engine.Account, chat string, at time.Time, replyTo int, key string) (engine.SendOptions, error) {
+func (s *Service) later(ctx context.Context, g policy.Grant, a engine.Account, chat string, at time.Time, replyTo int, key string) (engine.SendOptions, error) {
 	o := engine.SendOptions{ReplyTo: replyTo, At: at}
 	if replyTo < 0 {
 		return o, bad("reply_to", "must not be negative")
@@ -110,7 +111,7 @@ func checkCard(c engine.Card) error {
 
 // CardSend sends a place, a contact or a throw of dice to a chat of the
 // send list, journaled like any send. Value is what the dice showed.
-func (s *Service) CardSend(ctx context.Context, g Grant, account, chat string, in CardRequest) (res ActionResult, err error) {
+func (s *Service) CardSend(ctx context.Context, g policy.Grant, account, chat string, in CardRequest) (res ActionResult, err error) {
 	c, err := s.enter("card send", g, account, chat)
 	defer func() {
 		c.done(err, "chat", chat, "action", res.ActionID, "sent", res.MessageID, "repeated", res.Repeated, "state", res.State)
@@ -148,7 +149,7 @@ func (s *Service) CardSend(ctx context.Context, g Grant, account, chat string, i
 // ScheduledList returns the messages waiting to be sent to a chat of the
 // read list, the next one first. Their dates are when they go out, and
 // their ids are good for ScheduledChange only.
-func (s *Service) ScheduledList(ctx context.Context, g Grant, account, chat string) (view ChatView, err error) {
+func (s *Service) ScheduledList(ctx context.Context, g policy.Grant, account, chat string) (view ChatView, err error) {
 	c, err := s.enter("scheduled list", g, account, chat)
 	defer func() { c.done(err, "chat", chat, "messages", len(view.Messages)) }()
 	if err != nil {
@@ -169,7 +170,7 @@ type ScheduledRequest struct {
 }
 
 // ScheduledChange does it.
-func (s *Service) ScheduledChange(ctx context.Context, g Grant, account, chat string, in ScheduledRequest) (res Changed, err error) {
+func (s *Service) ScheduledChange(ctx context.Context, g policy.Grant, account, chat string, in ScheduledRequest) (res Changed, err error) {
 	what := map[string]string{"send_now": "scheduled send now", "delete": "scheduled delete"}[in.Do]
 	if what == "" {
 		return Changed{}, bad("do", "is send_now or delete")
@@ -243,7 +244,7 @@ type DraftsView struct {
 
 // DraftList returns what the person began to write in the chats of the read
 // list.
-func (s *Service) DraftList(ctx context.Context, g Grant, account string) (view DraftsView, err error) {
+func (s *Service) DraftList(ctx context.Context, g policy.Grant, account string) (view DraftsView, err error) {
 	c, err := s.enter("drafts", g, account, "")
 	g = c.g
 	defer func() { c.done(err, "drafts", len(view.Drafts)) }()
@@ -256,7 +257,7 @@ func (s *Service) DraftList(ctx context.Context, g Grant, account string) (view 
 	}
 	view.Drafts = []engine.Draft{}
 	for _, d := range all {
-		if g.readable(d.Chat) {
+		if g.Readable(d.Chat) {
 			view.Drafts = append(view.Drafts, d)
 		}
 	}
@@ -274,7 +275,7 @@ type DraftRequest struct {
 // DraftSave leaves a draft in a chat of the send list for the person to
 // look over and send. A draft they began themselves is not written over
 // unless the request says so.
-func (s *Service) DraftSave(ctx context.Context, g Grant, account, chat string, in DraftRequest) (res Changed, err error) {
+func (s *Service) DraftSave(ctx context.Context, g policy.Grant, account, chat string, in DraftRequest) (res Changed, err error) {
 	c, err := s.enter("draft save", g, account, chat)
 	defer func() { c.done(err, "chat", chat, "replace", in.Replace) }()
 	if err != nil {
@@ -313,7 +314,7 @@ func (s *Service) DraftSave(ctx context.Context, g Grant, account, chat string, 
 }
 
 // DraftClear takes the draft of a chat of the send list away.
-func (s *Service) DraftClear(ctx context.Context, g Grant, account, chat string) (res Changed, err error) {
+func (s *Service) DraftClear(ctx context.Context, g policy.Grant, account, chat string) (res Changed, err error) {
 	c, err := s.enter("draft clear", g, account, chat)
 	defer func() { c.done(err, "chat", chat) }()
 	if err != nil {
@@ -341,7 +342,7 @@ type DoingRequest struct {
 
 // ShowDoing shows it in a chat of the send list until the time is up, and
 // always takes it away at the end. It runs once at a time in a chat.
-func (s *Service) ShowDoing(ctx context.Context, g Grant, account, chat string, in DoingRequest) (res Changed, err error) {
+func (s *Service) ShowDoing(ctx context.Context, g policy.Grant, account, chat string, in DoingRequest) (res Changed, err error) {
 	c, err := s.enter("show doing", g, account, chat)
 	defer func() { c.done(err, "chat", chat, "as", in.As, "seconds", in.Seconds) }()
 	if err != nil {
@@ -392,7 +393,7 @@ func (s *Service) ShowDoing(ctx context.Context, g Grant, account, chat string, 
 }
 
 // UnpinAll unpins every message of a chat of the send list, for everyone.
-func (s *Service) UnpinAll(ctx context.Context, g Grant, account, chat string) (res Changed, err error) {
+func (s *Service) UnpinAll(ctx context.Context, g policy.Grant, account, chat string) (res Changed, err error) {
 	c, err := s.enter("unpin all", g, account, chat)
 	defer func() { c.done(err, "chat", chat) }()
 	if err != nil {
@@ -413,7 +414,7 @@ func (s *Service) UnpinAll(ctx context.Context, g Grant, account, chat string) (
 
 // PollClose ends a poll the account sent to a chat of the send list. It
 // cannot be opened again.
-func (s *Service) PollClose(ctx context.Context, g Grant, account, chat string, msgID int) (res Changed, err error) {
+func (s *Service) PollClose(ctx context.Context, g policy.Grant, account, chat string, msgID int) (res Changed, err error) {
 	c, err := s.enter("poll close", g, account, chat)
 	defer func() { c.done(err, "chat", chat, "message", msgID) }()
 	if err != nil {
@@ -443,7 +444,7 @@ type VotersQuery struct {
 
 // PollVoters lists who voted in a public poll of a chat of the read list,
 // and for what. An anonymous poll tells no one.
-func (s *Service) PollVoters(ctx context.Context, g Grant, account, chat string, msgID int, q VotersQuery) (view engine.BallotPage, err error) {
+func (s *Service) PollVoters(ctx context.Context, g policy.Grant, account, chat string, msgID int, q VotersQuery) (view engine.BallotPage, err error) {
 	c, err := s.enter("poll voters", g, account, chat)
 	defer func() { c.done(err, "chat", chat, "message", msgID, "ballots", len(view.Ballots)) }()
 	if err != nil {

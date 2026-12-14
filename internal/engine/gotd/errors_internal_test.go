@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/gotd/td/tgerr"
-
 	"github.com/i-Naji/gramux/internal/engine"
 )
 

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // States of a request to join.
@@ -37,7 +38,7 @@ const joinNote = "Telegram did not say what came of the request to join, and not
 // Join makes the account join a channel, or ask to. It looks first: an
 // account that is a member, or whose request is waiting or had no answer, sends
 // nothing. With again it asks once more in those two cases.
-func (s *Service) Join(ctx context.Context, g Grant, account, source string, again bool) (res JoinResult, err error) {
+func (s *Service) Join(ctx context.Context, g policy.Grant, account, source string, again bool) (res JoinResult, err error) {
 	c, err := s.enter("join", g, account, "")
 	a := c.a
 	defer func() {
@@ -46,13 +47,13 @@ func (s *Service) Join(ctx context.Context, g Grant, account, source string, aga
 	if err != nil {
 		return JoinResult{}, err
 	}
-	ref, err := ParseSource(source)
+	ref, err := policy.ParseSource(source)
 	if err != nil {
 		return JoinResult{}, bad("source", "%q is not a channel: give @handle, a t.me link or an invite link", source)
 	}
 	res.Source = ref
-	if !g.source(ref) {
-		return res, ErrForbidden
+	if !g.Source(ref) {
+		return res, policy.ErrForbidden
 	}
 	if s.Research == nil {
 		return res, ErrUnsupported

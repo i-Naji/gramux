@@ -2,11 +2,11 @@ package gotd_test
 
 import (
 	"errors"
-	"github.com/i-Naji/gramux/internal/engine/botscript"
 	"path/filepath"
 	"testing"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/engine/botscript"
 	"github.com/i-Naji/gramux/internal/engine/enginetest"
 	"github.com/i-Naji/gramux/internal/engine/gotd/script"
 	"github.com/i-Naji/gramux/internal/fixture"

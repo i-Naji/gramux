@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // maxInlineQuery is Telegram's limit for the text typed after a bot's name.
@@ -21,8 +22,8 @@ type InlineRequest struct {
 // inline checks that the grant may use the bot, besides writing to the
 // chat, and takes it into the call.
 func (s *Service) inline(c *call, bot, query string) error {
-	if !c.g.Can(ScopeInteract) {
-		return ErrForbidden
+	if !c.g.Can(policy.ScopeInteract) {
+		return policy.ErrForbidden
 	}
 	name, err := botNamed(c.g, bot)
 	c.bot = name
@@ -38,7 +39,7 @@ func (s *Service) inline(c *call, bot, query string) error {
 // InlineQuery asks a bot of the grant's list what it offers for a query in
 // a chat of the send list. The bot learns the query; nothing is sent to the
 // chat.
-func (s *Service) InlineQuery(ctx context.Context, g Grant, account, chat string, in InlineRequest) (view engine.InlinePage, err error) {
+func (s *Service) InlineQuery(ctx context.Context, g policy.Grant, account, chat string, in InlineRequest) (view engine.InlinePage, err error) {
 	c, err := s.enter("inline query", g, account, chat)
 	defer func() { c.done(err, "chat", chat, "bot", named(c.bot, in.Bot), "results", len(view.Results)) }()
 	if err != nil {
@@ -68,7 +69,7 @@ type InlineSendRequest struct {
 
 // InlineSend sends it, journaled like any send. A bot's results are good
 // for about a minute, so the bot is asked again.
-func (s *Service) InlineSend(ctx context.Context, g Grant, account, chat string, in InlineSendRequest) (res ActionResult, err error) {
+func (s *Service) InlineSend(ctx context.Context, g policy.Grant, account, chat string, in InlineSendRequest) (res ActionResult, err error) {
 	c, err := s.enter("inline send", g, account, chat)
 	defer func() {
 		c.done(err, "chat", chat, "bot", named(c.bot, in.Bot), "action", res.ActionID, "sent", res.MessageID, "repeated", res.Repeated, "state", res.State)

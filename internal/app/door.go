@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // How long new remote clients can be let in at a time, in minutes.
@@ -25,7 +27,7 @@ type OAuthOpen struct {
 
 // OpenOAuth lets new remote clients in for some minutes, 0 being the default.
 // It is a call for the owner of the accesses that are offered.
-func (s *Service) OpenOAuth(ctx context.Context, g Grant, minutes int) (OAuthOpen, error) {
+func (s *Service) OpenOAuth(ctx context.Context, g policy.Grant, minutes int) (OAuthOpen, error) {
 	if err := s.atDoor(g); err != nil {
 		return OAuthOpen{}, err
 	}
@@ -41,7 +43,7 @@ func (s *Service) OpenOAuth(ctx context.Context, g Grant, minutes int) (OAuthOpe
 }
 
 // CloseOAuth ends what OpenOAuth began.
-func (s *Service) CloseOAuth(ctx context.Context, g Grant) (OAuthOpen, error) {
+func (s *Service) CloseOAuth(ctx context.Context, g policy.Grant) (OAuthOpen, error) {
 	if err := s.atDoor(g); err != nil {
 		return OAuthOpen{}, err
 	}
@@ -50,14 +52,14 @@ func (s *Service) CloseOAuth(ctx context.Context, g Grant) (OAuthOpen, error) {
 	return OAuthOpen{}, nil
 }
 
-func (s *Service) atDoor(g Grant) error {
+func (s *Service) atDoor(g policy.Grant) error {
 	switch {
-	case !g.Can(ScopeAccounts):
-		return ErrForbidden
+	case !g.Can(policy.ScopeAccounts):
+		return policy.ErrForbidden
 	case s.OAuthDoor == nil || s.OAuthTenant == nil:
 		return fmt.Errorf("%w: the configuration has no oauth block", ErrUnsupported)
 	case s.OAuthTenant() != g.Tenant:
-		return ErrForbidden
+		return policy.ErrForbidden
 	}
 	return nil
 }

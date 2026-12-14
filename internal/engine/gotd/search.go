@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/gotd/td/tg"
-
 	"github.com/i-Naji/gramux/internal/chats"
 	"github.com/i-Naji/gramux/internal/engine"
 )
@@ -207,4 +206,22 @@ func messagesFilter(name string) tg.MessagesFilterClass {
 		return &tg.InputMessagesFilterPinned{}
 	}
 	return &tg.InputMessagesFilterEmpty{}
+}
+
+func (e *Engine) Search(ctx context.Context, a engine.Account, peer, term string) ([]engine.Message, error) {
+	c, p, in, err := e.readable(ctx, a, peer)
+	if err != nil {
+		return nil, err
+	}
+	res, err := c.API.MessagesSearch(ctx, &tg.MessagesSearchRequest{
+		Peer: asPeer(in), Q: term, Filter: &tg.InputMessagesFilterEmpty{}, Limit: 100,
+	})
+	if err != nil {
+		return nil, classify(err)
+	}
+	list, err := messages(res)
+	if err != nil {
+		return nil, err
+	}
+	return c.convert(ctx, p, list)
 }

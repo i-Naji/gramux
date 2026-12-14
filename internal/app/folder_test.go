@@ -10,14 +10,15 @@ import (
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/marks"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 func TestAFolderStandsForItsChatsNow(t *testing.T) {
 	w := sendWorld(t)
 	w.eng.FolderList = []engine.Folder{{ID: 2, Title: "Work", Include: []string{"user:501"}, Groups: true, Bots: true, ExcludeMuted: true}}
-	g := app.Grant{Name: "worker", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats, app.ScopeRead}, ReadChats: []string{"folder:work"}}
+	g := policy.Grant{Name: "worker", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeChats, policy.ScopeRead}, ReadChats: []string{"folder:work"}}
 	// Before the folder is read it stands for nothing.
-	if _, err := w.svc.ChatRead(ctx, g, "U1", "user:501", app.HistoryQuery{}); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.ChatRead(ctx, g, "U1", "user:501", app.HistoryQuery{}); !errors.Is(err, policy.ErrForbidden) {
 		t.Fatalf("an unread folder: %v", err)
 	}
 	w.svc.ResolveFolders(ctx, g, "U1")
@@ -30,7 +31,7 @@ func TestAFolderStandsForItsChatsNow(t *testing.T) {
 		t.Errorf("the folder's chats: %v", got)
 	}
 	for _, chat := range []string{"chat:601", "user:502"} {
-		if _, err := w.svc.ChatRead(ctx, g, "U1", chat, app.HistoryQuery{}); !errors.Is(err, app.ErrForbidden) {
+		if _, err := w.svc.ChatRead(ctx, g, "U1", chat, app.HistoryQuery{}); !errors.Is(err, policy.ErrForbidden) {
 			t.Errorf("%s outside the folder: %v", chat, err)
 		}
 	}
@@ -38,7 +39,7 @@ func TestAFolderStandsForItsChatsNow(t *testing.T) {
 	// minute.
 	w.eng.FolderList[0].Include = append(w.eng.FolderList[0].Include, "user:502")
 	w.svc.ResolveFolders(ctx, g, "U1")
-	if _, err := w.svc.ChatRead(ctx, g, "U1", "user:502", app.HistoryQuery{}); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.ChatRead(ctx, g, "U1", "user:502", app.HistoryQuery{}); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("before a minute: %v", err)
 	}
 	w.clk.Add(61 * time.Second)
@@ -51,7 +52,7 @@ func TestAFolderStandsForItsChatsNow(t *testing.T) {
 func TestAFolderThatCannotBeToldSaysWhy(t *testing.T) {
 	w := sendWorld(t)
 	w.eng.FolderList = []engine.Folder{{Title: "Friends", Include: []string{"user:502"}, Contacts: true}}
-	g := app.Grant{Name: "worker", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats, app.ScopeRead},
+	g := policy.Grant{Name: "worker", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeChats, policy.ScopeRead},
 		ReadChats: []string{"folder:Friends", "folder:Nope"}}
 	w.svc.ResolveFolders(ctx, g, "U1")
 	v := w.svc.Access(g)
@@ -62,14 +63,14 @@ func TestAFolderThatCannotBeToldSaysWhy(t *testing.T) {
 	if len(nope.Folder["U1"]) != 0 || !strings.Contains(nope.Problem["U1"], "no folder titled nope") {
 		t.Errorf("a missing folder: %+v", nope)
 	}
-	if _, err := w.svc.ChatRead(ctx, g, "U1", "user:501", app.HistoryQuery{}); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.ChatRead(ctx, g, "U1", "user:501", app.HistoryQuery{}); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("a contact by flag only: %v", err)
 	}
 }
 
 func TestListingsSayWhatTheTokenMayDoInEachChat(t *testing.T) {
 	w := sendWorld(t)
-	g := app.Grant{Name: "helper", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats, app.ScopeRead, app.ScopeSend},
+	g := policy.Grant{Name: "helper", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeChats, policy.ScopeRead, policy.ScopeSend},
 		ReadChats: []string{"user:501", "chat:601"}, SendTo: []string{"user:501"}}
 	page, err := w.svc.ChatList(ctx, g, "U1", app.ChatQuery{Archived: true})
 	if err != nil {
@@ -93,7 +94,7 @@ func TestListingsSayWhatTheTokenMayDoInEachChat(t *testing.T) {
 
 func TestSearchFiltersReachTelegram(t *testing.T) {
 	w := sendWorld(t)
-	g := app.Grant{Name: "reader", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats, app.ScopeRead}, ReadChats: []string{"user:501"}}
+	g := policy.Grant{Name: "reader", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeChats, policy.ScopeRead}, ReadChats: []string{"user:501"}}
 	// A filter needs no words.
 	g.ReadChats = append(g.ReadChats, "chat:601")
 	if _, err := w.svc.ChatSearch(ctx, g, "U1", "chat:601", app.SearchQuery{From: "user:501", Media: "voice"}); err != nil {
@@ -126,7 +127,7 @@ func TestSearchFiltersReachTelegram(t *testing.T) {
 func TestCatchUpPutsPeopleFirstAndKeepsAMark(t *testing.T) {
 	w := sendWorld(t)
 	w.svc.Marks = marks.New(w.db)
-	g := app.Grant{Name: "reader", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats, app.ScopeRead}, ReadChats: []string{"*"}}
+	g := policy.Grant{Name: "reader", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeChats, policy.ScopeRead}, ReadChats: []string{"*"}}
 	v, err := w.svc.CatchUp(ctx, g, "U1", app.CatchUpQuery{Since: w.clk.Now().Add(-2 * time.Hour), FromMark: true})
 	if err != nil {
 		t.Fatal(err)
@@ -171,7 +172,7 @@ func TestCatchUpsReadEveryBusyChat(t *testing.T) {
 		w.eng.ExtraChats = append(w.eng.ExtraChats, engine.Chat{ID: id, Kind: "group", Title: id, LastDate: w.clk.Now()})
 		w.eng.ChatMessages[id] = []engine.ChatMessage{{ID: 1, Text: "x", Date: w.clk.Now().Add(-time.Minute)}}
 	}
-	g := app.Grant{Name: "reader", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats, app.ScopeRead}, ReadChats: []string{"*"}}
+	g := policy.Grant{Name: "reader", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeChats, policy.ScopeRead}, ReadChats: []string{"*"}}
 	read := map[string]bool{}
 	for range 4 {
 		v, err := w.svc.CatchUp(ctx, g, "U1", app.CatchUpQuery{FromMark: true, MaxChats: 35})

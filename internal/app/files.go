@@ -10,11 +10,8 @@ import (
 
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/files"
+	"github.com/i-Naji/gramux/internal/policy"
 )
-
-// ScopeFiles allows downloading the files of messages in the chats on the
-// grant's ReadChats list.
-const ScopeFiles = "files"
 
 // fileLimit is the largest file the account may fetch, or send with
 // upload: what Telegram allows it, and the instance's MaxFile when set.
@@ -68,17 +65,17 @@ func cleanName(name string) string {
 
 // DownloadFile saves the file of one message to the files folder, readable
 // only by the service's user, and returns where it is.
-func (s *Service) DownloadFile(ctx context.Context, g Grant, account, chat string, msgID int) (saved SavedFile, err error) {
+func (s *Service) DownloadFile(ctx context.Context, g policy.Grant, account, chat string, msgID int) (saved SavedFile, err error) {
 	return s.downloadFile(ctx, g, account, chat, msgID, 0)
 }
 
 // ViewFile is DownloadFile for a file to look at: one larger than most
 // is refused before it is fetched.
-func (s *Service) ViewFile(ctx context.Context, g Grant, account, chat string, msgID int, most int64) (SavedFile, error) {
+func (s *Service) ViewFile(ctx context.Context, g policy.Grant, account, chat string, msgID int, most int64) (SavedFile, error) {
 	return s.downloadFile(ctx, g, account, chat, msgID, most)
 }
 
-func (s *Service) downloadFile(ctx context.Context, g Grant, account, chat string, msgID int, most int64) (saved SavedFile, err error) {
+func (s *Service) downloadFile(ctx context.Context, g policy.Grant, account, chat string, msgID int, most int64) (saved SavedFile, err error) {
 	c, err := s.enter("file download", g, account, chat)
 	a := c.a
 	defer func() {

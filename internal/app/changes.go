@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // ChangesQuery asks for what changed after a cursor.
@@ -44,7 +45,7 @@ const (
 // Changes returns the new, edited and deleted messages in the chats of the
 // read list after a cursor, waiting up to WaitSeconds for one. An empty
 // cursor gives the cursor of now.
-func (s *Service) Changes(ctx context.Context, g Grant, account string, q ChangesQuery) (view ChangesView, err error) {
+func (s *Service) Changes(ctx context.Context, g policy.Grant, account string, q ChangesQuery) (view ChangesView, err error) {
 	c, err := s.enter("changes", g, account, "")
 	g = c.g
 	a := c.a
@@ -55,7 +56,7 @@ func (s *Service) Changes(ctx context.Context, g Grant, account string, q Change
 		return ChangesView{}, err
 	}
 	if len(g.ReadChats) == 0 {
-		return ChangesView{}, ErrForbidden
+		return ChangesView{}, policy.ErrForbidden
 	}
 	feed, ok := s.Chats.(engine.ChangeFeed)
 	if !ok {
@@ -67,7 +68,7 @@ func (s *Service) Changes(ctx context.Context, g Grant, account string, q Change
 	case q.Limit < 0:
 		return ChangesView{}, bad("limit", "must not be negative")
 	}
-	page, err := feed.Changes(ctx, a, q.Cursor, g.readable, time.Duration(q.WaitSeconds)*time.Second, size(q.Limit, DefaultChanges, MaxChanges))
+	page, err := feed.Changes(ctx, a, q.Cursor, g.Readable, time.Duration(q.WaitSeconds)*time.Second, size(q.Limit, DefaultChanges, MaxChanges))
 	if err == nil {
 		err = s.stillAsked(ctx)
 	}
@@ -77,7 +78,7 @@ func (s *Service) Changes(ctx context.Context, g Grant, account string, q Change
 	view = ChangesView{Changes: []Change{}, Cursor: page.Cursor, Reset: page.Reset, More: page.More}
 	for _, ch := range page.Changes {
 		// The engine filters; this check is what holds.
-		if !(ch.Kind == engine.ChangeGap && ch.Chat == "") && !g.readable(ch.Chat) {
+		if !(ch.Kind == engine.ChangeGap && ch.Chat == "") && !g.Readable(ch.Chat) {
 			continue
 		}
 		out := Change{Kind: ch.Kind, Chat: ch.Chat, ChatTitle: ch.ChatTitle, IDs: ch.IDs, Reason: ch.Reason, At: ch.At.UTC().Format(time.RFC3339)}

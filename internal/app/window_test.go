@@ -8,9 +8,10 @@ import (
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/fake"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
-var windowReader = app.Grant{Name: "windowReader", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats, app.ScopeRead}, ReadChats: []string{"user:501"}}
+var windowReader = policy.Grant{Name: "windowReader", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeChats, policy.ScopeRead}, ReadChats: []string{"user:501"}}
 
 func windowWorld(t *testing.T) *world {
 	t.Helper()
@@ -89,7 +90,7 @@ func TestWindowsAreChecked(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	if _, err := w.svc.ChatRead(ctx, windowReader, "U1", "user:502", app.HistoryQuery{Since: now.Add(-time.Hour)}); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.ChatRead(ctx, windowReader, "U1", "user:502", app.HistoryQuery{Since: now.Add(-time.Hour)}); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("a window on a chat outside the grant: %v", err)
 	}
 }

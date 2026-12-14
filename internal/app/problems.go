@@ -10,6 +10,7 @@ import (
 	"github.com/i-Naji/gramux/internal/caps"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/jobs"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // PartlySent is the error of a text in several messages that was stopped
@@ -40,7 +41,7 @@ func (e *PartlySent) why() string {
 // why says in a few words, for a person, what stopped something half way.
 func why(err error) string {
 	switch {
-	case errors.Is(err, ErrAccessEnded):
+	case errors.Is(err, policy.ErrAccessEnded):
 		return whyEnded("known")
 	case errors.Is(err, errUnchecked):
 		return "whether the access still stands could not be checked"
@@ -129,7 +130,7 @@ func Code(err error) string {
 		return "cap_reached"
 	case errors.As(err, &input), errors.Is(err, engine.ErrUnknownCursor):
 		return "invalid_request"
-	case errors.Is(err, ErrForbidden), errors.Is(err, engine.ErrReserved):
+	case errors.Is(err, policy.ErrForbidden), errors.Is(err, engine.ErrReserved):
 		return "forbidden"
 	case errors.Is(err, ErrNotFound), errors.Is(err, engine.ErrNotFound):
 		return "not_found"

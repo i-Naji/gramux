@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/i-Naji/gramux/internal/app"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 func searchWorld(t *testing.T) *world {
@@ -40,12 +41,12 @@ func TestAListedChatIsSearched(t *testing.T) {
 func TestSearchingAChatNeedsTheReadScopeAndTheChatOnTheList(t *testing.T) {
 	w := searchWorld(t)
 	noScope := reader
-	noScope.Scopes = []string{app.ScopeChats, app.ScopeSend}
+	noScope.Scopes = []string{policy.ScopeChats, policy.ScopeSend}
 	for name, c := range map[string]struct {
-		g    app.Grant
+		g    policy.Grant
 		chat string
 	}{"no read scope": {noScope, "user:501"}, "a chat not listed": {reader, "user:502"}} {
-		if _, err := w.svc.ChatSearch(ctx, c.g, "U1", c.chat, app.SearchQuery{Text: "x"}); !errors.Is(err, app.ErrForbidden) {
+		if _, err := w.svc.ChatSearch(ctx, c.g, "U1", c.chat, app.SearchQuery{Text: "x"}); !errors.Is(err, policy.ErrForbidden) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -106,13 +107,13 @@ func TestASearchAcrossChatsShowsOnlyListedChats(t *testing.T) {
 		t.Errorf("a cursor the engine did not give: %v", err)
 	}
 	noScope := reader
-	noScope.Scopes = []string{app.ScopeChats}
-	if _, err := w.svc.SearchAll(ctx, noScope, "U1", app.GlobalSearch{Text: "x"}); !errors.Is(err, app.ErrForbidden) {
+	noScope.Scopes = []string{policy.ScopeChats}
+	if _, err := w.svc.SearchAll(ctx, noScope, "U1", app.GlobalSearch{Text: "x"}); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("no read scope: %v", err)
 	}
 	none := reader
 	none.ReadChats = nil
-	if _, err := w.svc.SearchAll(ctx, none, "U1", app.GlobalSearch{Text: "x"}); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.SearchAll(ctx, none, "U1", app.GlobalSearch{Text: "x"}); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("an empty read list: %v", err)
 	}
 }

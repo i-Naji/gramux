@@ -7,9 +7,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/oauth"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // Grants answers for both kinds of token: those in the configuration, and
@@ -24,7 +24,7 @@ type Grants struct {
 // table is a configuration whose accesses count. It is never changed.
 type table struct{ cfg *config.Config }
 
-var _ app.Authority = (*Grants)(nil)
+var _ policy.Authority = (*Grants)(nil)
 
 // NewGrants answers from the accesses of cfg.
 func NewGrants(cfg *config.Config) *Grants {
@@ -50,7 +50,7 @@ func (a *Grants) cfg() *config.Config { return a.p.Load().cfg }
 func (a *Grants) Config() *config.Config { return a.cfg() }
 
 // Offered are the accesses that a remote client may be given.
-func (a *Grants) Offered() []app.Principal { return a.cfg().OAuthAccesses() }
+func (a *Grants) Offered() []policy.Principal { return a.cfg().OAuthAccesses() }
 
 // OfferedIn is the tenant of the accesses that are offered, or "" if none are.
 func (a *Grants) OfferedIn() string {
@@ -61,31 +61,31 @@ func (a *Grants) OfferedIn() string {
 }
 
 // All are the grants of all accesses.
-func (a *Grants) All() []app.Grant { return a.cfg().Grants() }
+func (a *Grants) All() []policy.Grant { return a.cfg().Grants() }
 
 // Elicits reports whether the client of a caller may ask the person to approve.
-func (a *Grants) Elicits(p app.Principal) bool { return a.cfg().Elicits(p) }
+func (a *Grants) Elicits(p policy.Principal) bool { return a.cfg().Elicits(p) }
 
-// Authenticate implements app.Authority.
-func (a *Grants) Authenticate(token string) (app.Principal, error) {
+// Authenticate implements policy.Authority.
+func (a *Grants) Authenticate(token string) (policy.Principal, error) {
 	if !strings.HasPrefix(token, oauth.Prefix) {
 		return a.cfg().Authenticate(token)
 	}
 	if a.OAuth == nil {
-		return app.Principal{}, app.ErrUnknownToken
+		return policy.Principal{}, policy.ErrUnknownToken
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	return a.OAuth.Authenticate(ctx, token)
 }
 
-// Current implements app.Authority.
-func (a *Grants) Current(ctx context.Context, tenant, credential string) (app.Grant, error) {
+// Current implements policy.Authority.
+func (a *Grants) Current(ctx context.Context, tenant, credential string) (policy.Grant, error) {
 	if !strings.HasPrefix(credential, oauth.Credential) {
 		return a.cfg().Current(ctx, tenant, credential)
 	}
 	if a.OAuth == nil {
-		return app.Grant{}, app.ErrUnknownToken
+		return policy.Grant{}, policy.ErrUnknownToken
 	}
 	return a.OAuth.Current(ctx, tenant, credential)
 }

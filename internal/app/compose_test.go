@@ -15,15 +15,16 @@ import (
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/media"
 	"github.com/i-Naji/gramux/internal/media/mediatest"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // planner may also see and delete what is scheduled for Bob.
-var planner = app.Grant{Name: "planner", Tenant: "T1", Accounts: []string{"U1"}, ReadChats: []string{"user:502"}, SendTo: []string{"user:502"},
-	Scopes: []string{app.ScopeSend, app.ScopeRead, app.ScopeDelete}}
+var planner = policy.Grant{Name: "planner", Tenant: "T1", Accounts: []string{"U1"}, ReadChats: []string{"user:502"}, SendTo: []string{"user:502"},
+	Scopes: []string{policy.ScopeSend, policy.ScopeRead, policy.ScopeDelete}}
 
 // writer may write to Bob, read Alice, and use the shop bot.
-var writer = app.Grant{Name: "writer", Tenant: "T1", Accounts: []string{"U1"}, ReadChats: []string{"user:501"}, SendTo: []string{"user:502"},
-	Scopes: []string{app.ScopeSend, app.ScopeRead, app.ScopeInteract}, Bots: []string{"@shop_bot"}}
+var writer = policy.Grant{Name: "writer", Tenant: "T1", Accounts: []string{"U1"}, ReadChats: []string{"user:501"}, SendTo: []string{"user:502"},
+	Scopes: []string{policy.ScopeSend, policy.ScopeRead, policy.ScopeInteract}, Bots: []string{"@shop_bot"}}
 
 func TestAMessageIsLeftForLater(t *testing.T) {
 	w := extrasWorld(t)
@@ -253,31 +254,31 @@ func TestVoiceAndVideoNotesAreCheckedBeforeTheyGoUp(t *testing.T) {
 // list, or works without its scope.
 func TestComposingNeedsTheGrant(t *testing.T) {
 	w := extrasWorld(t)
-	send := map[string]func(g app.Grant, chat string) error{
-		"card": func(g app.Grant, c string) error {
+	send := map[string]func(g policy.Grant, chat string) error{
+		"card": func(g policy.Grant, c string) error {
 			_, err := w.svc.CardSend(ctx, g, "U1", c, app.CardRequest{Card: engine.Card{Dice: "🎲"}})
 			return err
 		},
-		"scheduled change": func(g app.Grant, c string) error {
+		"scheduled change": func(g policy.Grant, c string) error {
 			_, err := w.svc.ScheduledChange(ctx, g, "U1", c, app.ScheduledRequest{MessageIDs: []int{3}, Do: "send_now"})
 			return err
 		},
-		"draft": func(g app.Grant, c string) error {
+		"draft": func(g policy.Grant, c string) error {
 			_, err := w.svc.DraftSave(ctx, g, "U1", c, app.DraftRequest{Text: "x", Replace: true})
 			return err
 		},
-		"draft clear": func(g app.Grant, c string) error { _, err := w.svc.DraftClear(ctx, g, "U1", c); return err },
-		"typing": func(g app.Grant, c string) error {
+		"draft clear": func(g policy.Grant, c string) error { _, err := w.svc.DraftClear(ctx, g, "U1", c); return err },
+		"typing": func(g policy.Grant, c string) error {
 			_, err := w.svc.ShowDoing(ctx, g, "U1", c, app.DoingRequest{Seconds: 1})
 			return err
 		},
-		"close":     func(g app.Grant, c string) error { _, err := w.svc.PollClose(ctx, g, "U1", c, 20); return err },
-		"unpin all": func(g app.Grant, c string) error { _, err := w.svc.UnpinAll(ctx, g, "U1", c); return err },
-		"inline query": func(g app.Grant, c string) error {
+		"close":     func(g policy.Grant, c string) error { _, err := w.svc.PollClose(ctx, g, "U1", c, 20); return err },
+		"unpin all": func(g policy.Grant, c string) error { _, err := w.svc.UnpinAll(ctx, g, "U1", c); return err },
+		"inline query": func(g policy.Grant, c string) error {
 			_, err := w.svc.InlineQuery(ctx, g, "U1", c, app.InlineRequest{Bot: "@shop_bot", Query: "cats"})
 			return err
 		},
-		"inline send": func(g app.Grant, c string) error {
+		"inline send": func(g policy.Grant, c string) error {
 			_, err := w.svc.InlineSend(ctx, g, "U1", c, app.InlineSendRequest{Bot: "@shop_bot", Query: "cats", ResultID: "a1", Title: "Cat"})
 			return err
 		},
@@ -287,44 +288,44 @@ func TestComposingNeedsTheGrant(t *testing.T) {
 		if err := run(writer, "user:502"); err != nil {
 			t.Errorf("%s with the grant: %v", name, err)
 		}
-		if err := run(writer, "user:501"); !errors.Is(err, app.ErrForbidden) {
+		if err := run(writer, "user:501"); !errors.Is(err, policy.ErrForbidden) {
 			t.Errorf("%s off the send list: %v", name, err)
 		}
-		if err := run(without(writer, app.ScopeSend), "user:502"); !errors.Is(err, app.ErrForbidden) {
+		if err := run(without(writer, policy.ScopeSend), "user:502"); !errors.Is(err, policy.ErrForbidden) {
 			t.Errorf("%s without the send scope: %v", name, err)
 		}
 	}
 	stranger := writer
 	stranger.Bots = []string{"@other_bot"}
-	for _, g := range []app.Grant{stranger, without(writer, app.ScopeInteract)} {
+	for _, g := range []policy.Grant{stranger, without(writer, policy.ScopeInteract)} {
 		for _, name := range []string{"inline query", "inline send"} {
-			if err := send[name](g, "user:502"); !errors.Is(err, app.ErrForbidden) {
+			if err := send[name](g, "user:502"); !errors.Is(err, policy.ErrForbidden) {
 				t.Errorf("%s of a bot off the list: %v", name, err)
 			}
 		}
 	}
-	read := map[string]func(g app.Grant, chat string) error{
-		"voters": func(g app.Grant, c string) error {
+	read := map[string]func(g policy.Grant, chat string) error{
+		"voters": func(g policy.Grant, c string) error {
 			_, err := w.svc.PollVoters(ctx, g, "U1", c, 20, app.VotersQuery{})
 			return err
 		},
-		"translate": func(g app.Grant, c string) error {
+		"translate": func(g policy.Grant, c string) error {
 			_, err := w.svc.Translate(ctx, g, "U1", c, app.TranslateRequest{MessageIDs: []int{5}, To: "en"})
 			return err
 		},
 	}
 	for name, run := range read {
-		if err := run(writer, "user:502"); !errors.Is(err, app.ErrForbidden) {
+		if err := run(writer, "user:502"); !errors.Is(err, policy.ErrForbidden) {
 			t.Errorf("%s off the read list: %v", name, err)
 		}
-		if err := run(without(writer, app.ScopeRead), "user:501"); !errors.Is(err, app.ErrForbidden) {
+		if err := run(without(writer, policy.ScopeRead), "user:501"); !errors.Is(err, policy.ErrForbidden) {
 			t.Errorf("%s without the read scope: %v", name, err)
 		}
 	}
-	if _, err := w.svc.LinkPreview(ctx, without(writer, app.ScopeSend), "U1", app.LinkQuery{URL: "https://example.org/"}); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.LinkPreview(ctx, without(writer, policy.ScopeSend), "U1", app.LinkQuery{URL: "https://example.org/"}); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("a link's preview without the send scope: %v", err)
 	}
-	if _, err := w.svc.DraftList(ctx, without(writer, app.ScopeRead), "U1"); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.DraftList(ctx, without(writer, policy.ScopeRead), "U1"); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("drafts without the read scope: %v", err)
 	}
 }
@@ -340,10 +341,10 @@ func TestTablesAreSentOnce(t *testing.T) {
 	if again, err := w.svc.TablesSend(ctx, writer, "U1", "user:502", in); err != nil || !again.Repeated || w.eng.Calls["table:user:502"] != 1 {
 		t.Errorf("again: %+v %v", again, err)
 	}
-	if _, err := w.svc.TablesSend(ctx, writer, "U1", "user:501", in); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.TablesSend(ctx, writer, "U1", "user:501", in); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("off the send list: %v", err)
 	}
-	if _, err := w.svc.TablesSend(ctx, without(writer, app.ScopeSend), "U1", "user:502", in); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.TablesSend(ctx, without(writer, policy.ScopeSend), "U1", "user:502", in); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("without the send scope: %v", err)
 	}
 	long := good

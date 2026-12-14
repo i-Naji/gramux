@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // maxTranslated is how many messages one call translates.
@@ -55,7 +56,7 @@ func publicURL(raw string) error {
 
 // LinkPreview returns what Telegram shows under a link. Telegram's servers
 // fetch the page, so the link leaves this machine: it takes the send scope.
-func (s *Service) LinkPreview(ctx context.Context, g Grant, account string, q LinkQuery) (p engine.LinkPreview, err error) {
+func (s *Service) LinkPreview(ctx context.Context, g policy.Grant, account string, q LinkQuery) (p engine.LinkPreview, err error) {
 	c, err := s.enter("link preview", g, account, "")
 	defer func() { c.done(err, "none", p.None) }()
 	if err != nil {
@@ -91,7 +92,7 @@ var language = regexp.MustCompile(`^[a-z]{2,3}(-[A-Za-z]{2,4})?$`)
 
 // Translate translates messages of a chat of the read list, on Telegram's
 // servers. Telegram may keep it for Premium accounts.
-func (s *Service) Translate(ctx context.Context, g Grant, account, chat string, in TranslateRequest) (res Translated, err error) {
+func (s *Service) Translate(ctx context.Context, g policy.Grant, account, chat string, in TranslateRequest) (res Translated, err error) {
 	c, err := s.enter("translate", g, account, chat)
 	defer func() { c.done(err, "chat", chat, "to", in.To, "messages", len(res.Messages)) }()
 	if err != nil {

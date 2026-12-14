@@ -10,9 +10,9 @@ import (
 	"errors"
 	"time"
 
-	"github.com/i-Naji/gramux/internal/actions"
 	"github.com/i-Naji/gramux/internal/approval"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/journal"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 )
 
@@ -118,10 +118,10 @@ func (s *Store) Forget(ctx context.Context, a engine.Account, bot bool, now time
 		approval.Failed, now.Unix(), a.Tenant, a.User, a.User, approval.Pending, approval.Approved, approval.CarryingOut)
 	// The rest of a message that the old user began is not sent as the new one.
 	exec(nil, `UPDATE bot_action SET state = ?, finished_at = ? WHERE tenant = ? AND account = ? AND state = ? AND attempted_at <> 0`,
-		actions.Uncertain, now.Unix(), a.Tenant, a.User, actions.Reserved)
+		journal.Uncertain, now.Unix(), a.Tenant, a.User, journal.Reserved)
 	const its = ` WHERE action_id IN (SELECT id FROM bot_action WHERE tenant = ? AND account = ? AND state = ?)`
-	exec(nil, `UPDATE action_part SET body = ''`+its, a.Tenant, a.User, actions.Uncertain)
-	exec(nil, `DELETE FROM action_part`+its, a.Tenant, a.User, actions.Reserved)
+	exec(nil, `UPDATE action_part SET body = ''`+its, a.Tenant, a.User, journal.Uncertain)
+	exec(nil, `DELETE FROM action_part`+its, a.Tenant, a.User, journal.Reserved)
 	for _, table := range []string{"job_source", "job_record"} {
 		exec(nil, `DELETE FROM `+table+` WHERE job_id IN (SELECT id FROM job WHERE tenant = ? AND account = ?)`, a.Tenant, a.User)
 	}

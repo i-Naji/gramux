@@ -5,17 +5,18 @@ import (
 	"errors"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // ErrUnsupported means this instance cannot do what was asked.
 var ErrUnsupported = errors.New("app: not supported by this instance")
 
 // loginAccount checks that the caller may connect the account.
-func (s *Service) loginAccount(g Grant, account string) (engine.Account, error) {
+func (s *Service) loginAccount(g policy.Grant, account string) (engine.Account, error) {
 	a := engine.Account{Tenant: g.Tenant, User: account}
 	switch {
-	case !g.Can(ScopeAccounts) || !g.account(account):
-		return a, ErrForbidden
+	case !g.Can(policy.ScopeAccounts) || !g.Account(account):
+		return a, policy.ErrForbidden
 	case !s.Accounts[a]:
 		return a, ErrNotFound
 	case s.Login == nil:
@@ -26,7 +27,7 @@ func (s *Service) loginAccount(g Grant, account string) (engine.Account, error) 
 
 // LoginStart begins connecting an account to Telegram and returns the link
 // to show as a QR code.
-func (s *Service) LoginStart(ctx context.Context, g Grant, account string) (engine.LoginState, error) {
+func (s *Service) LoginStart(ctx context.Context, g policy.Grant, account string) (engine.LoginState, error) {
 	a, err := s.loginAccount(g, account)
 	if err != nil {
 		return engine.LoginState{}, err
@@ -36,7 +37,7 @@ func (s *Service) LoginStart(ctx context.Context, g Grant, account string) (engi
 
 // LoginRepair forgets a bot account's paired owner and offers a new pairing
 // link. It is an owner's call, like every login call.
-func (s *Service) LoginRepair(ctx context.Context, g Grant, account string) (engine.LoginState, error) {
+func (s *Service) LoginRepair(ctx context.Context, g policy.Grant, account string) (engine.LoginState, error) {
 	a, err := s.loginAccount(g, account)
 	if err != nil {
 		return engine.LoginState{}, err
@@ -52,7 +53,7 @@ func (s *Service) LoginRepair(ctx context.Context, g Grant, account string) (eng
 }
 
 // LoginStatus reports where an account's login stands.
-func (s *Service) LoginStatus(ctx context.Context, g Grant, account string) (engine.LoginState, error) {
+func (s *Service) LoginStatus(ctx context.Context, g policy.Grant, account string) (engine.LoginState, error) {
 	a, err := s.loginAccount(g, account)
 	if err != nil {
 		return engine.LoginState{}, err
@@ -61,7 +62,7 @@ func (s *Service) LoginStatus(ctx context.Context, g Grant, account string) (eng
 }
 
 // LoginPassword answers two-step verification.
-func (s *Service) LoginPassword(ctx context.Context, g Grant, account, password string) (engine.LoginState, error) {
+func (s *Service) LoginPassword(ctx context.Context, g policy.Grant, account, password string) (engine.LoginState, error) {
 	a, err := s.loginAccount(g, account)
 	if err != nil {
 		return engine.LoginState{}, err
@@ -71,13 +72,13 @@ func (s *Service) LoginPassword(ctx context.Context, g Grant, account, password 
 
 // OpenActions counts the writes of the caller's accounts whose outcome nobody
 // knows, or that were sent in part. They are kept until the owner forgets them.
-func (s *Service) OpenActions(ctx context.Context, g Grant) (n int, err error) {
+func (s *Service) OpenActions(ctx context.Context, g policy.Grant) (n int, err error) {
 	if s.Actions == nil {
 		return 0, nil
 	}
 	all, err := s.Actions.Opens(ctx)
 	for _, o := range all {
-		if o.Tenant == g.Tenant && g.account(o.Account) {
+		if o.Tenant == g.Tenant && g.Account(o.Account) {
 			n++
 		}
 	}

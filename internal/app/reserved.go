@@ -12,6 +12,7 @@ import (
 
 	"github.com/i-Naji/gramux/internal/approval"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // The approval channel is where the owner decides what agents may do: the
@@ -21,7 +22,7 @@ import (
 // itself.
 
 // errReserved is the refusal of a write to the approval channel.
-var errReserved = fmt.Errorf("%w: %w", ErrForbidden, engine.ErrReserved)
+var errReserved = fmt.Errorf("%w: %w", policy.ErrForbidden, engine.ErrReserved)
 
 // everyMessage stands for all messages of a chat, for a write that names none
 // but touches them. No message has the number 0.

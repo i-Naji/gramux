@@ -1,10 +1,11 @@
 package main
 
 import (
-	"github.com/i-Naji/gramux/internal/configfile"
 	"os"
 	"slices"
 	"testing"
+
+	"github.com/i-Naji/gramux/internal/configfile"
 )
 
 func TestWizardUsesSuppliedChoices(t *testing.T) {

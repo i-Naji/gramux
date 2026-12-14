@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/i-Naji/gramux/internal/actions"
+	"github.com/i-Naji/gramux/internal/journal"
 	"github.com/i-Naji/gramux/internal/recovery"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 )
@@ -84,7 +84,7 @@ func Round(ctx context.Context, db *sqlite.DB, keep Retention, now time.Time, lo
 		at := now.Add(-keep).Unix()
 		return at, keep > 0 && at > upgraded
 	}
-	errs := []error{actions.NewStore(db, func() time.Time { return now }).Settle(ctx)}
+	errs := []error{journal.NewStore(db, func() time.Time { return now }).Settle(ctx)}
 	if at, ok := cut(keep.Files); (ok || keep.FilesBytes > 0) && keep.FilesDir != "" {
 		if !ok {
 			at = 0

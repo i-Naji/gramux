@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // MaxSearchText is the longest search, in characters.
@@ -93,7 +94,7 @@ func searchText(text string) error {
 
 // ChatSearch searches one chat of the list on Telegram's servers. Nothing
 // found is kept and nothing is marked as read.
-func (s *Service) ChatSearch(ctx context.Context, g Grant, account, chat string, q SearchQuery) (view SearchView, err error) {
+func (s *Service) ChatSearch(ctx context.Context, g policy.Grant, account, chat string, q SearchQuery) (view SearchView, err error) {
 	c, err := s.enter("chat search", g, account, chat)
 	a := c.a
 	defer func() {
@@ -145,7 +146,7 @@ func (s *Service) ChatSearch(ctx context.Context, g Grant, account, chat string,
 // shows what was found in the chats the grant may read. A message in any
 // other chat is left out without a trace, so a page can come back shorter
 // than its limit, or empty, with a cursor for more.
-func (s *Service) SearchAll(ctx context.Context, g Grant, account string, q GlobalSearch) (view GlobalView, err error) {
+func (s *Service) SearchAll(ctx context.Context, g policy.Grant, account string, q GlobalSearch) (view GlobalView, err error) {
 	c, err := s.enter("search all", g, account, "")
 	g = c.g
 	a := c.a
@@ -157,7 +158,7 @@ func (s *Service) SearchAll(ctx context.Context, g Grant, account string, q Glob
 		return GlobalView{}, err
 	}
 	if len(g.ReadChats) == 0 {
-		return GlobalView{}, ErrForbidden
+		return GlobalView{}, policy.ErrForbidden
 	}
 	switch {
 	case q.Kind != "" && q.Kind != "user" && q.Kind != "group" && q.Kind != "channel":
@@ -191,7 +192,7 @@ func (s *Service) SearchAll(ctx context.Context, g Grant, account string, q Glob
 	found = len(page.Messages)
 	view = GlobalView{Messages: []FoundMessage{}, Next: page.Next}
 	for _, f := range page.Messages {
-		if !g.readable(f.Chat) {
+		if !g.Readable(f.Chat) {
 			continue
 		}
 		view.Messages = append(view.Messages, f)

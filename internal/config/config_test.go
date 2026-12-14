@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 const valid = `{
@@ -43,11 +43,11 @@ func TestATokenIsKnownOnlyByItsHash(t *testing.T) {
 		t.Fatal(err)
 	}
 	g, ok := config.GrantOf(c, "owner-secret")
-	if !ok || g.Name != "owner" || g.Tenant != "home" || !g.Can(app.ScopeDeliver) {
+	if !ok || g.Name != "owner" || g.Tenant != "home" || !g.Can(policy.ScopeDeliver) {
 		t.Fatalf("owner grant: %+v %v", g, ok)
 	}
 	agent, ok := config.GrantOf(c, "agent-secret")
-	if !ok || agent.Can(app.ScopeJoin) || len(agent.Sources) != 1 {
+	if !ok || agent.Can(policy.ScopeJoin) || len(agent.Sources) != 1 {
 		t.Fatalf("agent grant: %+v %v", agent, ok)
 	}
 	for _, wrong := range []string{"", "owner", config.Hash("owner-secret"), "owner-secret "} {
@@ -130,10 +130,10 @@ func TestATokenNamesTheBotsItMayTalkTo(t *testing.T) {
 		t.Fatal(err)
 	}
 	agent, _ := config.GrantOf(c, "agent-secret")
-	if !agent.Can(app.ScopeInteract) || len(agent.Bots) != 2 || agent.Bots[0] != "@shop_bot" {
+	if !agent.Can(policy.ScopeInteract) || len(agent.Bots) != 2 || agent.Bots[0] != "@shop_bot" {
 		t.Errorf("agent grant: %+v", agent)
 	}
-	if owner, _ := config.GrantOf(c, "owner-secret"); owner.Can(app.ScopeInteract) || len(owner.Bots) != 0 {
+	if owner, _ := config.GrantOf(c, "owner-secret"); owner.Can(policy.ScopeInteract) || len(owner.Bots) != 0 {
 		t.Errorf("owner grant: %+v", owner)
 	}
 }

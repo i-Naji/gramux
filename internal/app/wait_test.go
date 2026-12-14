@@ -11,6 +11,7 @@ import (
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/fake"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 func TestAWaitReturnsWhatCameAfterTheGivenMessage(t *testing.T) {
@@ -36,12 +37,12 @@ func TestWaitingNeedsTheReadScopeAndTheChatOnTheList(t *testing.T) {
 	w := newWorld(t)
 	w.svc.Chats = w.eng
 	noScope := reader
-	noScope.Scopes = []string{app.ScopeChats, app.ScopeSend}
+	noScope.Scopes = []string{policy.ScopeChats, policy.ScopeSend}
 	for name, c := range map[string]struct {
-		g    app.Grant
+		g    policy.Grant
 		chat string
 	}{"no read scope": {noScope, "user:501"}, "a chat not listed": {reader, "user:502"}} {
-		if _, err := w.svc.ChatWait(ctx, c.g, "U1", c.chat, app.WaitQuery{}); !errors.Is(err, app.ErrForbidden) {
+		if _, err := w.svc.ChatWait(ctx, c.g, "U1", c.chat, app.WaitQuery{}); !errors.Is(err, policy.ErrForbidden) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -80,7 +81,7 @@ func (s slowReads) Changes(context.Context, engine.Account, string, func(string)
 
 // A wait that began while the access stood brings nothing once it is gone.
 func TestAWaitEndsWithItsAccess(t *testing.T) {
-	g := app.Grant{Name: "spy", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats, app.ScopeRead, app.ScopeOwner}, ReadChats: []string{"user:501"}}
+	g := policy.Grant{Name: "spy", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeChats, policy.ScopeRead, policy.ScopeOwner}, ReadChats: []string{"user:501"}}
 	for name, wait := range map[string]func(w *world, ctx context.Context) (any, error){
 		"chat wait": func(w *world, ctx context.Context) (any, error) {
 			return w.svc.ChatWait(ctx, g, "U1", "user:501", app.WaitQuery{WaitSeconds: 5})

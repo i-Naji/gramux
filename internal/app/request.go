@@ -7,10 +7,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // Where a result goes.
@@ -53,47 +54,6 @@ func (e *InputError) Error() string { return e.Field + ": " + e.Problem }
 
 func bad(field, format string, args ...any) error {
 	return &InputError{Field: field, Problem: fmt.Sprintf(format, args...)}
-}
-
-var (
-	handleRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{3,31}$`)
-	inviteRe = regexp.MustCompile(`^[A-Za-z0-9_-]{4,64}$`)
-)
-
-// ParseSource turns what an owner may write for a channel into the form the
-// engine takes: "@handle" in lower case, or "+invitehash". It accepts
-// "@name", "+hash", and t.me links to a channel or an invite.
-func ParseSource(s string) (string, error) {
-	s = strings.TrimSpace(s)
-	rest := s
-	for _, p := range []string{"https://", "http://"} {
-		rest = strings.TrimPrefix(rest, p)
-	}
-	linked := false
-	for _, host := range []string{"t.me/", "telegram.me/"} {
-		if r, ok := strings.CutPrefix(rest, host); ok {
-			rest, linked = strings.TrimSuffix(r, "/"), true
-		}
-	}
-	switch {
-	case strings.HasPrefix(rest, "+"):
-		if hash := rest[1:]; inviteRe.MatchString(hash) {
-			return "+" + hash, nil
-		}
-	case linked && strings.HasPrefix(rest, "joinchat/"):
-		if hash := strings.TrimPrefix(rest, "joinchat/"); inviteRe.MatchString(hash) {
-			return "+" + hash, nil
-		}
-	case strings.HasPrefix(rest, "@") && !linked:
-		if name := rest[1:]; handleRe.MatchString(name) {
-			return "@" + strings.ToLower(name), nil
-		}
-	case linked:
-		if handleRe.MatchString(rest) {
-			return "@" + strings.ToLower(rest), nil
-		}
-	}
-	return "", fmt.Errorf("%q is not a channel handle or an invite link", s)
 }
 
 // Limits bound a request and the work done for it.
@@ -153,7 +113,7 @@ func (l Limits) normalize(r Request) (Request, error) {
 	seen := map[string]bool{}
 	sources := make([]string, 0, len(r.Sources))
 	for _, s := range r.Sources {
-		ref, err := ParseSource(s)
+		ref, err := policy.ParseSource(s)
 		if err != nil {
 			return r, bad("sources", "%v", err)
 		}

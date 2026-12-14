@@ -10,6 +10,7 @@ import (
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/approval"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 const shopBot = "@shop_bot"
@@ -20,11 +21,11 @@ var bySort = map[string]map[string]write{
 		"send": replies["send"], "send later": replies["send later"], "file": replies["file"], "album": replies["album"], "card": replies["card"],
 		"table": replies["table"], "inline send": replies["inline send"], "poll": inBotChat["poll"], "forward": inBotChat["forward to it"],
 		"scheduled send now": inBotChat["scheduled send now"],
-		"bot send": func(w *world, ctx context.Context, g app.Grant, _ target) error {
+		"bot send": func(w *world, ctx context.Context, g policy.Grant, _ target) error {
 			_, err := w.svc.BotSend(ctx, g, "U1", shopBot, app.BotSend{Text: "hi", WaitSeconds: -1})
 			return err
 		},
-		"bot start": func(w *world, ctx context.Context, g app.Grant, _ target) error {
+		"bot start": func(w *world, ctx context.Context, g policy.Grant, _ target) error {
 			_, err := w.svc.BotSend(ctx, g, "U1", shopBot, app.BotSend{Start: true, WaitSeconds: -1})
 			return err
 		},
@@ -32,7 +33,7 @@ var bySort = map[string]map[string]write{
 	"edit":   {"edit": changes["edit"], "pin": changes["pin"], "unpin": changes["unpin"], "unpin all": wholeChat["unpin all"], "poll close": changes["poll close"]},
 	"delete": {"delete": changes["delete"], "scheduled delete": wholeChat["scheduled delete"]},
 	"react":  {"react": changes["react"], "poll vote": changes["poll vote"]},
-	"press": {"bot press": func(w *world, ctx context.Context, g app.Grant, _ target) error {
+	"press": {"bot press": func(w *world, ctx context.Context, g policy.Grant, _ target) error {
 		ms, err := w.eng.BotMessages(ctx, u1, shopBot, 0, 10)
 		if err != nil {
 			return err
@@ -40,19 +41,19 @@ var bySort = map[string]map[string]write{
 		_, err = w.svc.BotPress(ctx, g, "U1", shopBot, app.BotPress{MessageID: ms[len(ms)-1].ID, Row: 0, Column: 1, Expect: "Help", WaitSeconds: -1})
 		return err
 	}},
-	"join": {"leave": func(w *world, ctx context.Context, g app.Grant, _ target) error {
+	"join": {"leave": func(w *world, ctx context.Context, g policy.Grant, _ target) error {
 		return wholeChat["leave"](w, ctx, g, target{"U1", "chat:601", 0})
-	}, "join": func(w *world, ctx context.Context, g app.Grant, _ target) error {
+	}, "join": func(w *world, ctx context.Context, g policy.Grant, _ target) error {
 		w.svc.Research = w.eng
 		_, err := w.svc.Join(ctx, g, "U1", "@a_channel", false)
 		return err
 	}},
 	"admin": {"block": inBotChat["block"], "rename": inBotChat["contact rename"], "sticker": inBotChat["sticker"],
-		"story": func(w *world, ctx context.Context, g app.Grant, _ target) error {
+		"story": func(w *world, ctx context.Context, g policy.Grant, _ target) error {
 			_, err := w.svc.Admin(ctx, g, "U1", engine.AdminOp{Op: "story_post", Data: "eA==", Name: "a.jpg"})
 			return err
 		},
-		"group": func(w *world, ctx context.Context, g app.Grant, _ target) error {
+		"group": func(w *world, ctx context.Context, g policy.Grant, _ target) error {
 			_, err := w.svc.Admin(ctx, g, "U1", engine.AdminOp{Op: "group_create", Kind: "group", Title: "x"})
 			return err
 		}},
@@ -89,7 +90,7 @@ func TestApproveHoldsEveryWriteOfItsSort(t *testing.T) {
 			t.Run(sort+"/"+name, func(t *testing.T) {
 				w, f, spy, msg := gateWorld(t)
 				g := writing("U1", "user:501", "user:502", "chat:601")
-				g.Scopes = append(g.Scopes, app.ScopeJoin)
+				g.Scopes = append(g.Scopes, policy.ScopeJoin)
 				g.Approve = []string{sort}
 				if err := run(w, w.as(g), g, target{"U1", "user:502", msg}); err != nil {
 					t.Fatalf("asked: %v", err)
@@ -168,7 +169,7 @@ func TestAnUnresolvedApproveChatHoldsTheWrite(t *testing.T) {
 func TestAnAccountWideWriteCannotPassByNamingAChat(t *testing.T) {
 	for _, chat := range []string{"", "user:999"} {
 		w, _, g := approvalWorld(t)
-		g.Scopes = append([]string{app.ScopeAdmin, app.ScopeChats}, g.Scopes...)
+		g.Scopes = append([]string{policy.ScopeAdmin, policy.ScopeChats}, g.Scopes...)
 		g.Approve, g.ApproveChats = []string{"admin"}, []string{"user:501"}
 		res, err := w.svc.Admin(w.as(g), g, "U1", engine.AdminOp{Op: "group_create", Kind: "group", Title: "x", Chat: chat})
 		if chat == "" && res.State != app.PendingApproval || chat != "" && app.Code(err) != "invalid_request" || w.eng.LastAdmin.Op != "" {
@@ -185,7 +186,7 @@ func TestAnAccessCannotWidenTheFolderItGoesBy(t *testing.T) {
 		"make another one":          {Op: "folder_create", Title: " work", Chats: []string{"user:777"}},
 		"give another one its name": {Op: "folder_edit", FolderID: 3, Title: "WORK"},
 	}
-	g := app.Grant{Name: "x", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeAdmin, app.ScopeSend}, SendTo: []string{"folder:Work"}}
+	g := policy.Grant{Name: "x", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeAdmin, policy.ScopeSend}, SendTo: []string{"folder:Work"}}
 	free := g
 	free.SendTo = []string{"user:502"}
 	for name, op := range ops {
@@ -241,7 +242,7 @@ func TestAnAccessCannotMoveAChatIntoTheFolderItGoesBy(t *testing.T) {
 	}{
 		"unmute":    {organizing(engine.Unmute), engine.Folder{Groups: true, ExcludeMuted: true}},
 		"unarchive": {organizing(engine.Unarchive), engine.Folder{Groups: true, ExcludeArchived: true}},
-		"mark": {func(w *world, ctx context.Context, g app.Grant, to target) error {
+		"mark": {func(w *world, ctx context.Context, g policy.Grant, to target) error {
 			_, err := w.svc.ChatMark(ctx, g, to.account, to.chat, app.MarkRequest{As: "unread"})
 			return err
 		}, engine.Folder{Groups: true, ExcludeRead: true}},

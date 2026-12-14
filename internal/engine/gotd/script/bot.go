@@ -3,11 +3,9 @@ package script
 import (
 	"sort"
 
-	"github.com/gotd/td/tgerr"
-
 	"github.com/gotd/td/bin"
 	"github.com/gotd/td/tg"
-
+	"github.com/gotd/td/tgerr"
 	"github.com/i-Naji/gramux/internal/engine/botscript"
 )
 

@@ -9,19 +9,20 @@ import (
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/approval"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
-var admin = app.Grant{Name: "admin", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats, app.ScopeAdmin, app.ScopeSend},
+var admin = policy.Grant{Name: "admin", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeChats, policy.ScopeAdmin, policy.ScopeSend},
 	SendTo: []string{"chat:601", "user:501"}}
 
 func TestAdminNeedsItsScopeAndTheSendList(t *testing.T) {
 	w := sendWorld(t)
 	plain := admin
-	plain.Scopes = []string{app.ScopeChats, app.ScopeSend}
-	if _, err := w.svc.Admin(ctx, plain, "U1", engine.AdminOp{Op: "members", Chat: "chat:601"}); !errors.Is(err, app.ErrForbidden) {
+	plain.Scopes = []string{policy.ScopeChats, policy.ScopeSend}
+	if _, err := w.svc.Admin(ctx, plain, "U1", engine.AdminOp{Op: "members", Chat: "chat:601"}); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("without the admin scope: %v", err)
 	}
-	if _, err := w.svc.Admin(ctx, admin, "U1", engine.AdminOp{Op: "members", Chat: "chat:999"}); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.Admin(ctx, admin, "U1", engine.AdminOp{Op: "members", Chat: "chat:999"}); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("a chat off the send list: %v", err)
 	}
 	res, err := w.svc.Admin(ctx, admin, "U1", engine.AdminOp{Op: "members", Chat: "chat:601"})
@@ -72,7 +73,7 @@ func TestAnAdminWriteCanWaitForTheOwner(t *testing.T) {
 
 func TestForwardCanCopy(t *testing.T) {
 	w := sendWorld(t)
-	g := app.Grant{Name: "f", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats, app.ScopeRead, app.ScopeSend},
+	g := policy.Grant{Name: "f", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeChats, policy.ScopeRead, policy.ScopeSend},
 		ReadChats: []string{"user:501"}, SendTo: []string{"user:502"}}
 	if _, err := w.svc.ChatForward(ctx, g, "U1", "user:502", app.ForwardRequest{From: "user:501", IDs: []int{10}, Copy: true, IdempotencyKey: "c1"}); err != nil {
 		t.Fatal(err)

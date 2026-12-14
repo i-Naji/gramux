@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/gotd/td/telegram/updates"
-
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 )
 

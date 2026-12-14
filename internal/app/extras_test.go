@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/app"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 func extrasWorld(t *testing.T) *world {
@@ -27,19 +28,19 @@ func TestAMessageIsPinnedInASendChat(t *testing.T) {
 	if res, err := w.svc.MessagePin(ctx, sender, "U1", "user:502", 20, app.PinRequest{Unpin: true}); err != nil || res.Done != "unpinned" || w.eng.LastPin != "user:502 20 unpin" {
 		t.Errorf("unpin: %+v %v", res, err)
 	}
-	if _, err := w.svc.MessagePin(ctx, sender, "U1", "user:501", 11, app.PinRequest{}); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.MessagePin(ctx, sender, "U1", "user:501", 11, app.PinRequest{}); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("a chat off the send list: %v", err)
 	}
 	reads := reader
-	reads.Scopes = []string{app.ScopeRead}
-	if _, err := w.svc.MessagePin(ctx, reads, "U1", "user:501", 11, app.PinRequest{}); !errors.Is(err, app.ErrForbidden) {
+	reads.Scopes = []string{policy.ScopeRead}
+	if _, err := w.svc.MessagePin(ctx, reads, "U1", "user:501", 11, app.PinRequest{}); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("without the send scope: %v", err)
 	}
 }
 
 func TestPinnedMessagesAndContextAreReadFromAReadChat(t *testing.T) {
 	w := extrasWorld(t)
-	if _, err := w.svc.MessagePin(ctx, app.Grant{Name: "p", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeSend}, SendTo: []string{"user:501"}}, "U1", "user:501", 9, app.PinRequest{}); err != nil {
+	if _, err := w.svc.MessagePin(ctx, policy.Grant{Name: "p", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeSend}, SendTo: []string{"user:501"}}, "U1", "user:501", 9, app.PinRequest{}); err != nil {
 		t.Fatal(err)
 	}
 	pinned, err := w.svc.PinnedList(ctx, reader, "U1", "user:501")
@@ -60,7 +61,7 @@ func TestPinnedMessagesAndContextAreReadFromAReadChat(t *testing.T) {
 			return err
 		},
 	} {
-		if err := run(); !errors.Is(err, app.ErrForbidden) {
+		if err := run(); !errors.Is(err, policy.ErrForbidden) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -78,7 +79,7 @@ func TestAWaitOnAllChatsKeepsToTheReadList(t *testing.T) {
 	}
 	none := reader
 	none.ReadChats = nil
-	if _, err := w.svc.WaitAll(ctx, none, "U1", app.WaitAllQuery{}); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.WaitAll(ctx, none, "U1", app.WaitAllQuery{}); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("an empty read list: %v", err)
 	}
 }
@@ -110,12 +111,12 @@ func TestAPollIsSentOnceAndVotedOn(t *testing.T) {
 	if _, err := w.svc.PollVote(ctx, sender, "U1", "user:502", 20, app.VoteRequest{Options: []int{0, 0}}); !errors.As(err, &input) || input.Field != "options" {
 		t.Errorf("an answer twice: %v", err)
 	}
-	if _, err := w.svc.PollSend(ctx, sender, "U1", "user:501", in); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.PollSend(ctx, sender, "U1", "user:501", in); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("a poll off the send list: %v", err)
 	}
 }
 
-var organizer = app.Grant{Name: "organizer", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeOrganize}, ReadChats: []string{"user:501", "chat:601"}}
+var organizer = policy.Grant{Name: "organizer", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeOrganize}, ReadChats: []string{"user:501", "chat:601"}}
 
 func TestAChatOnTheReadListIsOrganized(t *testing.T) {
 	w := extrasWorld(t)
@@ -146,10 +147,10 @@ func TestAChatOnTheReadListIsOrganized(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	if _, err := w.svc.ChatOrganize(ctx, organizer, "U1", "user:502", app.OrganizeRequest{Do: "archive"}); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.ChatOrganize(ctx, organizer, "U1", "user:502", app.OrganizeRequest{Do: "archive"}); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("a chat off the read list: %v", err)
 	}
-	if _, err := w.svc.ChatOrganize(ctx, reader, "U1", "user:501", app.OrganizeRequest{Do: "archive"}); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.ChatOrganize(ctx, reader, "U1", "user:501", app.OrganizeRequest{Do: "archive"}); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("without the organize scope: %v", err)
 	}
 }
@@ -164,7 +165,7 @@ func TestAVoiceNoteIsTranscribedWhenTelegramIsDone(t *testing.T) {
 	if n := w.eng.Calls["transcribe"]; n != 2 {
 		t.Errorf("asked Telegram %d times, want 2", n)
 	}
-	if _, err := w.svc.Transcribe(ctx, reader, "U1", "user:502", 20); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.Transcribe(ctx, reader, "U1", "user:502", 20); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("a chat off the read list: %v", err)
 	}
 }

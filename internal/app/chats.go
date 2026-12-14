@@ -4,12 +4,8 @@ import (
 	"context"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
-
-// ScopeChats allows seeing the account's chat list: the names and kinds of
-// its chats and how many messages are unread in each. A chat list says much
-// about a person, so it is a scope of its own.
-const ScopeChats = "chats"
 
 // Pages of the chat list.
 const (
@@ -30,7 +26,7 @@ type ChatQuery struct {
 
 // ChatList returns chats of the account's list with the counts of the
 // whole list.
-func (s *Service) ChatList(ctx context.Context, g Grant, account string, q ChatQuery) (page engine.ChatPage, err error) {
+func (s *Service) ChatList(ctx context.Context, g policy.Grant, account string, q ChatQuery) (page engine.ChatPage, err error) {
 	c, err := s.enter("chat list", g, account, "")
 	a := c.a
 	defer func() {
@@ -53,17 +49,7 @@ func (s *Service) ChatList(ctx context.Context, g Grant, account string, q ChatQ
 		Kind: q.Kind, Unread: q.Unread, Archived: q.Archived, Refresh: q.Refresh, Limit: min(limit, MaxChatPage),
 	})
 	for i := range page.Chats {
-		page.Chats[i].Access = c.g.accessTo(page.Chats[i].ID)
+		page.Chats[i].Access = c.g.AccessTo(page.Chats[i].ID)
 	}
 	return page, err
-}
-
-// accessTo is what the grant allows in a chat beyond seeing it, or nil.
-// The grant has its aliases and folders resolved.
-func (g Grant) accessTo(chat string) *engine.ChatAccess {
-	a := engine.ChatAccess{Read: g.Can(ScopeRead) && g.readable(chat), Send: g.Can(ScopeSend) && g.sendable(chat)}
-	if !a.Read && !a.Send {
-		return nil
-	}
-	return &a
 }

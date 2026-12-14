@@ -1,12 +1,12 @@
 package access
 
 import (
-	"time"
-
-	"github.com/i-Naji/gramux/internal/caps"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/i-Naji/gramux/internal/caps"
 )
 
 func TestProfilesMapToTheNarrowestScopes(t *testing.T) {

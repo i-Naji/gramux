@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/i-Naji/gramux/internal/app"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 func (w *world) tryRegister(t *testing.T) (int, string) {
@@ -83,7 +83,7 @@ func TestNewClientsAreLetInOnlyWhileTheOwnerAllowsIt(t *testing.T) {
 func TestAClientThatWasConnectedIsNotForgotten(t *testing.T) {
 	for name, end := range map[string]func(t *testing.T, w *world){
 		"its access changed": func(t *testing.T, w *world) {
-			w.offer(access("claude", "1", app.ScopeRead), access("reader", "2"))
+			w.offer(access("claude", "1", policy.ScopeRead), access("reader", "2"))
 			if err := w.srv.EndChanged(ctx); err != nil {
 				t.Fatal(err)
 			}

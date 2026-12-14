@@ -16,18 +16,16 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"syscall"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
-
 	"github.com/i-Naji/gramux/internal/access"
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/configfile"
 	"github.com/i-Naji/gramux/internal/version"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // Status is the outcome of a check.
@@ -115,8 +113,8 @@ type Options struct {
 	Getenv func(string) string
 }
 
-// configArg is " --config PATH" for hints, or "" when path is the default.
-func configArg(path string, getenv func(string) string) string {
+// ConfigArg is " --config PATH" for hints, or "" when path is the default.
+func ConfigArg(path string, getenv func(string) string) string {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
@@ -197,11 +195,11 @@ func pick(cfg []config.Token, name string) (config.Token, error) {
 	return config.Token{}, fmt.Errorf("several agents have access (%s); choose one with --access", strings.Join(names, ", "))
 }
 
-// owner finds an owner caller of tenant whose token file is in the tokens
-// directory.
-func owner(path string, tokens []config.Token, tenant string) (config.Token, string) {
+// OwnerToken finds an owner caller that suits wants and whose token file is
+// in the tokens directory, and reads the token.
+func OwnerToken(path string, tokens []config.Token, wants func(config.Token) bool) (config.Token, string) {
 	for _, t := range tokens {
-		if access.IsOwner(t) && t.Tenant == tenant {
+		if access.IsOwner(t) && wants(t) {
 			if st, file, _ := configfile.CheckToken(path, t.Name, t.SHA256); st == configfile.TokenMatches {
 				tok, err := configfile.ReadToken(file)
 				if err == nil {
@@ -221,7 +219,7 @@ func Doctor(ctx context.Context, o Options) []Check {
 	var out []Check
 	add := func(c Check) Check { out = append(out, c); return c }
 	cmd := "gramux"
-	cfgFlag := configArg(o.ConfigPath, o.Getenv)
+	cfgFlag := ConfigArg(o.ConfigPath, o.Getenv)
 
 	cfg, err := config.Load(o.ConfigPath)
 	if err != nil {
@@ -301,7 +299,7 @@ func accountChecks(ctx context.Context, o Options, cfg *config.Config, base stri
 	if tenant == "" && len(cfg.AccountList) > 0 {
 		tenant = cfg.AccountList[0].Tenant
 	}
-	own, token := owner(o.ConfigPath, cfg.Tokens, tenant)
+	own, token := OwnerToken(o.ConfigPath, cfg.Tokens, func(t config.Token) bool { return t.Tenant == tenant })
 	if token == "" {
 		return append(out, Check{Name: "accounts", Status: Skipped, Detail: "no owner token file for tenant " + tenant + "; account state is not checked"})
 	}
@@ -324,7 +322,7 @@ func accountChecks(ctx context.Context, o Options, cfg *config.Config, base stri
 	}
 	if code, err := getJSON(ctx, base+"/admin/stats", token, o.Timeout, &stats); err == nil && code == http.StatusOK && stats.Open > 0 {
 		out = append(out, Check{Name: "open actions", Status: Warn, Detail: fmt.Sprintf("%d writes have an unknown outcome or were sent in part", stats.Open),
-			Next: "gramux action list" + configArg(o.ConfigPath, o.Getenv)})
+			Next: "gramux action list" + ConfigArg(o.ConfigPath, o.Getenv)})
 	}
 	var status struct {
 		Accounts []struct {
@@ -372,7 +370,7 @@ func accountChecks(ctx context.Context, o Options, cfg *config.Config, base stri
 			c.Status, c.Detail = OK, "authorized"
 		default:
 			c.Status, c.Detail = Warn, st.State
-			c.Next = "gramux login --account " + id + configArg(o.ConfigPath, o.Getenv)
+			c.Next = "gramux login --account " + id + ConfigArg(o.ConfigPath, o.Getenv)
 		}
 		out = append(out, c)
 	}
@@ -551,11 +549,6 @@ func Summary(ctx context.Context, path string, timeout time.Duration) (lines []s
 		}
 		add("account    %s/%s: %s, %s mode", a.Tenant, a.ID, auth, mode)
 	}
-	names := make([]string, 0, len(cfg.Tokens))
-	for _, t := range cfg.Tokens {
-		names = append(names, t.Name)
-	}
-	slices.Sort(names)
 	for _, t := range cfg.Tokens {
 		file := "token file missing"
 		st, p, _ := configfile.CheckToken(path, t.Name, t.SHA256)
@@ -575,7 +568,7 @@ func Summary(ctx context.Context, path string, timeout time.Duration) (lines []s
 	h := Probe(ctx, base, "/healthz", timeout)
 	if h.Status != OK {
 		add("service    %s: %s", base, h.Detail)
-		add("next       gramux serve%s", configArg(path, nil))
+		add("next       gramux serve%s", ConfigArg(path, nil))
 		return lines, false
 	}
 	r := Probe(ctx, base, "/readyz", timeout)
@@ -614,7 +607,7 @@ func botChecks(ctx context.Context, o Options, base, token string) []Check {
 			c.Next = "check the token file and the service log; only one process may run a bot token"
 		case !b.Paired:
 			c.Status, c.Detail = Warn, "@"+b.Username+" is connected but has no owner"
-			c.Next = "gramux login --account " + b.Account + configArg(o.ConfigPath, o.Getenv)
+			c.Next = "gramux login --account " + b.Account + ConfigArg(o.ConfigPath, o.Getenv)
 		default:
 			heard := "no update since it connected " + ago(b.Since)
 			if !b.LastUpdate.IsZero() {

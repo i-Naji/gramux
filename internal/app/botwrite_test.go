@@ -7,12 +7,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/i-Naji/gramux/internal/actions"
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/audit"
 	"github.com/i-Naji/gramux/internal/botstore"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/format"
+	"github.com/i-Naji/gramux/internal/journal"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 type fakeBotWriter struct {
@@ -80,8 +81,8 @@ func (f *fakeBotWriter) SetCommands(_ context.Context, _ engine.Account, c []eng
 func (f *fakeBotWriter) BotUsername(engine.Account) string { return "helper_demo_bot" }
 func (f *fakeBotWriter) BotChat(engine.Account) string     { return "user:8000" }
 
-var botAgent = app.Grant{Name: "botagent", Tenant: "T1", Accounts: []string{"U1"},
-	Scopes: []string{app.ScopeChats, app.ScopeRead, app.ScopeSend}, ReadChats: []string{"user:42"}, SendTo: []string{"user:42"}}
+var botAgent = policy.Grant{Name: "botagent", Tenant: "T1", Accounts: []string{"U1"},
+	Scopes: []string{policy.ScopeChats, policy.ScopeRead, policy.ScopeSend}, ReadChats: []string{"user:42"}, SendTo: []string{"user:42"}}
 
 func botWriterWorld(t *testing.T) (*world, *fakeBotWriter) {
 	t.Helper()
@@ -89,7 +90,7 @@ func botWriterWorld(t *testing.T) (*world, *fakeBotWriter) {
 	u1 := engine.Account{Tenant: "T1", User: "U1"}
 	f := &fakeBotWriter{}
 	w.svc.Chats = w.eng
-	w.svc.Actions = actions.NewStore(w.db, w.clk.Now)
+	w.svc.Actions = journal.NewStore(w.db, w.clk.Now)
 	w.svc.Audit = audit.New(w.db, w.clk.Now)
 	w.svc.Bots, w.svc.BotStore, w.svc.BotWriter = map[engine.Account]bool{u1: true}, botstore.New(w.db, w.clk.Now), f
 	return w, f
@@ -153,9 +154,9 @@ func TestTheBotsCommandMenuAndPresses(t *testing.T) {
 		}
 	}
 	reader := botAgent
-	reader.Scopes = []string{app.ScopeChats, app.ScopeRead}
+	reader.Scopes = []string{policy.ScopeChats, policy.ScopeRead}
 	reader.SendTo = nil
-	if _, err := w.svc.BotCommandsSet(ctx, reader, "U1", cmds); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.BotCommandsSet(ctx, reader, "U1", cmds); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("a read-only token set commands: %v", err)
 	}
 	if entries, _ := w.svc.AuditOwn(ctx, botAgent, app.AuditQuery{}); len(entries.Entries) == 0 || entries.Entries[0].Action != "commands set" {
@@ -170,7 +171,7 @@ func TestTheBotsCommandMenuAndPresses(t *testing.T) {
 	if v, _ := w.svc.BotPresses(ctx, botAgent, "U1", "user:42", v.Next, 0); len(v.Presses) != 0 {
 		t.Errorf("after next: %+v", v)
 	}
-	if _, err := w.svc.BotPresses(ctx, botAgent, "U1", "user:7", 0, 0); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.BotPresses(ctx, botAgent, "U1", "user:7", 0, 0); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("presses in a chat outside the grant: %v", err)
 	}
 }
@@ -199,7 +200,7 @@ func TestABotSendsPollsAsItself(t *testing.T) {
 	bot := engine.Account{Tenant: "T1", User: "U1"}
 	w.svc.Bots = map[engine.Account]bool{bot: true}
 	w.svc.BotWriter, w.svc.BotStore = f, botstore.New(w.db, w.clk.Now)
-	g := app.Grant{Name: "b", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeSend}, SendTo: []string{"user:502"}}
+	g := policy.Grant{Name: "b", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeSend}, SendTo: []string{"user:502"}}
 	res, err := w.svc.PollSend(ctx, g, "U1", "user:502", app.PollRequest{Question: "Lunch?", Options: []string{"yes", "no"}, IdempotencyKey: "p1"})
 	if err != nil || res.MessageID == 0 || f.lastText != "Lunch?" || w.eng.SentTo("user:502") != 0 {
 		t.Errorf("a bot's poll: %+v %v %q", res, err, f.lastText)
@@ -231,7 +232,7 @@ func TestBotEventsFollowTheReadList(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	g := app.Grant{Name: "b", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats, app.ScopeRead, app.ScopeSend},
+	g := policy.Grant{Name: "b", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeChats, policy.ScopeRead, policy.ScopeSend},
 		ReadChats: []string{"channel:700", "user:42"}, SendTo: []string{"channel:700"}}
 	v, err := w.svc.BotEvents(ctx, g, "U1", 0, 0)
 	if err != nil || len(v.Events) != 2 || v.Events[1].Chat != "channel:700" || v.Next != 3 {

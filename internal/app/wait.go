@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"time"
+
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // Waits for new messages in a chat, in seconds. The longest stays inside
@@ -31,7 +33,7 @@ type WaitView struct {
 // ChatWait waits until a chat of the read list has a message newer than
 // AfterID, or the wait is over. It ends as soon as the account's updates
 // bring one; it sends nothing and marks nothing as read.
-func (s *Service) ChatWait(ctx context.Context, g Grant, account, chat string, q WaitQuery) (view WaitView, err error) {
+func (s *Service) ChatWait(ctx context.Context, g policy.Grant, account, chat string, q WaitQuery) (view WaitView, err error) {
 	c, err := s.enter("chat wait", g, account, chat)
 	a := c.a
 	defer func() {

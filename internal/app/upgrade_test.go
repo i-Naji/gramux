@@ -13,6 +13,7 @@ import (
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/jobs"
 	"github.com/i-Naji/gramux/internal/oauth"
+	"github.com/i-Naji/gramux/internal/policy"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 	"github.com/i-Naji/gramux/internal/store/sqlite/sqlitetest"
 	"github.com/i-Naji/gramux/internal/testkit"
@@ -99,7 +100,7 @@ func TestWhatWasAskedBeforeAnUpgradeIsNotDoneAfterIt(t *testing.T) {
 		t.Errorf("the finished job's result: %+v %v", r, err)
 	}
 
-	clients := &oauth.Server{DB: w.db, Now: testkit.NewClock().Now, Accesses: func() []app.Principal { return nil }}
+	clients := &oauth.Server{DB: w.db, Now: testkit.NewClock().Now, Accesses: func() []policy.Principal { return nil }}
 	if list, err := clients.Clients(ctx); err != nil || len(list) == 0 {
 		t.Errorf("the clients: %+v %v", list, err)
 	}

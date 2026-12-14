@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/gotd/td/tg"
-
 	"github.com/i-Naji/gramux/internal/engine"
 )
 
@@ -46,4 +45,19 @@ func schedule(req interface {
 	if !o.At.IsZero() {
 		req.SetScheduleDate(int(o.At.Unix()))
 	}
+}
+
+// Send posts to Saved Messages under the caller's stored identifier.
+func (e *Engine) Send(ctx context.Context, a engine.Account, id int64, text string) (int, error) {
+	c, err := e.client(ctx, a)
+	if err != nil {
+		return 0, err
+	}
+	res, err := c.API.MessagesSendMessage(ctx, &tg.MessagesSendMessageRequest{
+		Peer: &tg.InputPeerSelf{}, Message: text, RandomID: id,
+	})
+	if err != nil {
+		return 0, sendErr(err)
+	}
+	return sent(res, id)
 }

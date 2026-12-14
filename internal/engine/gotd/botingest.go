@@ -9,7 +9,6 @@ import (
 
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
-
 	"github.com/i-Naji/gramux/internal/botstore"
 	"github.com/i-Naji/gramux/internal/chats"
 	"github.com/i-Naji/gramux/internal/engine"
@@ -95,7 +94,7 @@ func (b botIngest) keep(ctx context.Context, u tg.UpdatesClass) error {
 				return err // a stranger writing to the bot in private
 			}
 		}
-		item := botstore.Incoming{Chat: chatRef(kind, id), Kind: kind, Msg: cm}
+		item := botstore.Incoming{Chat: chatID(kind, id), Kind: kind, Msg: cm}
 		if ch := ents.describe(peer); ch != nil {
 			item.Kind, item.Title, item.Username = ch.Kind, ch.Title, ch.Username
 		}
@@ -135,16 +134,16 @@ func (b botIngest) keep(ctx context.Context, u tg.UpdatesClass) error {
 				event(botstore.Event{Kind: "inline_query", Data: v.Query, QueryID: id, Once: id}, v.UserID)
 			}
 		case *tg.UpdateChannelParticipant:
-			event(botstore.Event{Kind: memberChange(v.PrevParticipant == nil, v.NewParticipant == nil), Chat: chatRef(chats.Channel, v.ChannelID), Once: numbered(v.Date, v.Qts)}, v.UserID)
+			event(botstore.Event{Kind: memberChange(v.PrevParticipant == nil, v.NewParticipant == nil), Chat: chatID(chats.Channel, v.ChannelID), Once: numbered(v.Date, v.Qts)}, v.UserID)
 		case *tg.UpdateChatParticipant:
-			event(botstore.Event{Kind: memberChange(v.PrevParticipant == nil, v.NewParticipant == nil), Chat: chatRef(chats.Group, v.ChatID), Once: numbered(v.Date, v.Qts)}, v.UserID)
+			event(botstore.Event{Kind: memberChange(v.PrevParticipant == nil, v.NewParticipant == nil), Chat: chatID(chats.Group, v.ChatID), Once: numbered(v.Date, v.Qts)}, v.UserID)
 		case *tg.UpdateBotChatInviteRequester:
 			kind, id := space(v.Peer)
-			event(botstore.Event{Kind: "join_request", Chat: chatRef(kind, id), Data: v.About, Once: numbered(v.Date, v.Qts)}, v.UserID)
+			event(botstore.Event{Kind: "join_request", Chat: chatID(kind, id), Data: v.About, Once: numbered(v.Date, v.Qts)}, v.UserID)
 		case *tg.UpdateDeleteMessages:
 			batch = append(batch, botstore.Item{Deleted: &botstore.Deletion{IDs: v.Messages}})
 		case *tg.UpdateDeleteChannelMessages:
-			batch = append(batch, botstore.Item{Deleted: &botstore.Deletion{Chat: chatRef(chats.Channel, v.ChannelID), IDs: v.Messages}})
+			batch = append(batch, botstore.Item{Deleted: &botstore.Deletion{Chat: chatID(chats.Channel, v.ChannelID), IDs: v.Messages}})
 		}
 		if err != nil {
 			return err
@@ -166,12 +165,6 @@ func (b botIngest) keep(ctx context.Context, u tg.UpdatesClass) error {
 // and its own number.
 func numbered(date, number int) string { return strconv.Itoa(date) + "/" + strconv.Itoa(number) }
 
-// chatRef is the chat id of a kind and number, as the chat list names it.
-func chatRef(kind string, id int64) string {
-	prefix := map[string]string{chats.User: "user:", chats.Group: "chat:", chats.Channel: "channel:"}[kind]
-	return prefix + strconv.FormatInt(id, 10)
-}
-
 // press is a button press from someone allowed to drive the bot. ok is false for
 // one from anyone else, which is not kept.
 func (b botIngest) press(ctx context.Context, ents entities, q *tg.UpdateBotCallbackQuery) (item botstore.Item, ok bool, err error) {
@@ -179,7 +172,7 @@ func (b botIngest) press(ctx context.Context, ents entities, q *tg.UpdateBotCall
 		return item, false, err
 	}
 	kind, id := space(q.Peer)
-	p := &botstore.Press{Chat: chatRef(kind, id), Message: q.MsgID, FromID: "user:" + strconv.FormatInt(q.UserID, 10), Data: string(q.Data),
+	p := &botstore.Press{Chat: chatID(kind, id), Message: q.MsgID, FromID: "user:" + strconv.FormatInt(q.UserID, 10), Data: string(q.Data),
 		Once: strconv.FormatInt(q.QueryID, 10)}
 	if u, found := ents.users[q.UserID]; found {
 		p.From = strings.TrimSpace(u.FirstName + " " + u.LastName)

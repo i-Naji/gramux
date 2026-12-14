@@ -8,13 +8,14 @@ import (
 
 	"github.com/i-Naji/gramux/internal/caps"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // spend counts a write against the account's and the caller's caps. The
 // write is made only when it returns no error; release gives the place
 // back when the write was not made after all. action is its id in the journal,
 // or "": one that is counted already is not counted again.
-func (s *Service) spend(ctx context.Context, g Grant, a engine.Account, class, target string, n int, action string) (release func(), err error) {
+func (s *Service) spend(ctx context.Context, g policy.Grant, a engine.Account, class, target string, n int, action string) (release func(), err error) {
 	limits := s.AccountCaps[a]
 	if s.Caps == nil || limits.None() && g.Caps.None() {
 		return func() {}, nil
@@ -24,7 +25,7 @@ func (s *Service) spend(ctx context.Context, g Grant, a engine.Account, class, t
 	return s.Caps.Reserve(ctx, sp, limits, g.Caps)
 }
 
-func (s *Service) spent(ctx context.Context, g Grant, a engine.Account, class, target string) caps.Spend {
+func (s *Service) spent(ctx context.Context, g policy.Grant, a engine.Account, class, target string) caps.Spend {
 	return caps.Spend{Tenant: a.Tenant, Account: a.User, Caller: g.Name, Class: class, Target: target,
 		Known: target != "" && target == s.ownChat(ctx, a)}
 }
@@ -41,7 +42,7 @@ func (s *Service) arrived(ctx context.Context, c *call) error {
 
 // ownChat is the account's own chat, or a bot's owner, when it is known.
 func (s *Service) ownChat(ctx context.Context, a engine.Account) string {
-	if v, ok := s.aliases.Load(aliasKey{a, Me}); ok && !s.Bots[a] {
+	if v, ok := s.aliases.Load(aliasKey{a, policy.Me}); ok && !s.Bots[a] {
 		return v
 	}
 	if s.Bots[a] {
@@ -87,10 +88,10 @@ type UsageView struct {
 
 // Usage reports the caps that apply to the caller's writes on an account:
 // the account's own, shared with every caller, and the caller's.
-func (s *Service) Usage(ctx context.Context, g Grant, account string) (view UsageView, err error) {
+func (s *Service) Usage(ctx context.Context, g policy.Grant, account string) (view UsageView, err error) {
 	a := engine.Account{Tenant: g.Tenant, User: account}
-	if !g.account(account) || !s.Accounts[a] {
-		return UsageView{}, ErrForbidden
+	if !g.Account(account) || !s.Accounts[a] {
+		return UsageView{}, policy.ErrForbidden
 	}
 	view = UsageView{Account: account, Caps: []caps.Use{}}
 	if s.Caps == nil {

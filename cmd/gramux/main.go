@@ -8,8 +8,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log/slog"
-	neturl "net/url"
 	"os"
 	"os/signal"
 	"runtime"
@@ -18,14 +16,13 @@ import (
 	"syscall"
 	"time"
 
-	"golang.org/x/term"
-
 	"github.com/i-Naji/gramux/internal/clients"
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/configfile"
 	"github.com/i-Naji/gramux/internal/diag"
 	"github.com/i-Naji/gramux/internal/pdftext"
 	"github.com/i-Naji/gramux/internal/version"
+	"golang.org/x/term"
 )
 
 const usage = `Connect your agent to Telegram.
@@ -442,14 +439,6 @@ func (c *cli) configPath(flag string) (string, error) {
 	return configfile.Resolve(flag, c.getenv)
 }
 
-// configArg is " --config PATH" unless path is the default.
-func (c *cli) configArg(path string) string {
-	if def, err := configfile.DefaultPath(c.getenv); err == nil && def == path {
-		return ""
-	}
-	return " --config " + configfile.Quote(path)
-}
-
 // loadConfig loads the configuration, explaining a missing one.
 func (c *cli) loadConfig(flag string) (*config.Config, string, error) {
 	path, err := c.configPath(flag)
@@ -458,7 +447,7 @@ func (c *cli) loadConfig(flag string) (*config.Config, string, error) {
 	}
 	cfg, err := config.Load(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, path, fmt.Errorf("no configuration at %s; run gramux setup%s, or pass --config FILE", path, c.configArg(path))
+		return nil, path, fmt.Errorf("no configuration at %s; run gramux setup%s, or pass --config FILE", path, diag.ConfigArg(path, c.getenv))
 	}
 	return cfg, path, err
 }
@@ -496,103 +485,9 @@ func (c *cli) notServing(ctx context.Context, cfg *config.Config, file string) e
 			}
 			how = fmt.Sprintf("process %d has this configuration's database: stop it first, with Ctrl-C in its terminal or with %s", pid, kill)
 		}
-		return fmt.Errorf("a service already answers at %s; %s, or check it with gramux status%s", base, how, c.configArg(file))
+		return fmt.Errorf("a service already answers at %s; %s, or check it with gramux status%s", base, how, diag.ConfigArg(file, c.getenv))
 	}
 	return nil
-}
-
-func (c *cli) serveCmd(ctx context.Context, args []string) error {
-	fs := c.flags("serve", c.out)
-	path := fs.String("config", "", "configuration file")
-	format := fs.String("log-format", "text", "log format: text or json")
-	level := fs.String("log-level", "info", "log level: debug, info, warn or error")
-	if done, err := parse(fs, args); done {
-		return err
-	}
-	var lv slog.Level
-	if err := lv.UnmarshalText([]byte(*level)); err != nil {
-		return fmt.Errorf("--log-level %q: want debug, info, warn or error", *level)
-	}
-	opts := &slog.HandlerOptions{Level: lv}
-	var h slog.Handler
-	switch *format {
-	case "text":
-		h = slog.NewTextHandler(c.errOut, opts)
-	case "json":
-		h = slog.NewJSONHandler(c.errOut, opts)
-	default:
-		return fmt.Errorf("--log-format %q: want text or json", *format)
-	}
-	cfg, file, err := c.loadConfig(*path)
-	if err != nil {
-		return err
-	}
-	if err := c.notServing(ctx, cfg, file); err != nil {
-		return err
-	}
-	return serve(ctx, cfg, c.getenv, slog.New(h), nil)
-}
-
-func (c *cli) loginCmd(ctx context.Context, args []string) error {
-	fs := c.flags("login", c.out)
-	path := fs.String("config", "", "configuration file; supplies the address and the owner token file")
-	url := fs.String("url", "", "address of the running service (default from the configuration, else http://127.0.0.1:8787)")
-	account := fs.String("account", "", "account id, as in the configuration")
-	tokenFile := fs.String("token-file", "", "file holding a token with the accounts scope")
-	repair := fs.Bool("repair", false, "bot accounts: forget the paired owner and pair again")
-	if done, err := parse(fs, args); done {
-		return err
-	}
-	if *account == "" {
-		return errors.New("login needs --account ID")
-	}
-	token, err := c.tokenFrom(*tokenFile)
-	if err != nil {
-		return err
-	}
-	base := *url
-	// The configuration supplies what was not given.
-	if file, err := c.configPath(*path); err == nil {
-		if cfg, err := config.Load(file); err == nil {
-			if base == "" {
-				base = diag.BaseURL(cfg.Listen)
-			}
-			if token == "" {
-				token = ownerToken(file, cfg, *account)
-			}
-		} else if *path != "" {
-			return err
-		}
-	}
-	if base == "" {
-		base = "http://127.0.0.1:8787"
-	}
-	if token == "" {
-		return errors.New("login needs an owner token: --token-file FILE, GRAMUX_TOKEN, or an owner token file from gramux setup")
-	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-	defer cancel()
-	return login(ctx, loginOptions{
-		URL: base, Account: *account, Token: token, Poll: 2 * time.Second, Out: c.out, Password: askPassword(c.out), Repair: *repair,
-	})
-}
-
-func (c *cli) importCmd(ctx context.Context, args []string) error {
-	// import keeps its own flags; the configuration defaults like the rest.
-	has := false
-	for _, a := range args {
-		if a == "--config" || a == "-config" || strings.HasPrefix(a, "--config=") || strings.HasPrefix(a, "-config=") {
-			has = true
-		}
-	}
-	if !has && !containsHelp(args) {
-		path, err := c.configPath("")
-		if err != nil {
-			return err
-		}
-		args = append([]string{"--config", path}, args...)
-	}
-	return c.importSession(ctx, args)
 }
 
 func containsHelp(args []string) bool {
@@ -602,37 +497,4 @@ func containsHelp(args []string) bool {
 		}
 	}
 	return false
-}
-
-func (c *cli) bridgeCmd(ctx context.Context, args []string) error {
-	fs := c.flags("mcp", c.errOut) // stdout carries the protocol
-	url := fs.String("url", "http://127.0.0.1:8787/mcp", "the running service's MCP endpoint")
-	tokenFile := fs.String("token-file", "", "file holding the caller token")
-	account := fs.String("account", "", "keep the agent to this account; otherwise multi-account calls must name one")
-	tools := fs.String("tools", "", "sets and names of the tools to offer, such as core,bots or all; the everyday ones by default")
-	if done, err := parse(fs, args); done {
-		return err
-	}
-	to, err := neturl.Parse(*url)
-	if err != nil {
-		return err
-	}
-	if to.Scheme != "http" && to.Scheme != "https" {
-		return fmt.Errorf("--url %q: want an http:// or https:// address", *url)
-	}
-	q := to.Query()
-	for name, v := range map[string]string{"tools": *tools, "account": *account} {
-		if v != "" {
-			q.Set(name, v)
-		}
-	}
-	to.RawQuery = q.Encode()
-	token, err := c.tokenFrom(*tokenFile)
-	if err != nil {
-		return err
-	}
-	if token == "" {
-		return errors.New("mcp needs a token: --token-file FILE, GRAMUX_TOKEN or TELEGRAM_SERVICE_TOKEN")
-	}
-	return bridge(ctx, c.in, c.out, to.String(), token)
 }

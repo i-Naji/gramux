@@ -13,6 +13,7 @@ import (
 
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/format"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // What the owner is shown of a write. They decide by it, so it has everything
@@ -200,15 +201,15 @@ const maxNamed = 5
 // readsAll reports whether the caller may read every chat that the call is
 // about.
 func (c *call) readsAll() bool {
-	if !c.g.Can(ScopeRead) {
+	if !c.g.Can(policy.ScopeRead) {
 		return false
 	}
 	for _, t := range c.touched {
-		if t.chat != "" && !c.g.readable(t.chat) {
+		if t.chat != "" && !c.g.Readable(t.chat) {
 			return false
 		}
 	}
-	return c.target == "" || c.bot != "" || c.g.readable(c.target)
+	return c.target == "" || c.bot != "" || c.g.Readable(c.target)
 }
 
 // surroundings tells what the numbers of a request stand for: the names of its

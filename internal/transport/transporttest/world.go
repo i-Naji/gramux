@@ -6,8 +6,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"github.com/i-Naji/gramux/internal/actions"
-	"github.com/i-Naji/gramux/internal/audit"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -15,14 +13,17 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/app"
+	"github.com/i-Naji/gramux/internal/audit"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/fake"
 	"github.com/i-Naji/gramux/internal/fixture"
 	"github.com/i-Naji/gramux/internal/jobs"
+	"github.com/i-Naji/gramux/internal/journal"
 	"github.com/i-Naji/gramux/internal/outbox"
+	"github.com/i-Naji/gramux/internal/policy"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
-	httpapi "github.com/i-Naji/gramux/internal/transport/admin"
-	mcpapi "github.com/i-Naji/gramux/internal/transport/mcp"
+	"github.com/i-Naji/gramux/internal/transport/httpapi"
+	"github.com/i-Naji/gramux/internal/transport/mcpapi"
 )
 
 // Tokens of the three callers every test world has.
@@ -38,7 +39,7 @@ const (
 	ChatsToken = "chats-token"
 )
 
-var all = []string{app.ScopeResearch, app.ScopeJoin, app.ScopeDeliver, app.ScopeEvidence, app.ScopeAccounts, app.ScopeChats, app.ScopeRead, app.ScopeFiles, app.ScopeSend, app.ScopeMark, app.ScopeDelete, app.ScopeContacts, app.ScopeOrganize}
+var all = []string{policy.ScopeResearch, policy.ScopeJoin, policy.ScopeDeliver, policy.ScopeEvidence, policy.ScopeAccounts, policy.ScopeChats, policy.ScopeRead, policy.ScopeFiles, policy.ScopeSend, policy.ScopeMark, policy.ScopeDelete, policy.ScopeContacts, policy.ScopeOrganize}
 
 // World is one running instance.
 type World struct {
@@ -55,35 +56,35 @@ type World struct {
 }
 
 // Grants maps each test token to its grant.
-type Grants map[string]app.Grant
+type Grants map[string]policy.Grant
 
-var _ app.Authority = Grants{}
+var _ policy.Authority = Grants{}
 
 // Credential is the credential of a test token.
 func Credential(token string) string {
 	return fmt.Sprintf("t:%x", sha256.Sum256([]byte(token)))
 }
 
-// Authenticate implements app.Authority.
-func (g Grants) Authenticate(token string) (app.Principal, error) {
+// Authenticate implements policy.Authority.
+func (g Grants) Authenticate(token string) (policy.Principal, error) {
 	grant, ok := g[token]
 	if !ok {
-		return app.Principal{}, app.ErrUnknownToken
+		return policy.Principal{}, policy.ErrUnknownToken
 	}
-	return app.Principal{Tenant: grant.Tenant, Access: grant.Name, Credential: Credential(token), Expires: grant.Expires, Grant: grant}, nil
+	return policy.Principal{Tenant: grant.Tenant, Access: grant.Name, Credential: Credential(token), Expires: grant.Expires, Grant: grant}, nil
 }
 
-// Current implements app.Authority.
-func (g Grants) Current(_ context.Context, tenant, credential string) (app.Grant, error) {
+// Current implements policy.Authority.
+func (g Grants) Current(_ context.Context, tenant, credential string) (policy.Grant, error) {
 	for token, grant := range g {
 		if Credential(token) == credential && grant.Tenant == tenant {
 			if !grant.Expires.IsZero() && !time.Now().Before(grant.Expires) {
-				return app.Grant{}, &app.ExpiredError{At: grant.Expires}
+				return policy.Grant{}, &policy.ExpiredError{At: grant.Expires}
 			}
 			return grant, nil
 		}
 	}
-	return app.Grant{}, app.ErrUnknownToken
+	return policy.Grant{}, policy.ErrUnknownToken
 }
 
 // New starts an instance on the pinned fixture.
@@ -108,7 +109,7 @@ func NewTimed(t testing.TB, writeTimeout time.Duration) *World {
 	w.Service = &app.Service{
 		Jobs: store, Limits: limits, Now: now, Login: w.Engine, Research: w.Engine, Chats: w.Engine,
 		FilesDir: filepath.Join(t.TempDir(), "files"),
-		Actions:  actions.NewStore(db, now),
+		Actions:  journal.NewStore(db, now),
 		Audit:    audit.New(db, now),
 		Pause:    func(context.Context, time.Duration) error { return nil },
 		Accounts: map[engine.Account]bool{{Tenant: "T1", User: "U1"}: true, {Tenant: "T2", User: "U2"}: true},
@@ -120,12 +121,12 @@ func NewTimed(t testing.TB, writeTimeout time.Duration) *World {
 	}
 	grants := Grants{
 		OwnerToken:  {Name: "owner", Tenant: "T1", Accounts: []string{"U1"}, Scopes: all, ReadChats: []string{"user:501"}, SendTo: []string{"user:502"}},
-		AgentToken:  {Name: "agent", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeResearch}},
+		AgentToken:  {Name: "agent", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeResearch}},
 		OtherToken:  {Name: "other", Tenant: "T2", Accounts: []string{"U2"}, Scopes: all},
-		ChatsToken:  {Name: "chats", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats}},
-		SenderToken: {Name: "sender", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeSend}, SendTo: []string{"user:502"}},
+		ChatsToken:  {Name: "chats", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeChats}},
+		SenderToken: {Name: "sender", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeSend}, SendTo: []string{"user:502"}},
 		TalkerToken: {Name: "talker", Tenant: "T1", Accounts: []string{"U1"},
-			Scopes: []string{app.ScopeInteract}, Bots: []string{"@shop_bot"}},
+			Scopes: []string{policy.ScopeInteract}, Bots: []string{"@shop_bot"}},
 	}
 	w.Grants = grants
 	w.Service.Authority = grants

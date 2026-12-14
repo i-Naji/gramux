@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // Sizes of an export.
@@ -49,7 +50,7 @@ type Exported struct {
 
 // ChatExport writes messages of a chat of the read list to a file in the
 // files folder, page by page, so a long chat is never whole in memory.
-func (s *Service) ChatExport(ctx context.Context, g Grant, account, chat string, in ExportRequest) (out Exported, err error) {
+func (s *Service) ChatExport(ctx context.Context, g policy.Grant, account, chat string, in ExportRequest) (out Exported, err error) {
 	c, err := s.enter("chat export", g, account, chat)
 	defer func() {
 		c.done(err, "chat", chat, "messages", out.Messages, "complete", out.Complete, "stopped", out.Stopped)
@@ -57,8 +58,8 @@ func (s *Service) ChatExport(ctx context.Context, g Grant, account, chat string,
 	if err != nil {
 		return Exported{}, err
 	}
-	if !g.Can(ScopeRead) {
-		return Exported{}, ErrForbidden
+	if !g.Can(policy.ScopeRead) {
+		return Exported{}, policy.ErrForbidden
 	}
 	switch {
 	case in.BeforeID < 0:

@@ -6,17 +6,15 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // A grant's chat lists may name a Telegram folder, "folder:Work", which
 // stands for the chats in that folder now: the folder is read again at most
 // every folderTTL, so a chat moved in or out counts within a minute. A
 // folder that cannot be read, or is not there, stands for no chat.
-
-const folderPrefix = "folder:"
 
 // folderTTL is how long a folder's chats are taken as known.
 const folderTTL = time.Minute
@@ -25,12 +23,6 @@ const folderTTL = time.Minute
 // again. What the owner changed in it meanwhile is not known.
 const folderGrace = 5 * time.Minute
 
-// IsFolder reports whether a list entry names a folder by its title.
-func IsFolder(c string) bool {
-	name, ok := strings.CutPrefix(c, folderPrefix)
-	return ok && strings.TrimSpace(name) != "" && utf8.RuneCountInString(name) <= 64 && !strings.ContainsAny(name, ",\r\n\t")
-}
-
 // folderMembers is what a folder stood for when it was last read.
 type folderMembers struct {
 	chats   []string
@@ -38,24 +30,13 @@ type folderMembers struct {
 	problem string
 }
 
-// Folders are the folders on the grant's chat lists, in lower case.
-func (g Grant) Folders() []string {
-	var out []string
-	for _, c := range append(append(slices.Clone(g.ReadChats), g.SendTo...), g.ApproveChats...) {
-		if IsFolder(c) && !slices.Contains(out, aliasKeyOf(c)) {
-			out = append(out, aliasKeyOf(c))
-		}
-	}
-	return out
-}
-
 // ResolveFolders reads again the folders on the grant's lists that are not
 // fresh for the account. The transport calls it before a call, like
 // ResolveChat for aliases.
-func (s *Service) ResolveFolders(ctx context.Context, g Grant, account string) {
+func (s *Service) ResolveFolders(ctx context.Context, g policy.Grant, account string) {
 	a := engine.Account{Tenant: g.Tenant, User: account}
 	names := g.Folders()
-	if len(names) == 0 || !g.account(account) || !s.Accounts[a] {
+	if len(names) == 0 || !g.Account(account) || !s.Accounts[a] {
 		return
 	}
 	now := s.now()
@@ -91,7 +72,7 @@ func (s *Service) ResolveFolders(ctx context.Context, g Grant, account string) {
 		return
 	}
 	for _, name := range stale {
-		title := strings.TrimPrefix(name, folderPrefix)
+		title := strings.TrimPrefix(name, policy.FolderPrefix)
 		i := slices.IndexFunc(list, func(f engine.Folder) bool { return folderTitle(f.Title) == folderTitle(title) })
 		if i < 0 {
 			var titles []string
@@ -158,16 +139,16 @@ func (s *Service) now() time.Time {
 // foldersInUse are the titles of the folders that any access goes by on an
 // account, as they are compared: who can change one of them decides what those
 // accesses may do.
-func (s *Service) foldersInUse(g Grant, a engine.Account) map[string]bool {
-	grants := []Grant{g}
+func (s *Service) foldersInUse(g policy.Grant, a engine.Account) map[string]bool {
+	grants := []policy.Grant{g}
 	if s.Accesses != nil {
 		grants = append(grants, s.Accesses()...)
 	}
 	titles := map[string]bool{}
 	for _, g := range grants {
-		if g.Tenant == a.Tenant && g.account(a.User) {
+		if g.Tenant == a.Tenant && g.Account(a.User) {
 			for _, name := range g.Folders() {
-				titles[folderTitle(strings.TrimPrefix(name, folderPrefix))] = true
+				titles[folderTitle(strings.TrimPrefix(name, policy.FolderPrefix))] = true
 			}
 		}
 	}
@@ -179,7 +160,7 @@ func folderTitle(title string) string { return strings.ToLower(strings.TrimSpace
 
 // checkFolder refuses a change to a folder that an access goes by, and one that
 // gives a folder such a title.
-func (s *Service) checkFolder(ctx context.Context, g Grant, a engine.Account, op engine.AdminOp) error {
+func (s *Service) checkFolder(ctx context.Context, g policy.Grant, a engine.Account, op engine.AdminOp) error {
 	inUse := s.foldersInUse(g, a)
 	if len(inUse) == 0 {
 		return nil
@@ -214,7 +195,7 @@ func (s *Service) checkFolder(ctx context.Context, g Grant, a engine.Account, op
 // checkKinds refuses a step that moves chats into or out of a folder that an
 // access goes by: one that takes in chats by kind, and leaves out those that by
 // tells, such as the muted ones.
-func (s *Service) checkKinds(ctx context.Context, g Grant, a engine.Account, by func(engine.Folder) bool) error {
+func (s *Service) checkKinds(ctx context.Context, g policy.Grant, a engine.Account, by func(engine.Folder) bool) error {
 	inUse := s.foldersInUse(g, a)
 	reader, ok := s.Chats.(engine.Folders)
 	if len(inUse) == 0 || !ok {
@@ -235,11 +216,11 @@ func (s *Service) checkKinds(ctx context.Context, g Grant, a engine.Account, by 
 	return nil
 }
 
-var errFolder = fmt.Errorf("%w: an access goes by that folder", ErrForbidden)
+var errFolder = fmt.Errorf("%w: an access goes by that folder", policy.ErrForbidden)
 
 // folderChats is what a folder on the grant's lists stands for now.
 func (s *Service) folderChats(a engine.Account, entry string) (folderMembers, bool) {
-	v, ok := s.folders.Load(aliasKey{a, aliasKeyOf(entry)})
+	v, ok := s.folders.Load(aliasKey{a, policy.AliasKey(entry)})
 	if !ok {
 		return folderMembers{}, false
 	}

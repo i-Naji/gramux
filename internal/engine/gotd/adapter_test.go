@@ -7,13 +7,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gotd/td/tg"
+	"github.com/gotd/td/tgerr"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/gotd"
 	"github.com/i-Naji/gramux/internal/engine/gotd/script"
 	"github.com/i-Naji/gramux/internal/fixture"
-
-	"github.com/gotd/td/tg"
-	"github.com/gotd/td/tgerr"
 )
 
 var (

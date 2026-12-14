@@ -17,6 +17,7 @@ import (
 	"github.com/i-Naji/gramux/internal/engine/fake"
 	"github.com/i-Naji/gramux/internal/jobs"
 	"github.com/i-Naji/gramux/internal/outbox"
+	"github.com/i-Naji/gramux/internal/policy"
 	"github.com/i-Naji/gramux/internal/testkit"
 )
 
@@ -41,40 +42,40 @@ func approvalsAudited(t *testing.T, w *world) []string {
 // long as it is allowed the same: not for a name that was given again.
 func TestARevokedAccessCannotBeApproved(t *testing.T) {
 	const token = "first"
-	ends := map[string]func(w *world, g app.Grant){
-		"revoked": func(w *world, _ app.Grant) { w.auth.revoke("t:" + token) },
-		"made again with the same name and permissions": func(w *world, g app.Grant) {
+	ends := map[string]func(w *world, g policy.Grant){
+		"revoked": func(w *world, _ policy.Grant) { w.auth.revoke("t:" + token) },
+		"made again with the same name and permissions": func(w *world, g policy.Grant) {
 			w.auth.revoke("t:" + token)
 			w.login("second", g)
 		},
-		"allowed more": func(w *world, g app.Grant) {
+		"allowed more": func(w *world, g policy.Grant) {
 			g.SendTo = append([]string{"user:501"}, g.SendTo...)
 			w.login(token, g)
 		},
-		"expired": func(w *world, g app.Grant) {
+		"expired": func(w *world, g policy.Grant) {
 			g.Expires = time.Now().Add(-time.Second)
 			w.login(token, g)
 		},
-		"asked before an upgrade": func(w *world, _ app.Grant) {
+		"asked before an upgrade": func(w *world, _ policy.Grant) {
 			w.db.Exec(`UPDATE approval SET credential = '', grant_digest = ''`)
 		},
 	}
 	// ways are the places an owner can say yes.
 	ways := map[string]struct {
 		prepare func(w *world)
-		approve func(t *testing.T, w *world, f *fakeBotWriter, g app.Grant, id string)
+		approve func(t *testing.T, w *world, f *fakeBotWriter, g policy.Grant, id string)
 	}{
-		"on the card": {func(*world) {}, func(t *testing.T, w *world, f *fakeBotWriter, _ app.Grant, _ string) {
+		"on the card": {func(*world) {}, func(t *testing.T, w *world, f *fakeBotWriter, _ policy.Grant, _ string) {
 			w.svc.HandlePress(ctx, cardBot, cardPress(t, f, true))
 		}},
-		"in Saved Messages": {func(w *world) { w.svc.ApprovalsInSaved = true }, func(_ *testing.T, w *world, _ *fakeBotWriter, _ app.Grant, _ string) {
+		"in Saved Messages": {func(w *world) { w.svc.ApprovalsInSaved = true }, func(_ *testing.T, w *world, _ *fakeBotWriter, _ policy.Grant, _ string) {
 			card := w.eng.LastSentID("user:500")
 			w.eng.ChatMessages = map[string][]engine.ChatMessage{"user:500": {{ID: card + 1, Text: "ok", ReplyTo: card, Out: true}}}
 			w.svc.SweepApprovals(ctx)
 		}},
-		"in the client": {func(w *world) { w.svc.ApprovalsByClient = anyone }, func(_ *testing.T, w *world, _ *fakeBotWriter, g app.Grant, id string) {
+		"in the client": {func(w *world) { w.svc.ApprovalsByClient = anyone }, func(_ *testing.T, w *world, _ *fakeBotWriter, g policy.Grant, id string) {
 			// The call that asked is still waiting for the answer.
-			caller := app.WithPrincipal(ctx, app.Principal{Tenant: g.Tenant, Access: g.Name, Credential: "t:" + token, Grant: g})
+			caller := policy.WithPrincipal(ctx, policy.Principal{Tenant: g.Tenant, Access: g.Name, Credential: "t:" + token, Grant: g})
 			_, _ = w.svc.DecideAsClient(caller, g, id, true)
 		}},
 	}
@@ -149,7 +150,7 @@ func TestANarrowedRequestStandsWithItsWholeAccess(t *testing.T) {
 func TestAnAccessThatEndsWhileItsApprovalIsCarriedOutDoesNothing(t *testing.T) {
 	chat := "user:502"
 	all := admin
-	all.Scopes = append([]string{app.ScopeSend, app.ScopeDelete}, all.Scopes...)
+	all.Scopes = append([]string{policy.ScopeSend, policy.ScopeDelete}, all.Scopes...)
 	all.SendTo = append([]string{chat}, all.SendTo...)
 	all.Approve = []string{"send", "edit", "delete", "react", "admin"}
 	for name, ask := range map[string]func(w *world, ctx context.Context) (string, error){
@@ -247,17 +248,17 @@ func TestAnApprovalBelongsToTheCredentialThatAsked(t *testing.T) {
 	if _, err := w.svc.ApprovalStatus(second, g, first.ApprovalID, 0); !errors.Is(err, app.ErrNotFound) {
 		t.Errorf("another credential reads it: %v", err)
 	}
-	if _, err := w.svc.ApprovalPrompt(second, g, first.ApprovalID); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.ApprovalPrompt(second, g, first.ApprovalID); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("another credential is shown it: %v", err)
 	}
-	if _, err := w.svc.DecideAsClient(second, g, first.ApprovalID, true); !errors.Is(err, app.ErrForbidden) || w.eng.SentTo("user:502") != 0 {
+	if _, err := w.svc.DecideAsClient(second, g, first.ApprovalID, true); !errors.Is(err, policy.ErrForbidden) || w.eng.SentTo("user:502") != 0 {
 		t.Errorf("another credential approves it: %v", err)
 	}
 	own, err := w.svc.ChatSend(second, g, "U1", "user:502", req)
 	if err != nil || own.ApprovalID == first.ApprovalID || f.sends != 2 {
 		t.Errorf("the same write of another credential waits for the first one's card: %+v %v", own, err)
 	}
-	if _, err := w.svc.ChatSend(ctx, g, "U1", "user:502", req); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.ChatSend(ctx, g, "U1", "user:502", req); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("a write of nobody was held: %v", err)
 	}
 	// One from before credentials were kept belongs to nobody, whoever has the
@@ -431,9 +432,9 @@ type cutOff struct {
 	cancel func()
 }
 
-func (c cutOff) Current(context.Context, string, string) (app.Grant, error) {
+func (c cutOff) Current(context.Context, string, string) (policy.Grant, error) {
 	c.cancel()
-	return app.Grant{}, context.Canceled
+	return policy.Grant{}, context.Canceled
 }
 
 // decider records what the owner answered about a remote client.
@@ -522,7 +523,7 @@ func TestACredentialIsNeverShown(t *testing.T) {
 	}
 	w.auth.revoke("t:" + token + "2")
 	w.drain()
-	shown = append(shown, st, entries, job, w.status(owner, job.ID), app.Explain(app.ErrAccessEnded))
+	shown = append(shown, st, entries, job, w.status(owner, job.ID), app.Explain(policy.ErrAccessEnded))
 	raw, err := json.Marshal(shown)
 	if err != nil {
 		t.Fatal(err)

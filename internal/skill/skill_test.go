@@ -57,7 +57,7 @@ func TestUpgradeReplacesUneditedAndRemovesStaleFiles(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(parent, "telegram", "SKILL.md")); string(b) != "two" {
 		t.Error("not upgraded")
 	}
-	if !skill.Installed(parent) {
+	if _, err := os.Stat(filepath.Join(parent, "telegram", skill.Manifest)); err != nil {
 		t.Error("not marked installed")
 	}
 }

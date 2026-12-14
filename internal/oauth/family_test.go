@@ -12,6 +12,7 @@ import (
 
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/oauth"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 var ctx = context.Background()
@@ -55,9 +56,9 @@ func TestAClientDoesNotInheritARecreatedAccess(t *testing.T) {
 	renamed := access("claude-two", "1")
 	other := access("claude", "1")
 	other.Tenant, other.Grant.Tenant = "T2", "T2"
-	for name, now := range map[string][]app.Principal{
+	for name, now := range map[string][]policy.Principal{
 		"made again with the same name": {access("claude", "new"), access("reader", "2")},
-		"allowed more":                  {access("claude", "1", app.ScopeSend)},
+		"allowed more":                  {access("claude", "1", policy.ScopeSend)},
 		"renamed":                       {renamed},
 		"in another tenant":             {other},
 		"no longer offered":             {access("reader", "2")},
@@ -84,7 +85,7 @@ func TestAClientDoesNotInheritARecreatedAccess(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if g, err := w.srv.Current(ctx, "T", p.Credential); err != nil || app.GrantDigest(g) != app.GrantDigest(was.Grant) {
+				if g, err := w.srv.Current(ctx, "T", p.Credential); err != nil || policy.GrantDigest(g) != policy.GrantDigest(was.Grant) {
 					t.Fatalf("before the change: %+v %v", g, err)
 				}
 				w.offer(now...)
@@ -93,7 +94,7 @@ func TestAClientDoesNotInheritARecreatedAccess(t *testing.T) {
 				}
 				// The old configuration does not bring it back.
 				w.offer(was)
-				if _, err := w.srv.Authenticate(ctx, h.access); !errors.Is(err, app.ErrUnknownToken) {
+				if _, err := w.srv.Authenticate(ctx, h.access); !errors.Is(err, policy.ErrUnknownToken) {
 					t.Errorf("after %s its token is good again: %v", how, err)
 				}
 				if _, err := w.srv.Current(ctx, "T", p.Credential); err == nil {
@@ -125,13 +126,13 @@ func TestAClientDoesNotInheritARecreatedAccess(t *testing.T) {
 func TestAButtonGivesOnlyTheAccessItWasMadeFor(t *testing.T) {
 	was := access("claude", "1")
 	for name, c := range map[string]struct {
-		now    []app.Principal
+		now    []policy.Principal
 		stands bool
 	}{
-		"another order":                 {[]app.Principal{access("reader", "2"), was}, true},
-		"allowed more":                  {[]app.Principal{access("claude", "1", app.ScopeSend), access("reader", "2")}, false},
-		"made again with the same name": {[]app.Principal{access("claude", "new"), access("reader", "2")}, false},
-		"no longer offered":             {[]app.Principal{access("reader", "2")}, false},
+		"another order":                 {[]policy.Principal{access("reader", "2"), was}, true},
+		"allowed more":                  {[]policy.Principal{access("claude", "1", policy.ScopeSend), access("reader", "2")}, false},
+		"made again with the same name": {[]policy.Principal{access("claude", "new"), access("reader", "2")}, false},
+		"no longer offered":             {[]policy.Principal{access("reader", "2")}, false},
 		"nothing is offered":            {nil, false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -257,7 +258,7 @@ func TestAnExpiredAccessComesBackWhenItIsProlonged(t *testing.T) {
 		t.Fatalf("a token outlives its access: %+v %v", p, err)
 	}
 	w.now = w.now.Add(11 * time.Minute)
-	var expired *app.ExpiredError
+	var expired *policy.ExpiredError
 	if _, err := w.srv.Authenticate(ctx, h.access); !errors.As(err, &expired) {
 		t.Errorf("after the access expired: %v", err)
 	}
@@ -316,7 +317,7 @@ func TestATokenWithoutAFamilyIsRefused(t *testing.T) {
 	if _, err := w.srv.DB.Exec(`UPDATE oauth_token SET family = '', access_credential = '', grant_digest = ''`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.srv.Authenticate(ctx, h.access); !errors.Is(err, app.ErrUnknownToken) {
+	if _, err := w.srv.Authenticate(ctx, h.access); !errors.Is(err, policy.ErrUnknownToken) {
 		t.Errorf("a call: %v", err)
 	}
 	if code, _ := w.token(h.renewal()); code != 400 {
@@ -336,16 +337,16 @@ func (w *world) live(t *testing.T) (n int) {
 // A service that starts looks at every client once, also one that is idle, so
 // a configuration that was there for one start has its effect for good.
 func TestAStartEndsTheClientsOfAccessesThatChanged(t *testing.T) {
-	was := access("claude", "1", app.ScopeSend, app.ScopeRead)
-	reordered := access("claude", "1", app.ScopeRead, app.ScopeSend)
+	was := access("claude", "1", policy.ScopeSend, policy.ScopeRead)
+	reordered := access("claude", "1", policy.ScopeRead, policy.ScopeSend)
 	for name, c := range map[string]struct {
-		offers []app.Principal
+		offers []policy.Principal
 		stands bool
 	}{
-		"nothing changed":        {[]app.Principal{was, access("reader", "2")}, true},
-		"lists in another order": {[]app.Principal{access("reader", "2"), reordered}, true},
-		"another access offered": {[]app.Principal{access("reader", "2")}, false},
-		"a changed access":       {[]app.Principal{access("claude", "1")}, false},
+		"nothing changed":        {[]policy.Principal{was, access("reader", "2")}, true},
+		"lists in another order": {[]policy.Principal{access("reader", "2"), reordered}, true},
+		"another access offered": {[]policy.Principal{access("reader", "2")}, false},
+		"a changed access":       {[]policy.Principal{access("claude", "1")}, false},
 		"no OAuth any more":      {nil, false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -388,7 +389,7 @@ func TestAStartEndsTheClientsOfAccessesThatChanged(t *testing.T) {
 	if err := w.srv.EndChanged(ctx); err == nil {
 		t.Error("a fault went unnoticed")
 	}
-	if _, err := w.srv.Current(ctx, "T", "o:x"); err == nil || errors.Is(err, app.ErrUnknownToken) {
+	if _, err := w.srv.Current(ctx, "T", "o:x"); err == nil || errors.Is(err, policy.ErrUnknownToken) {
 		t.Errorf("a fault reads as a revocation: %v", err)
 	}
 }

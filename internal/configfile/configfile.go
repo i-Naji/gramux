@@ -369,15 +369,6 @@ func (c *Change) NewToken(name string, replace bool) (hash, path string, err err
 	return hash, path, nil
 }
 
-// TokenFiles are the token files the change writes.
-func (c *Change) TokenFiles() []string {
-	var out []string
-	for _, t := range c.tokens {
-		out = append(out, t.path)
-	}
-	return out
-}
-
 // Pending reports whether Commit would write anything.
 func (c *Change) Pending() (bool, error) {
 	if len(c.tokens) > 0 {

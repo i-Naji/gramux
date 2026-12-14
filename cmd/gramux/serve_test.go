@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/i-Naji/gramux/internal/actions"
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/approval"
 	"github.com/i-Naji/gramux/internal/botstore"
@@ -21,6 +20,8 @@ import (
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/gotd/state"
 	"github.com/i-Naji/gramux/internal/format"
+	"github.com/i-Naji/gramux/internal/journal"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // stopWorld is a service with one access, and the order in which things end.
@@ -264,7 +265,7 @@ func TestAnApprovedWriteFinishesBeforeTheDatabaseCloses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := w.inst.svc.ChatSend(app.WithPrincipal(t.Context(), p), p.Grant, "U1", "user:502", app.ChatSendRequest{Text: "hi", IdempotencyKey: "k"})
+	res, err := w.inst.svc.ChatSend(policy.WithPrincipal(t.Context(), p), p.Grant, "U1", "user:502", app.ChatSendRequest{Text: "hi", IdempotencyKey: "k"})
 	if err != nil || res.State != app.PendingApproval {
 		t.Fatalf("%+v %v", res, err)
 	}
@@ -300,17 +301,17 @@ func TestAnApprovedWriteFinishesBeforeTheDatabaseCloses(t *testing.T) {
 
 // approving gives one token writes that wait for the owner.
 type approving struct {
-	app.Authority
-	g app.Grant
+	policy.Authority
+	g policy.Grant
 }
 
-func (a approving) Authenticate(token string) (app.Principal, error) {
+func (a approving) Authenticate(token string) (policy.Principal, error) {
 	p, err := a.Authority.Authenticate(token)
 	p.Grant = a.g
 	return p, err
 }
 
-func (a approving) Current(ctx context.Context, tenant, credential string) (app.Grant, error) {
+func (a approving) Current(ctx context.Context, tenant, credential string) (policy.Grant, error) {
 	_, err := a.Authority.Current(ctx, tenant, credential)
 	return a.g, err
 }
@@ -390,7 +391,7 @@ func TestAWriteThatIsCutOffIsUncertain(t *testing.T) {
 	defer again.Close()
 	var state string
 	var attempted int64
-	if err := again.QueryRowContext(t.Context(), `SELECT state, attempted_at FROM bot_action WHERE idem_key = 'k'`).Scan(&state, &attempted); err != nil || state != actions.Reserved || attempted == 0 {
+	if err := again.QueryRowContext(t.Context(), `SELECT state, attempted_at FROM bot_action WHERE idem_key = 'k'`).Scan(&state, &attempted); err != nil || state != journal.Reserved || attempted == 0 {
 		t.Errorf("on record: %s, attempted %d, %v", state, attempted, err)
 	}
 }

@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"text/tabwriter"
 
-	"github.com/i-Naji/gramux/internal/actions"
+	"github.com/i-Naji/gramux/internal/journal"
 )
 
 // actionCmd lists the writes whose outcome nobody knows, or that were sent in
@@ -37,7 +37,7 @@ func (c *cli) actionCmd(ctx context.Context, args []string) error {
 		return err
 	}
 	defer func() { _ = db.Close() }()
-	store := actions.NewStore(db, c.now)
+	store := journal.NewStore(db, c.now)
 	open, err := store.Opens(ctx)
 	if err != nil {
 		return err
@@ -74,7 +74,7 @@ func (c *cli) actionCmd(ctx context.Context, args []string) error {
 	return fmt.Errorf("no action %s with an unknown or partial outcome; one that is done, was refused or is under way is not forgotten", id)
 }
 
-func outcome(o actions.Open) string {
+func outcome(o journal.Open) string {
 	if o.Parts > 1 {
 		return fmt.Sprintf("%d of %d messages arrived", o.Arrived, o.Parts)
 	}

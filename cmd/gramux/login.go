@@ -12,10 +12,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/i-Naji/gramux/internal/config"
+	"github.com/i-Naji/gramux/internal/diag"
+	"github.com/i-Naji/gramux/internal/engine"
 	"golang.org/x/term"
 	"rsc.io/qr"
-
-	"github.com/i-Naji/gramux/internal/engine"
 )
 
 // loginOptions is what the login command needs to reach a running service.
@@ -207,4 +208,48 @@ func askPassword(out io.Writer) func() (string, error) {
 		fmt.Fprintln(out)
 		return string(raw), err
 	}
+}
+
+func (c *cli) loginCmd(ctx context.Context, args []string) error {
+	fs := c.flags("login", c.out)
+	path := fs.String("config", "", "configuration file; supplies the address and the owner token file")
+	url := fs.String("url", "", "address of the running service (default from the configuration, else http://127.0.0.1:8787)")
+	account := fs.String("account", "", "account id, as in the configuration")
+	tokenFile := fs.String("token-file", "", "file holding a token with the accounts scope")
+	repair := fs.Bool("repair", false, "bot accounts: forget the paired owner and pair again")
+	if done, err := parse(fs, args); done {
+		return err
+	}
+	if *account == "" {
+		return errors.New("login needs --account ID")
+	}
+	token, err := c.tokenFrom(*tokenFile)
+	if err != nil {
+		return err
+	}
+	base := *url
+	// The configuration supplies what was not given.
+	if file, err := c.configPath(*path); err == nil {
+		if cfg, err := config.Load(file); err == nil {
+			if base == "" {
+				base = diag.BaseURL(cfg.Listen)
+			}
+			if token == "" {
+				token = ownerToken(file, cfg, *account)
+			}
+		} else if *path != "" {
+			return err
+		}
+	}
+	if base == "" {
+		base = "http://127.0.0.1:8787"
+	}
+	if token == "" {
+		return errors.New("login needs an owner token: --token-file FILE, GRAMUX_TOKEN, or an owner token file from gramux setup")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	return login(ctx, loginOptions{
+		URL: base, Account: *account, Token: token, Poll: 2 * time.Second, Out: c.out, Password: askPassword(c.out), Repair: *repair,
+	})
 }

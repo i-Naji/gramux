@@ -9,10 +9,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"github.com/i-Naji/gramux/internal/identity"
-	"github.com/i-Naji/gramux/internal/store/sqlite"
 
 	"github.com/gotd/td/telegram/updates"
+	"github.com/i-Naji/gramux/internal/identity"
+	"github.com/i-Naji/gramux/internal/store/sqlite"
 )
 
 // Store implements gotd's update state and access hash storage on the

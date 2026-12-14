@@ -3,9 +3,9 @@ package app
 import (
 	"encoding/json"
 
-	"github.com/i-Naji/gramux/internal/actions"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/format"
+	"github.com/i-Naji/gramux/internal/journal"
 )
 
 // message is one message of a text, whole as it goes out. The journal keeps
@@ -35,14 +35,14 @@ func messages(parts []format.Part, o engine.SendOptions, buttons [][]engine.OutB
 }
 
 // bodies are messages as the journal keeps them.
-func bodies(texts []message) []actions.Part {
-	var out []actions.Part
+func bodies(texts []message) []journal.Part {
+	var out []journal.Part
 	for _, m := range texts {
 		raw, err := json.Marshal(m)
 		if err != nil {
 			panic(err) // a checked text is plain data
 		}
-		out = append(out, actions.Part{Body: raw})
+		out = append(out, journal.Part{Body: raw})
 	}
 	return out
 }

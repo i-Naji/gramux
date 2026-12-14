@@ -9,10 +9,11 @@ import (
 
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
-var fetcher = app.Grant{Name: "fetcher", Tenant: "T1", Accounts: []string{"U1"},
-	Scopes: []string{app.ScopeRead, app.ScopeFiles}, ReadChats: []string{"user:501"}}
+var fetcher = policy.Grant{Name: "fetcher", Tenant: "T1", Accounts: []string{"U1"},
+	Scopes: []string{policy.ScopeRead, policy.ScopeFiles}, ReadChats: []string{"user:501"}}
 
 func fileWorld(t *testing.T) *world {
 	t.Helper()
@@ -51,11 +52,11 @@ func TestAFileIsSavedPrivatelyUnderAPlainName(t *testing.T) {
 func TestDownloadsNeedTheScopeAndAReadableChat(t *testing.T) {
 	w := fileWorld(t)
 	noFiles := fetcher
-	noFiles.Scopes = []string{app.ScopeRead}
+	noFiles.Scopes = []string{policy.ScopeRead}
 	otherChat := fetcher
 	otherChat.ReadChats = []string{"user:502"}
-	for name, g := range map[string]app.Grant{"no files scope": noFiles, "a chat not on the list": otherChat} {
-		if _, err := w.svc.DownloadFile(ctx, g, "U1", "user:501", 9); !errors.Is(err, app.ErrForbidden) {
+	for name, g := range map[string]policy.Grant{"no files scope": noFiles, "a chat not on the list": otherChat} {
+		if _, err := w.svc.DownloadFile(ctx, g, "U1", "user:501", 9); !errors.Is(err, policy.ErrForbidden) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

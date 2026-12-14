@@ -18,6 +18,7 @@ import (
 	"github.com/i-Naji/gramux/internal/audit"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/fake"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // sees fails unless the card has each of these.
@@ -132,7 +133,7 @@ func TestLinksAndButtonsAreOnTheCard(t *testing.T) {
 		t.Fatal(err)
 	}
 	sees(t, "send", f.lastText, `the text "mybank.com" opens https://evil.example/login`)
-	w.svc.ApprovalsByClient = func(app.Principal) bool { return true }
+	w.svc.ApprovalsByClient = func(policy.Principal) bool { return true }
 	if prompt, err := w.svc.ApprovalPrompt(w.as(g), g, res.ApprovalID); err != nil || !strings.Contains(prompt, "evil.example") {
 		t.Errorf("the client's question: %s %v", prompt, err)
 	}
@@ -290,7 +291,7 @@ func TestOnlySoManyRequestsOfAnAccessWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := writing("U1", "user:502")
-	g.Scopes, g.Approve = append(g.Scopes, app.ScopeFiles), []string{"send"}
+	g.Scopes, g.Approve = append(g.Scopes, policy.ScopeFiles), []string{"send"}
 	caller, before := w.as(g), f.sends
 	send := func(key string) (app.ActionResult, error) {
 		return w.svc.ChatSendFile(caller, g, "U1", "user:502", app.FileSendRequest{Path: "owner/big.bin", IdempotencyKey: key})
@@ -511,7 +512,7 @@ func TestAskingForTheStateDoesNotPassOverAnAnswer(t *testing.T) {
 func TestTheClientsQuestionTellsOnlyWhatItsAccessReads(t *testing.T) {
 	for _, reads := range []bool{false, true} {
 		w, f, _, msg := gateWorld(t)
-		w.svc.ApprovalsByClient = func(app.Principal) bool { return true }
+		w.svc.ApprovalsByClient = func(policy.Principal) bool { return true }
 		g := writing("U1", "user:502")
 		g.Approve = []string{"delete"}
 		if !reads {
@@ -568,7 +569,7 @@ func TestALongUploadHoldsNeitherTheServiceNorTheCall(t *testing.T) {
 	defer app.SetClientTime(20 * time.Millisecond)()
 	for _, inClient := range []bool{false, true} {
 		w, f, spy, _ := gateWorld(t)
-		w.svc.ApprovalsByClient = func(app.Principal) bool { return true }
+		w.svc.ApprovalsByClient = func(policy.Principal) bool { return true }
 		slow := &minuteUpload{guarded: spy, hold: make(chan struct{})}
 		w.svc.Chats = slow
 		g := writing("U1", "user:502")

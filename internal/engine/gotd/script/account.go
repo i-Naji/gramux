@@ -1,12 +1,12 @@
 package script
 
 import (
-	"github.com/i-Naji/gramux/internal/engine"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/gotd/td/tg"
+	"github.com/i-Naji/gramux/internal/engine"
 )
 
 // contacts answers contacts.getContacts: Alice, who has the account in her

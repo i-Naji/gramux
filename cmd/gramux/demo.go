@@ -6,8 +6,6 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
-	"github.com/i-Naji/gramux/internal/actions"
-	"github.com/i-Naji/gramux/internal/engine/botscript"
 	"io"
 	"net/http"
 	"os"
@@ -16,19 +14,21 @@ import (
 	"strings"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
-
 	"github.com/i-Naji/gramux"
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/engine/botscript"
 	"github.com/i-Naji/gramux/internal/engine/fake"
 	"github.com/i-Naji/gramux/internal/fixture"
 	"github.com/i-Naji/gramux/internal/jobs"
+	"github.com/i-Naji/gramux/internal/journal"
 	"github.com/i-Naji/gramux/internal/outbox"
+	"github.com/i-Naji/gramux/internal/policy"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
-	httpapi "github.com/i-Naji/gramux/internal/transport/admin"
-	mcpapi "github.com/i-Naji/gramux/internal/transport/mcp"
+	"github.com/i-Naji/gramux/internal/transport/httpapi"
+	"github.com/i-Naji/gramux/internal/transport/mcpapi"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // inProcess sends requests straight to the handler: the demonstration opens
@@ -62,23 +62,23 @@ func (t inProcess) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // grants are the accesses of the demonstration by their tokens. They go
 // through the same checks as those of a configuration.
-type grants map[string]app.Grant
+type grants map[string]policy.Grant
 
-func (g grants) Authenticate(token string) (app.Principal, error) {
+func (g grants) Authenticate(token string) (policy.Principal, error) {
 	grant, ok := g[token]
 	if !ok {
-		return app.Principal{}, app.ErrUnknownToken
+		return policy.Principal{}, policy.ErrUnknownToken
 	}
-	return app.Principal{Tenant: grant.Tenant, Access: grant.Name, Credential: config.StaticCredential + config.Hash(token), Grant: grant}, nil
+	return policy.Principal{Tenant: grant.Tenant, Access: grant.Name, Credential: config.StaticCredential + config.Hash(token), Grant: grant}, nil
 }
 
-func (g grants) Current(_ context.Context, tenant, credential string) (app.Grant, error) {
+func (g grants) Current(_ context.Context, tenant, credential string) (policy.Grant, error) {
 	for token, grant := range g {
 		if grant.Tenant == tenant && config.StaticCredential+config.Hash(token) == credential {
 			return grant, nil
 		}
 	}
-	return app.Grant{}, app.ErrUnknownToken
+	return policy.Grant{}, policy.ErrUnknownToken
 }
 
 type demoWorld struct {
@@ -90,7 +90,7 @@ type demoWorld struct {
 	handler http.Handler
 	clock   time.Time
 	grants  grants
-	owner   app.Grant
+	owner   policy.Grant
 }
 
 const base = "http://gramux.invalid"
@@ -101,7 +101,7 @@ func (w *demoWorld) call(token, operation, id string, body any) (int, map[string
 	if err != nil {
 		return 0, nil, err
 	}
-	ctx, g := app.WithPrincipal(context.Background(), p), p.Grant
+	ctx, g := policy.WithPrincipal(context.Background(), p), p.Grant
 	status := 200
 	if operation == "research_start" {
 		raw, _ := json.Marshal(body)
@@ -232,14 +232,14 @@ func demo(ctx context.Context, out io.Writer) error {
 	}
 	defer func() { _ = db.Close() }()
 
-	all := []string{app.ScopeResearch, app.ScopeJoin, app.ScopeDeliver, app.ScopeEvidence, app.ScopeAccounts}
+	all := []string{policy.ScopeResearch, policy.ScopeJoin, policy.ScopeDeliver, policy.ScopeEvidence, policy.ScopeAccounts}
 	w := &demoWorld{out: out, f: f, eng: fake.New(f), clock: f.Now,
-		owner: app.Grant{Name: "owner", Tenant: "T1", Accounts: []string{"U1"}, Scopes: all}}
+		owner: policy.Grant{Name: "owner", Tenant: "T1", Accounts: []string{"U1"}, Scopes: all}}
 	now := func() time.Time { return w.clock }
 	store, limits := jobs.NewStore(db, now), app.DefaultLimits()
 	w.svc = &app.Service{
 		Jobs: store, Limits: limits, Now: now, Login: w.eng,
-		Chats: w.eng, Actions: actions.NewStore(db, now),
+		Chats: w.eng, Actions: journal.NewStore(db, now),
 		// The fixture bot answers at once; the demonstration does not wait.
 		Pause:    func(context.Context, time.Duration) error { return nil },
 		Accounts: map[engine.Account]bool{{Tenant: "T1", User: "U1"}: true, {Tenant: "T2", User: "U2"}: true},
@@ -250,10 +250,10 @@ func demo(ctx context.Context, out io.Writer) error {
 	}
 	w.grants = grants{
 		"owner": w.owner,
-		"agent": {Name: "agent", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeResearch}},
+		"agent": {Name: "agent", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeResearch}},
 		"other": {Name: "other", Tenant: "T2", Accounts: []string{"U2"}, Scopes: all},
 		"talker": {Name: "talker", Tenant: "T1", Accounts: []string{"U1"},
-			Scopes: []string{app.ScopeInteract}, Bots: []string{botscript.Username}},
+			Scopes: []string{policy.ScopeInteract}, Bots: []string{botscript.Username}},
 	}
 	w.svc.Authority = w.grants
 	w.runner.Handler.(*app.Worker).Authority = w.grants

@@ -14,6 +14,7 @@ import (
 
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // A bot can answer a press with a notice and then send a message: a notice
@@ -321,7 +322,7 @@ func TestEveryCallOnABotLeavesALogLine(t *testing.T) {
 	if _, err := w.svc.BotRead(ctx, talker, "U1", shop, app.BotReadOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.svc.BotSend(ctx, talker, "U1", "@other_bot", app.BotSend{Start: true}); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.BotSend(ctx, talker, "U1", "@other_bot", app.BotSend{Start: true}); !errors.Is(err, policy.ErrForbidden) {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(log.String()), "\n")
@@ -354,7 +355,7 @@ func TestAnAccountJoinsAChannelWhenAsked(t *testing.T) {
 	w := newWorld(t)
 	w.svc.Research = w.eng
 	log := logged(w)
-	joiner := app.Grant{Name: "joiner", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeJoin}}
+	joiner := policy.Grant{Name: "joiner", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeJoin}}
 	for _, c := range []struct{ source, want, state string }{
 		{"https://t.me/a_channel", "@a_channel", "joined"},
 		{"@a_channel", "@a_channel", "already_member"},
@@ -390,14 +391,14 @@ func TestJoiningNeedsTheScopeTheAccountAndTheSource(t *testing.T) {
 	// U3 is an account of the tenant that this grant does not list; U9 is
 	// listed and is no account of the service.
 	w.svc.Accounts[engine.Account{Tenant: "T1", User: "U3"}] = true
-	joiner := app.Grant{Name: "joiner", Tenant: "T1", Accounts: []string{"U1", "U9"}, Scopes: []string{app.ScopeJoin}}
+	joiner := policy.Grant{Name: "joiner", Tenant: "T1", Accounts: []string{"U1", "U9"}, Scopes: []string{policy.ScopeJoin}}
 	// Each refusal differs from the grant that works in one thing only.
 	noScope := joiner
-	noScope.Scopes = []string{app.ScopeResearch, app.ScopeDeliver, app.ScopeEvidence, app.ScopeAccounts, app.ScopeInteract}
+	noScope.Scopes = []string{policy.ScopeResearch, policy.ScopeDeliver, policy.ScopeEvidence, policy.ScopeAccounts, policy.ScopeInteract}
 	listed := joiner
 	listed.Sources = []string{"+invB"}
 	for name, c := range map[string]struct {
-		g       app.Grant
+		g       policy.Grant
 		account string
 	}{
 		"no join scope":         {noScope, "U1"},
@@ -405,7 +406,7 @@ func TestJoiningNeedsTheScopeTheAccountAndTheSource(t *testing.T) {
 		"an unknown account":    {joiner, "U9"},
 		"a source not listed":   {listed, "U1"},
 	} {
-		if _, err := w.svc.Join(ctx, c.g, c.account, "@a_channel", false); !errors.Is(err, app.ErrForbidden) {
+		if _, err := w.svc.Join(ctx, c.g, c.account, "@a_channel", false); !errors.Is(err, policy.ErrForbidden) {
 			t.Errorf("%s: %v, want forbidden", name, err)
 		}
 	}

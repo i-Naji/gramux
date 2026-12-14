@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // list names which of a grant's chat lists a call's chat must be on.
@@ -23,7 +24,7 @@ type call struct {
 	s    *Service
 	what string
 	op   operation
-	g    Grant // with the chats that its names stand for
+	g    policy.Grant // with the chats that its names stand for
 	a    engine.Account
 	// target is the chat or the bot's name, as it was checked.
 	target string
@@ -58,14 +59,14 @@ func (c *call) on(messages []int, replyTo int) {
 // the grant's scope and account, the target's form and its place on the
 // grant's list, and that the engine is there. The call it returns writes the
 // log line on done, whatever the outcome.
-func (s *Service) enter(what string, g Grant, account, target string) (*call, error) {
+func (s *Service) enter(what string, g policy.Grant, account, target string) (*call, error) {
 	op, err := lookup(what)
 	c := &call{s: s, what: what, op: op, g: g, a: engine.Account{Tenant: g.Tenant, User: account}, target: target, began: time.Now()}
 	if err != nil {
 		return c, err
 	}
-	if !g.Can(op.Scope) || !g.account(account) || !s.Accounts[c.a] {
-		return c, ErrForbidden
+	if !g.Can(op.Scope) || !g.Account(account) || !s.Accounts[c.a] {
+		return c, policy.ErrForbidden
 	}
 	if s.Bots[c.a] && op.Target != botTarget && (!op.bot || s.BotStore == nil) {
 		return c, fmt.Errorf("%w: %s is a bot account, and bots cannot use %s yet", ErrUnsupported, account, what)
@@ -78,8 +79,8 @@ func (s *Service) enter(what string, g Grant, account, target string) (*call, er
 		if !chatID.MatchString(target) {
 			return c, bad("chat", "is an id from the chat list, such as user:123")
 		}
-		if (op.list == readList && !g.readable(target)) || (op.list == sendList && !g.sendable(target)) {
-			return c, ErrForbidden
+		if (op.list == readList && !g.Readable(target)) || (op.list == sendList && !g.Sendable(target)) {
+			return c, policy.ErrForbidden
 		}
 	case botTarget:
 		name, err := botNamed(g, target)
@@ -97,7 +98,7 @@ func (s *Service) enter(what string, g Grant, account, target string) (*call, er
 }
 
 // botNamed is the name of a bot that the grant lists, as it is compared.
-func botNamed(g Grant, bot string) (string, error) {
+func botNamed(g policy.Grant, bot string) (string, error) {
 	name := strings.ToLower(strings.TrimSpace(bot))
 	if !strings.HasPrefix(name, "@") {
 		name = "@" + name
@@ -105,8 +106,8 @@ func botNamed(g Grant, bot string) (string, error) {
 	if !botUsername.MatchString(name) {
 		return "", bad("bot", "%q is not a bot username", bot)
 	}
-	if !g.bot(name) {
-		return name, ErrForbidden
+	if !g.Bot(name) {
+		return name, policy.ErrForbidden
 	}
 	return name, nil
 }

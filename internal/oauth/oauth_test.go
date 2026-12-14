@@ -18,6 +18,7 @@ import (
 
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/oauth"
+	"github.com/i-Naji/gramux/internal/policy"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 )
 
@@ -29,27 +30,27 @@ type world struct {
 	choices map[string][]app.Choice
 
 	mu     sync.Mutex
-	offers []app.Principal
+	offers []policy.Principal
 	now    time.Time
 }
 
-func (w *world) offered() []app.Principal {
+func (w *world) offered() []policy.Principal {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return slices.Clone(w.offers)
 }
 
 // offer makes these the accesses a client may be given.
-func (w *world) offer(ps ...app.Principal) {
+func (w *world) offer(ps ...policy.Principal) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.offers = ps
 }
 
 // access is one whose token is token.
-func access(name, token string, scopes ...string) app.Principal {
-	g := app.Grant{Name: name, Tenant: "T", Accounts: []string{"main"}, Scopes: append([]string{app.ScopeChats}, scopes...)}
-	return app.Principal{Tenant: "T", Access: name, Credential: "t:" + token, Grant: g}
+func access(name, token string, scopes ...string) policy.Principal {
+	g := policy.Grant{Name: name, Tenant: "T", Accounts: []string{"main"}, Scopes: append([]string{policy.ScopeChats}, scopes...)}
+	return policy.Principal{Tenant: "T", Access: name, Credential: "t:" + token, Grant: g}
 }
 
 func newWorld(t *testing.T) *world {
@@ -59,7 +60,7 @@ func newWorld(t *testing.T) *world {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	w := &world{now: time.Now(), choices: map[string][]app.Choice{}, offers: []app.Principal{access("claude", "1"), access("reader", "2")}}
+	w := &world{now: time.Now(), choices: map[string][]app.Choice{}, offers: []policy.Principal{access("claude", "1"), access("reader", "2")}}
 	w.srv = &oauth.Server{DB: db, Issuer: "https://gramux.example", Accesses: w.offered,
 		Now: func() time.Time { return w.now },
 		Ask: func(_ context.Context, r oauth.Request, choices []app.Choice) error {
@@ -198,7 +199,7 @@ func TestAClientConnectsOnceTheOwnerChoosesAnAccess(t *testing.T) {
 	if found, _ := w.srv.Revoke(ctx, client); !found {
 		t.Fatal("revoke")
 	}
-	if _, err := w.srv.Authenticate(ctx, access); !errors.Is(err, app.ErrUnknownToken) {
+	if _, err := w.srv.Authenticate(ctx, access); !errors.Is(err, policy.ErrUnknownToken) {
 		t.Error("a revoked client's token still works")
 	}
 }

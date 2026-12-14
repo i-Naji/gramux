@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // AccessView is what a caller may do, as its own token says: for an agent
@@ -54,7 +55,7 @@ type ChatRef struct {
 }
 
 // Access describes the grant.
-func (s *Service) Access(g Grant) AccessView {
+func (s *Service) Access(g policy.Grant) AccessView {
 	v := AccessView{Token: g.Name, Scopes: slices.Clone(g.Scopes), Bots: slices.Clone(g.Bots), Sources: slices.Clone(g.Sources),
 		Login: "Only the owner connects accounts, on the service host: gramux login --account ID. An agent cannot log in or add accounts."}
 	for _, id := range g.Accounts {
@@ -83,7 +84,7 @@ func (s *Service) Access(g Grant) AccessView {
 		var out []ChatRef
 		for _, c := range list {
 			r := ChatRef{Chat: c}
-			if IsFolder(c) {
+			if policy.IsFolder(c) {
 				for _, id := range g.Accounts {
 					m, ok := s.folderChats(engine.Account{Tenant: g.Tenant, User: id}, c)
 					if !ok {
@@ -101,9 +102,9 @@ func (s *Service) Access(g Grant) AccessView {
 					}
 				}
 			}
-			if IsAlias(c) {
+			if policy.IsAlias(c) {
 				for _, id := range g.Accounts {
-					if got, ok := s.aliases.Load(aliasKey{engine.Account{Tenant: g.Tenant, User: id}, aliasKeyOf(c)}); ok {
+					if got, ok := s.aliases.Load(aliasKey{engine.Account{Tenant: g.Tenant, User: id}, policy.AliasKey(c)}); ok {
 						if r.Resolved == nil {
 							r.Resolved = map[string]string{}
 						}

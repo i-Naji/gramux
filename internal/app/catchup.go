@@ -8,10 +8,10 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/sync/errgroup"
-
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 	"github.com/i-Naji/gramux/internal/recovery"
+	"golang.org/x/sync/errgroup"
 )
 
 // CatchUpQuery asks what happened in the readable chats since a time, or
@@ -70,15 +70,15 @@ const (
 
 // CatchUp reads every readable chat that had messages since a time,
 // private chats and mentions first.
-func (s *Service) CatchUp(ctx context.Context, g Grant, account string, q CatchUpQuery) (view CatchUpView, err error) {
+func (s *Service) CatchUp(ctx context.Context, g policy.Grant, account string, q CatchUpQuery) (view CatchUpView, err error) {
 	c, err := s.enter("catch up", g, account, "")
 	g, a := c.g, c.a
 	defer func() { c.done(err, "chats", len(view.Chats)) }()
 	if err != nil {
 		return CatchUpView{}, err
 	}
-	if !g.Can(ScopeChats) || len(g.ReadChats) == 0 {
-		return CatchUpView{}, ErrForbidden
+	if !g.Can(policy.ScopeChats) || len(g.ReadChats) == 0 {
+		return CatchUpView{}, policy.ErrForbidden
 	}
 	now := s.clock()
 	since := q.Since
@@ -253,15 +253,15 @@ type PendingView struct {
 // PendingReplies lists readable chats whose newest message is someone
 // else's in a private chat, or mentions or replies to the account in a
 // group, within the last Days, even when it was read.
-func (s *Service) PendingReplies(ctx context.Context, g Grant, account string, days, limit int) (view PendingView, err error) {
+func (s *Service) PendingReplies(ctx context.Context, g policy.Grant, account string, days, limit int) (view PendingView, err error) {
 	c, err := s.enter("pending replies", g, account, "")
 	g, a := c.g, c.a
 	defer func() { c.done(err, "chats", len(view.Chats)) }()
 	if err != nil {
 		return PendingView{}, err
 	}
-	if !g.Can(ScopeChats) || len(g.ReadChats) == 0 {
-		return PendingView{}, ErrForbidden
+	if !g.Can(policy.ScopeChats) || len(g.ReadChats) == 0 {
+		return PendingView{}, policy.ErrForbidden
 	}
 	days, limit = size(days, 7, 30), size(limit, 20, 50)
 	since := s.clock().Add(-time.Duration(days) * 24 * time.Hour)
@@ -276,7 +276,7 @@ func (s *Service) PendingReplies(ctx context.Context, g Grant, account string, d
 		if len(asked) == 3*limit {
 			break
 		}
-		if !g.readable(ch.ID) || ch.ID == own || ch.LastDate.Before(since) || !slices.Contains([]string{"user", "group", "supergroup"}, ch.Kind) {
+		if !g.Readable(ch.ID) || ch.ID == own || ch.LastDate.Before(since) || !slices.Contains([]string{"user", "group", "supergroup"}, ch.Kind) {
 			continue
 		}
 		if ch.Kind != "user" && ch.Mentions == 0 && ch.Unread == 0 {

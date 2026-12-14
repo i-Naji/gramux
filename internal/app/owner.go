@@ -11,6 +11,7 @@ import (
 
 	"github.com/i-Naji/gramux/internal/botstore"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // The owner channel: an agent with the owner scope writes to the owner
@@ -18,7 +19,7 @@ import (
 // Only the paired owner's messages and presses come back.
 
 // ownerLine is the owner bot and the owner's chat with it.
-func (s *Service) ownerLine(ctx context.Context, g Grant, what string) (*call, string, error) {
+func (s *Service) ownerLine(ctx context.Context, g policy.Grant, what string) (*call, string, error) {
 	bot, has := s.OwnerBots[g.Tenant]
 	op, err := lookup(what)
 	c := &call{s: s, what: what, op: op, g: g, a: bot, began: time.Now()}
@@ -26,11 +27,11 @@ func (s *Service) ownerLine(ctx context.Context, g Grant, what string) (*call, s
 	case err != nil:
 		return c, "", err
 	case !g.Can(op.Scope):
-		return c, "", ErrForbidden
+		return c, "", policy.ErrForbidden
 	case len(s.OwnerBots) == 0 || s.BotWriter == nil || s.BotStore == nil:
 		return c, "", fmt.Errorf("%w: no owner bot is running", ErrUnsupported)
 	case !has:
-		return c, "", ErrForbidden // the bots there are belong to other tenants
+		return c, "", policy.ErrForbidden // the bots there are belong to other tenants
 	}
 	owner, ok, err := s.BotStore.Owner(ctx, bot)
 	if err != nil {
@@ -81,7 +82,7 @@ func (s *Service) sendOwner(ctx context.Context, c *call, owner string, kind str
 }
 
 // NotifyOwner sends the owner a message through the owner bot.
-func (s *Service) NotifyOwner(ctx context.Context, g Grant, in OwnerMessage) (res ActionResult, err error) {
+func (s *Service) NotifyOwner(ctx context.Context, g policy.Grant, in OwnerMessage) (res ActionResult, err error) {
 	c, owner, err := s.ownerLine(ctx, g, "owner notify")
 	defer func() { c.done(err, "chat", owner, "action", res.ActionID, "sent", res.MessageID, "state", res.State) }()
 	if err != nil {
@@ -116,7 +117,7 @@ const maxAskOptions = 8
 // waits up to WaitSeconds for the answer: a press, or the owner's next
 // message. Asking again with the same key does not ask twice: it waits for
 // the same question.
-func (s *Service) AskOwner(ctx context.Context, g Grant, in Ask) (view AskView, err error) {
+func (s *Service) AskOwner(ctx context.Context, g policy.Grant, in Ask) (view AskView, err error) {
 	c, owner, err := s.ownerLine(ctx, g, "owner ask")
 	defer func() { c.done(err, "chat", owner, "message", view.AskID, "state", view.State) }()
 	if err != nil {
@@ -216,7 +217,7 @@ type OwnerWaitView struct {
 // OwnerWait returns the owner's messages to the owner bot after afterID and
 // their presses after afterPress, waiting up to seconds for one. These come
 // from the paired owner only.
-func (s *Service) OwnerWait(ctx context.Context, g Grant, afterID, afterPress, seconds int) (view OwnerWaitView, err error) {
+func (s *Service) OwnerWait(ctx context.Context, g policy.Grant, afterID, afterPress, seconds int) (view OwnerWaitView, err error) {
 	c, owner, err := s.ownerLine(ctx, g, "owner wait")
 	defer func() { c.done(err, "chat", owner, "messages", len(view.Messages)) }()
 	if err != nil {
@@ -308,7 +309,7 @@ type StatusView struct {
 
 // OwnerStatus keeps one message per key in the owner's chat with the bot
 // and edits it on each call: a live status, such as working, then done.
-func (s *Service) OwnerStatus(ctx context.Context, g Grant, in StatusRequest) (view StatusView, err error) {
+func (s *Service) OwnerStatus(ctx context.Context, g policy.Grant, in StatusRequest) (view StatusView, err error) {
 	c, owner, err := s.ownerLine(ctx, g, "owner status")
 	defer func() { c.done(err, "chat", owner, "message", view.MessageID, "state", view.State) }()
 	if err != nil {

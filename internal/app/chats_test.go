@@ -7,9 +7,10 @@ import (
 
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
-var lister = app.Grant{Name: "lister", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats}}
+var lister = policy.Grant{Name: "lister", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeChats}}
 
 func chatWorld(t *testing.T) *world {
 	t.Helper()
@@ -52,14 +53,14 @@ func TestTheChatListNeedsItsScopeAndTheAccount(t *testing.T) {
 	g := lister
 	g.Accounts = []string{"U1", "U9"}
 	noScope := g
-	noScope.Scopes = []string{app.ScopeResearch, app.ScopeJoin, app.ScopeDeliver, app.ScopeEvidence, app.ScopeAccounts, app.ScopeInteract}
+	noScope.Scopes = []string{policy.ScopeResearch, policy.ScopeJoin, policy.ScopeDeliver, policy.ScopeEvidence, policy.ScopeAccounts, policy.ScopeInteract}
 	for name, c := range map[string]struct {
-		g       app.Grant
+		g       policy.Grant
 		account string
 	}{
 		"no chats scope": {noScope, "U1"}, "an account not listed": {g, "U3"}, "an unknown account": {g, "U9"},
 	} {
-		if _, err := w.svc.ChatList(ctx, c.g, c.account, app.ChatQuery{}); !errors.Is(err, app.ErrForbidden) {
+		if _, err := w.svc.ChatList(ctx, c.g, c.account, app.ChatQuery{}); !errors.Is(err, policy.ErrForbidden) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

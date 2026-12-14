@@ -23,6 +23,7 @@ import (
 	"github.com/i-Naji/gramux/internal/configfile"
 	"github.com/i-Naji/gramux/internal/jobs"
 	"github.com/i-Naji/gramux/internal/oauth"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // served is the composed service over a configuration file that a test
@@ -140,10 +141,10 @@ func (s *served) reload(t *testing.T, token string) (int, app.Reloaded, string) 
 }
 
 // waits makes an approval and a job wait for an access, as they are stored.
-func (s *served) waits(t *testing.T, p app.Principal) (approvalID, jobID string) {
+func (s *served) waits(t *testing.T, p policy.Principal) (approvalID, jobID string) {
 	t.Helper()
 	grant, _ := json.Marshal(p.Grant)
-	digest := app.GrantDigest(p.Grant)
+	digest := policy.GrantDigest(p.Grant)
 	r, _, _, err := s.inst.svc.Approvals.Ask(t.Context(), approval.Request{Tenant: p.Tenant, Account: "main", Caller: p.Access, Action: "send", Chat: "user:1",
 		Payload: "{}", PayloadHash: p.Credential, Grant: string(grant), Credential: p.Credential, GrantDigest: digest, Expires: time.Now().Add(time.Hour)})
 	if err != nil {
@@ -241,7 +242,7 @@ func TestAReloadEndsTheRemoteClientsOfAnAccess(t *testing.T) {
 			one, _ := s.inst.svc.Authority.Authenticate("gmx_one")
 			if _, err := s.inst.db.Exec(`INSERT INTO oauth_token (hash, kind, client, access, expires, family, access_credential, grant_digest)
 				VALUES (?1, 'access', 'c', 'one', ?2, 'f', ?3, ?4), ('r', 'refresh', 'c', 'one', ?2, 'f', ?3, ?4)`,
-				config.Hash(oauth.Prefix+"remote"), time.Now().Add(time.Hour).Unix(), one.Credential, app.GrantDigest(one.Grant)); err != nil {
+				config.Hash(oauth.Prefix+"remote"), time.Now().Add(time.Hour).Unix(), one.Credential, policy.GrantDigest(one.Grant)); err != nil {
 				t.Fatal(err)
 			}
 			remote, err := s.inst.svc.Authority.Authenticate(oauth.Prefix + "remote")
@@ -354,7 +355,7 @@ func TestAReloadSaysWhatBecameOfRemoteClientsAndLists(t *testing.T) {
 	s := serving(t, settings{tokens: all, offered: `"one","two"`})
 	one, _ := s.inst.svc.Authority.Authenticate("gmx_one")
 	if _, err := s.inst.db.Exec(`INSERT INTO oauth_token (hash, kind, client, access, expires, family, access_credential, grant_digest)
-		VALUES ('a', 'access', 'c', 'one', ?1, 'f', ?2, ?3), ('r', 'refresh', 'c', 'one', ?1, 'f', ?2, ?3)`, time.Now().Add(time.Hour).Unix(), one.Credential, app.GrantDigest(one.Grant)); err != nil {
+		VALUES ('a', 'access', 'c', 'one', ?1, 'f', ?2, ?3), ('r', 'refresh', 'c', 'one', ?1, 'f', ?2, ?3)`, time.Now().Add(time.Hour).Unix(), one.Credential, policy.GrantDigest(one.Grant)); err != nil {
 		t.Fatal(err)
 	}
 	s.write(t, settings{tokens: all, offered: `"two"`, elicit: `"one"`})
@@ -372,7 +373,7 @@ func TestAReloadNamesOnlyTheAccessesOfTheCallersTenant(t *testing.T) {
 		svc := &app.Service{Reload: func(context.Context) (app.Reloaded, error) {
 			return app.Reloaded{Added: []string{"A/x"}, Changed: []string{"A/y"}, Removed: []string{"A/z", "B/w"}}, nil
 		}}
-		r, err := svc.ReloadAccesses(t.Context(), app.Grant{Tenant: tenant, Scopes: []string{app.ScopeAccounts}})
+		r, err := svc.ReloadAccesses(t.Context(), policy.Grant{Tenant: tenant, Scopes: []string{policy.ScopeAccounts}})
 		raw, _ := json.Marshal(r)
 		other := map[string]string{"A": "B/", "B": "A/"}[tenant]
 		if err != nil || strings.Contains(string(raw), other) || r.Elsewhere != 1+2*want {
@@ -451,8 +452,8 @@ func TestTheOwnerLetsRemoteClientsIn(t *testing.T) {
 func TestOnlyTheTenantThatOffersLetsClientsIn(t *testing.T) {
 	gate := &door{}
 	svc := &app.Service{OAuthDoor: gate, OAuthTenant: func() string { return "A" }}
-	owner := app.Grant{Name: "owner", Tenant: "B", Scopes: []string{app.ScopeAccounts}}
-	if _, err := svc.OpenOAuth(t.Context(), owner, 10); !errors.Is(err, app.ErrForbidden) || gate.opened != 0 {
+	owner := policy.Grant{Name: "owner", Tenant: "B", Scopes: []string{policy.ScopeAccounts}}
+	if _, err := svc.OpenOAuth(t.Context(), owner, 10); !errors.Is(err, policy.ErrForbidden) || gate.opened != 0 {
 		t.Errorf("%v", err)
 	}
 	owner.Tenant = "A"

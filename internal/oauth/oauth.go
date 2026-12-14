@@ -34,6 +34,7 @@ import (
 	"unicode"
 
 	"github.com/i-Naji/gramux/internal/app"
+	"github.com/i-Naji/gramux/internal/policy"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 )
 
@@ -85,7 +86,7 @@ type Server struct {
 	Issuer string // the public base URL, without a trailing slash
 	// Accesses are those a client may be given, as they are configured now,
 	// all of one tenant.
-	Accesses func() []app.Principal
+	Accesses func() []policy.Principal
 	Ask      Asker
 	Now      func() time.Time
 
@@ -153,36 +154,36 @@ const Credential = "o:"
 // changed ends here for good, so that it does not come back with an old
 // configuration. One whose access has expired only waits: an access that is
 // prolonged allows nothing new.
-func (s *Server) holder(ctx context.Context, b binding) (app.Principal, error) {
+func (s *Server) holder(ctx context.Context, b binding) (policy.Principal, error) {
 	p, err := s.standsFor(b)
 	if errors.Is(err, errGone) {
 		if err := s.end(context.WithoutCancel(ctx), b.family); err != nil {
-			return app.Principal{}, fmt.Errorf("oauth: end a client's tokens: %w", err)
+			return policy.Principal{}, fmt.Errorf("oauth: end a client's tokens: %w", err)
 		}
 	}
 	return p, err
 }
 
-// errGone is the app.ErrUnknownToken of a family whose access is gone or
+// errGone is the policy.ErrUnknownToken of a family whose access is gone or
 // changed, which has to end.
-var errGone = fmt.Errorf("%w: its access is gone or changed", app.ErrUnknownToken)
+var errGone = fmt.Errorf("%w: its access is gone or changed", policy.ErrUnknownToken)
 
 // standsFor is holder without ending anything.
-func (s *Server) standsFor(b binding) (app.Principal, error) {
+func (s *Server) standsFor(b binding) (policy.Principal, error) {
 	if b.family == "" || b.credential == "" {
-		return app.Principal{}, app.ErrUnknownToken // issued before families were kept
+		return policy.Principal{}, policy.ErrUnknownToken // issued before families were kept
 	}
 	for _, p := range s.Accesses() {
-		if p.Credential != b.credential || app.GrantDigest(p.Grant) != b.digest {
+		if p.Credential != b.credential || policy.GrantDigest(p.Grant) != b.digest {
 			continue
 		}
 		if !p.Expires.IsZero() && !s.now().Before(p.Expires) {
-			return app.Principal{}, &app.ExpiredError{At: p.Expires}
+			return policy.Principal{}, &policy.ExpiredError{At: p.Expires}
 		}
 		p.Credential = Credential + b.family
 		return p, nil
 	}
-	return app.Principal{}, errGone
+	return policy.Principal{}, errGone
 }
 
 // inTx runs do in one transaction, which commits if it returns no error. The
@@ -248,11 +249,11 @@ func (s *Server) EndLeftBehind(ctx context.Context) (ended int, err error) {
 		return ended, err
 	}
 	for _, b := range all {
-		var expired *app.ExpiredError
+		var expired *policy.ExpiredError
 		switch _, err := s.holder(ctx, b); {
 		case errors.Is(err, errGone):
 			ended++
-		case err != nil && !errors.Is(err, app.ErrUnknownToken) && !errors.As(err, &expired):
+		case err != nil && !errors.Is(err, policy.ErrUnknownToken) && !errors.As(err, &expired):
 			return ended, err
 		}
 	}
@@ -260,21 +261,21 @@ func (s *Server) EndLeftBehind(ctx context.Context) (ended int, err error) {
 }
 
 // Authenticate says who holds a token issued here. Its errors are those of
-// app.Authority.
-func (s *Server) Authenticate(ctx context.Context, token string) (app.Principal, error) {
+// policy.Authority.
+func (s *Server) Authenticate(ctx context.Context, token string) (policy.Principal, error) {
 	var b binding
 	var expires int64
 	err := s.DB.QueryRowContext(ctx, `SELECT family, access_credential, grant_digest, expires FROM oauth_token
 		WHERE hash = ? AND kind = 'access' AND revoked = 0 AND expires > ?`, hash(token), s.now().Unix()).Scan(&b.family, &b.credential, &b.digest, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
-		return app.Principal{}, app.ErrUnknownToken
+		return policy.Principal{}, policy.ErrUnknownToken
 	}
 	if err != nil {
-		return app.Principal{}, err
+		return policy.Principal{}, err
 	}
 	p, err := s.holder(ctx, b)
 	if err != nil {
-		return app.Principal{}, err
+		return policy.Principal{}, err
 	}
 	if until := time.Unix(expires, 0); p.Expires.IsZero() || until.Before(p.Expires) {
 		p.Expires = until
@@ -284,27 +285,27 @@ func (s *Server) Authenticate(ctx context.Context, token string) (app.Principal,
 
 // Current is what a client may do now, by its credential. Once it was
 // revoked, its refresh token ran out, or its access changed, that is
-// app.ErrUnknownToken. Its errors are those of app.Authority.
-func (s *Server) Current(ctx context.Context, tenant, credential string) (app.Grant, error) {
+// policy.ErrUnknownToken. Its errors are those of policy.Authority.
+func (s *Server) Current(ctx context.Context, tenant, credential string) (policy.Grant, error) {
 	family, ok := strings.CutPrefix(credential, Credential)
 	if !ok || family == "" {
-		return app.Grant{}, app.ErrUnknownToken
+		return policy.Grant{}, policy.ErrUnknownToken
 	}
 	b := binding{family: family}
 	err := s.DB.QueryRowContext(ctx, `SELECT access_credential, grant_digest FROM oauth_token
 		WHERE family = ? AND kind = 'refresh' AND revoked = 0 AND expires > ?`, family, s.now().Unix()).Scan(&b.credential, &b.digest)
 	if errors.Is(err, sql.ErrNoRows) {
-		return app.Grant{}, app.ErrUnknownToken
+		return policy.Grant{}, policy.ErrUnknownToken
 	}
 	if err != nil {
-		return app.Grant{}, err
+		return policy.Grant{}, err
 	}
 	p, err := s.holder(ctx, b)
 	if err != nil {
-		return app.Grant{}, err
+		return policy.Grant{}, err
 	}
 	if p.Tenant != tenant {
-		return app.Grant{}, app.ErrUnknownToken
+		return policy.Grant{}, policy.ErrUnknownToken
 	}
 	return p.Grant, nil
 }
@@ -589,7 +590,7 @@ func (s *Server) drop(ctx context.Context, id string) {
 // what is stored here: the access as it is now, which is what the owner sees.
 // If the very same request is there already, waiting or approved and not yet
 // collected, it returns that one, without choices.
-func (s *Server) store(ctx context.Context, r Request, offers []app.Principal) (waiting Request, choices []app.Choice, err error) {
+func (s *Server) store(ctx context.Context, r Request, offers []policy.Principal) (waiting Request, choices []app.Choice, err error) {
 	waiting = r
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		now := s.now()
@@ -620,11 +621,11 @@ func (s *Server) store(ctx context.Context, r Request, offers []app.Principal) (
 			r.ID, r.ClientID, r.RedirectURI, r.Challenge, r.State, r.Status, r.Expires.Unix(), r.Check); err != nil {
 			return err
 		}
-		deny := app.Principal{Tenant: offers[0].Tenant}
+		deny := policy.Principal{Tenant: offers[0].Tenant}
 		for _, p := range append(slices.Clone(offers), deny) {
 			c, digest := app.Choice{ID: random(16), Access: p.Access}, ""
 			if p.Access != "" {
-				digest = app.GrantDigest(p.Grant)
+				digest = policy.GrantDigest(p.Grant)
 			}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO oauth_choice (id, request, tenant, access, access_credential, grant_digest) VALUES (?,?,?,?,?,?)`,
 				c.ID, r.ID, p.Tenant, p.Access, p.Credential, digest); err != nil {
@@ -667,8 +668,8 @@ func (s *Server) Decide(ctx context.Context, tenant, choice string) (status, acc
 		return "", "", err
 	}
 	status = "denied"
-	stands := access == "" || slices.ContainsFunc(s.Accesses(), func(p app.Principal) bool {
-		return p.Tenant == tenant && p.Access == access && p.Credential == b.credential && app.GrantDigest(p.Grant) == b.digest
+	stands := access == "" || slices.ContainsFunc(s.Accesses(), func(p policy.Principal) bool {
+		return p.Tenant == tenant && p.Access == access && p.Credential == b.credential && policy.GrantDigest(p.Grant) == b.digest
 	})
 	if !stands {
 		access, b = "", binding{}
@@ -800,8 +801,8 @@ func (s *Server) stillStands(ctx context.Context, tx *sql.Tx, b binding) error {
 			return err
 		}
 	}
-	var expired *app.ExpiredError
-	if errors.Is(err, app.ErrUnknownToken) || errors.As(err, &expired) {
+	var expired *policy.ExpiredError
+	if errors.Is(err, policy.ErrUnknownToken) || errors.As(err, &expired) {
 		return refused("the access that was given has expired, was changed or is gone; ask the owner again")
 	}
 	return err

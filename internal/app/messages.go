@@ -4,17 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/i-Naji/gramux/internal/caps"
 	"strings"
 	"time"
 
+	"github.com/i-Naji/gramux/internal/caps"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/format"
+	"github.com/i-Naji/gramux/internal/policy"
 )
-
-// ScopeDelete allows deleting the account's own messages, for everyone, in
-// the chats on the grant's SendTo list. A deletion cannot be undone.
-const ScopeDelete = "delete"
 
 // MaxMessageIDs is the most messages one deletion or forward names.
 const MaxMessageIDs = 20
@@ -84,7 +81,7 @@ func messageIDs(ids []int) error {
 
 // ChatEdit replaces the text of one of the account's own messages in a chat
 // of the send list.
-func (s *Service) ChatEdit(ctx context.Context, g Grant, account, chat string, msgID int, in EditRequest) (res Changed, err error) {
+func (s *Service) ChatEdit(ctx context.Context, g policy.Grant, account, chat string, msgID int, in EditRequest) (res Changed, err error) {
 	c, err := s.enter("chat edit", g, account, chat)
 	a := c.a
 	defer func() { c.done(err, "chat", chat, "message", msgID) }()
@@ -130,7 +127,7 @@ func (s *Service) ChatEdit(ctx context.Context, g Grant, account, chat string, m
 
 // ChatDelete deletes the account's own messages, for everyone, in a chat of
 // the send list. If any of them is not the account's, nothing is deleted.
-func (s *Service) ChatDelete(ctx context.Context, g Grant, account, chat string, in DeleteRequest) (res Changed, err error) {
+func (s *Service) ChatDelete(ctx context.Context, g policy.Grant, account, chat string, in DeleteRequest) (res Changed, err error) {
 	c, err := s.enter("chat delete", g, account, chat)
 	a := c.a
 	defer func() { c.done(err, "chat", chat, "messages", in.IDs) }()
@@ -166,7 +163,7 @@ func (s *Service) ChatDelete(ctx context.Context, g Grant, account, chat string,
 
 // ChatReact sets or takes away the account's reaction to a message in a
 // chat of the send list.
-func (s *Service) ChatReact(ctx context.Context, g Grant, account, chat string, msgID int, in ReactRequest) (res Changed, err error) {
+func (s *Service) ChatReact(ctx context.Context, g policy.Grant, account, chat string, msgID int, in ReactRequest) (res Changed, err error) {
 	c, err := s.enter("chat react", g, account, chat)
 	a := c.a
 	defer func() { c.done(err, "chat", chat, "message", msgID) }()
@@ -200,7 +197,7 @@ func (s *Service) ChatReact(ctx context.Context, g Grant, account, chat string, 
 // send list. It is journaled before it goes out, under one identifier per
 // message, so a repeated key, or a retry after a lost answer, never
 // forwards a second copy.
-func (s *Service) ChatForward(ctx context.Context, g Grant, account, to string, in ForwardRequest) (res ActionResult, err error) {
+func (s *Service) ChatForward(ctx context.Context, g policy.Grant, account, to string, in ForwardRequest) (res ActionResult, err error) {
 	c, err := s.enter("chat forward", g, account, to)
 	g = c.g
 	defer func() {
@@ -219,8 +216,8 @@ func (s *Service) ChatForward(ctx context.Context, g Grant, account, to string, 
 	if err := checkKey(in.IdempotencyKey); err != nil {
 		return ActionResult{}, err
 	}
-	if !g.Can(ScopeRead) || !g.readable(in.From) {
-		return ActionResult{}, ErrForbidden
+	if !g.Can(policy.ScopeRead) || !g.Readable(in.From) {
+		return ActionResult{}, policy.ErrForbidden
 	}
 	copier, ok := s.Chats.(engine.Copier)
 	if in.Copy && !ok {

@@ -7,9 +7,9 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/access"
-	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/oauth"
+	"github.com/i-Naji/gramux/internal/policy"
 	"github.com/i-Naji/gramux/internal/testkit"
 )
 
@@ -30,7 +30,7 @@ func TestTheAuthorityAnswersForBothKindsOfToken(t *testing.T) {
 	if _, err := a.Current(ctx, "T", static.Credential); err != nil {
 		t.Error("a static token is not current")
 	}
-	if _, err := a.Authenticate(oauth.Prefix + "x"); !errors.Is(err, app.ErrUnknownToken) || a.ResourceMetadata() != "" {
+	if _, err := a.Authenticate(oauth.Prefix + "x"); !errors.Is(err, policy.ErrUnknownToken) || a.ResourceMetadata() != "" {
 		t.Errorf("a token of OAuth where there is none: %v", err)
 	}
 	if _, err := a.Current(ctx, "T", "o:family"); err == nil {
@@ -41,8 +41,8 @@ func TestTheAuthorityAnswersForBothKindsOfToken(t *testing.T) {
 	a.OAuth = &oauth.Server{DB: db, Issuer: cfg.OAuth.Issuer, Accesses: a.Offered}
 	if _, err := db.Exec(`INSERT INTO oauth_token (hash, kind, client, access, expires, family, access_credential, grant_digest)
 		VALUES (?, 'access', 'c', 'claude', ?, 'f', ?, ?), ('r', 'refresh', 'c', 'claude', ?, 'f', ?, ?)`,
-		config.Hash(oauth.Prefix+"x"), time.Now().Add(time.Hour).Unix(), static.Credential, app.GrantDigest(static.Grant),
-		time.Now().Add(time.Hour).Unix(), static.Credential, app.GrantDigest(static.Grant)); err != nil {
+		config.Hash(oauth.Prefix+"x"), time.Now().Add(time.Hour).Unix(), static.Credential, policy.GrantDigest(static.Grant),
+		time.Now().Add(time.Hour).Unix(), static.Credential, policy.GrantDigest(static.Grant)); err != nil {
 		t.Fatal(err)
 	}
 	client, err := a.Authenticate(oauth.Prefix + "x")

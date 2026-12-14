@@ -7,19 +7,20 @@ import (
 	"testing"
 	"time"
 
-	"github.com/i-Naji/gramux/internal/actions"
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/fake"
+	"github.com/i-Naji/gramux/internal/journal"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
-var sender = app.Grant{Name: "sender", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeSend}, SendTo: []string{"user:502"}}
+var sender = policy.Grant{Name: "sender", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeSend}, SendTo: []string{"user:502"}}
 
 func sendWorld(t *testing.T) *world {
 	t.Helper()
 	w := newWorld(t)
 	w.svc.Chats = w.eng
-	w.svc.Actions = actions.NewStore(w.db, w.clk.Now)
+	w.svc.Actions = journal.NewStore(w.db, w.clk.Now)
 	return w
 }
 
@@ -45,12 +46,12 @@ func TestAMessageGoesToAListedChatOnceUnderItsKey(t *testing.T) {
 func TestSendingNeedsTheScopeAndTheChatOnTheList(t *testing.T) {
 	w := sendWorld(t)
 	noScope := sender
-	noScope.Scopes = []string{app.ScopeRead, app.ScopeChats, app.ScopeInteract}
+	noScope.Scopes = []string{policy.ScopeRead, policy.ScopeChats, policy.ScopeInteract}
 	for name, c := range map[string]struct {
-		g    app.Grant
+		g    policy.Grant
 		chat string
 	}{"no send scope": {noScope, "user:502"}, "a chat not listed": {sender, "user:501"}} {
-		if _, err := w.svc.ChatSend(ctx, c.g, "U1", c.chat, app.ChatSendRequest{Text: "hi"}); !errors.Is(err, app.ErrForbidden) {
+		if _, err := w.svc.ChatSend(ctx, c.g, "U1", c.chat, app.ChatSendRequest{Text: "hi"}); !errors.Is(err, policy.ErrForbidden) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -91,7 +92,7 @@ func TestARefusedSendIsJournaledAsRefused(t *testing.T) {
 		t.Fatalf("send: %v", err)
 	}
 	list, err := w.svc.Actions.Recent(ctx, "T1", "U1", 5)
-	if err != nil || len(list) != 1 || list[0].State != actions.Refused || list[0].Finished.IsZero() {
+	if err != nil || len(list) != 1 || list[0].State != journal.Refused || list[0].Finished.IsZero() {
 		t.Fatalf("the journal: %+v %v", list, err)
 	}
 }

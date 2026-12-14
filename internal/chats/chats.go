@@ -7,10 +7,11 @@ package chats
 import (
 	"context"
 	"database/sql"
-	"github.com/i-Naji/gramux/internal/store/sqlite"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/i-Naji/gramux/internal/store/sqlite"
 )
 
 // Kinds of chat.

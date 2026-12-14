@@ -12,6 +12,7 @@ import (
 	"github.com/i-Naji/gramux/internal/botstore"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/format"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // BotWriter writes as a bot account. The live engine implements it.
@@ -106,7 +107,7 @@ type PressesView struct {
 // BotPresses returns the presses of the bot's buttons in a chat after an
 // id, waiting up to seconds for one. Every press was answered when it
 // came: the agent replies by sending or editing a message.
-func (s *Service) BotPresses(ctx context.Context, g Grant, account, chat string, after, seconds int) (view PressesView, err error) {
+func (s *Service) BotPresses(ctx context.Context, g policy.Grant, account, chat string, after, seconds int) (view PressesView, err error) {
 	c, err := s.enter("bot presses", g, account, chat)
 	defer func() { c.done(err, "chat", chat, "presses", len(view.Presses)) }()
 	if err != nil {
@@ -136,7 +137,7 @@ var commandName = regexp.MustCompile(`^[a-z0-9_]{1,32}$`)
 
 // BotCommandsSet replaces the bot's command menu, shown to everyone who
 // writes to it; an empty list clears it.
-func (s *Service) BotCommandsSet(ctx context.Context, g Grant, account string, cmds []engine.BotCommand) (res Changed, err error) {
+func (s *Service) BotCommandsSet(ctx context.Context, g policy.Grant, account string, cmds []engine.BotCommand) (res Changed, err error) {
 	c, err := s.enter("commands set", g, account, "")
 	defer func() { c.done(err, "chat", "", "commands", len(cmds)) }()
 	if err != nil {
@@ -180,9 +181,9 @@ type BotHealthView struct {
 }
 
 // BotHealth reports on the owner's bot accounts.
-func (s *Service) BotHealth(ctx context.Context, g Grant) ([]BotHealthView, error) {
-	if !g.Can(ScopeAccounts) {
-		return nil, ErrForbidden
+func (s *Service) BotHealth(ctx context.Context, g policy.Grant) ([]BotHealthView, error) {
+	if !g.Can(policy.ScopeAccounts) {
+		return nil, policy.ErrForbidden
 	}
 	reader, _ := s.BotWriter.(interface {
 		BotHealth(engine.Account) engine.BotHealth
@@ -211,19 +212,10 @@ type BotEventsView struct {
 	Next   int              `json:"next"`
 }
 
-// shows reports whether the grant may see an event: one in a chat by the chat,
-// and an inline query, which is in none, by the person who typed it.
-func (g Grant) shows(e botstore.Event) bool {
-	if e.Chat == "" {
-		return g.readable(e.FromID)
-	}
-	return g.readable(e.Chat)
-}
-
 // BotEvents returns a bot's inline queries and the comings and goings in
 // its groups, after a cursor, waiting up to seconds for one. Events of
 // chats and people off the read list are left out.
-func (s *Service) BotEvents(ctx context.Context, g Grant, account string, after, seconds int) (view BotEventsView, err error) {
+func (s *Service) BotEvents(ctx context.Context, g policy.Grant, account string, after, seconds int) (view BotEventsView, err error) {
 	c, err := s.enter("bot events", g, account, "")
 	defer func() { c.done(err, "events", len(view.Events)) }()
 	if err != nil {
@@ -244,7 +236,7 @@ func (s *Service) BotEvents(ctx context.Context, g Grant, account string, after,
 		}
 		for _, e := range evs {
 			view.Next = e.ID
-			if c.g.shows(e) {
+			if c.g.Shows(e) {
 				view.Events = append(view.Events, e)
 			}
 		}
@@ -255,7 +247,7 @@ func (s *Service) BotEvents(ctx context.Context, g Grant, account string, after,
 }
 
 // InlineAnswer answers an inline query of the bot's with up to 20 articles.
-func (s *Service) InlineAnswer(ctx context.Context, g Grant, account, queryID string, results []engine.InlineArticle, cache int) (res ActionResult, err error) {
+func (s *Service) InlineAnswer(ctx context.Context, g policy.Grant, account, queryID string, results []engine.InlineArticle, cache int) (res ActionResult, err error) {
 	c, err := s.enter("inline answer", g, account, "")
 	defer func() { c.done(err, "state", res.State) }()
 	if err != nil {
@@ -286,7 +278,7 @@ func (s *Service) InlineAnswer(ctx context.Context, g Grant, account, queryID st
 	if err != nil {
 		return ActionResult{}, err
 	}
-	if !found || !g.Can(ScopeRead) || !c.g.shows(asked) {
+	if !found || !g.Can(policy.ScopeRead) || !c.g.Shows(asked) {
 		return ActionResult{}, fmt.Errorf("%w: no inline query %s", ErrNotFound, queryID)
 	}
 	if err := s.perform(ctx, c, func(ctx context.Context) ([]int, error) {
@@ -299,7 +291,7 @@ func (s *Service) InlineAnswer(ctx context.Context, g Grant, account, queryID st
 
 // JoinDecide approves or declines a request to join a chat the bot
 // administers, on the send list.
-func (s *Service) JoinDecide(ctx context.Context, g Grant, account, chat, user string, approve bool) (res ActionResult, err error) {
+func (s *Service) JoinDecide(ctx context.Context, g policy.Grant, account, chat, user string, approve bool) (res ActionResult, err error) {
 	c, err := s.enter("join decide", g, account, chat)
 	defer func() { c.done(err, "chat", chat, "state", res.State) }()
 	if err != nil {

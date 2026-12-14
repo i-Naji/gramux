@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/i-Naji/gramux/internal/actions"
 	"github.com/i-Naji/gramux/internal/approval"
 	"github.com/i-Naji/gramux/internal/audit"
 	"github.com/i-Naji/gramux/internal/botstore"
@@ -20,7 +19,9 @@ import (
 	"github.com/i-Naji/gramux/internal/files"
 	"github.com/i-Naji/gramux/internal/identity"
 	"github.com/i-Naji/gramux/internal/jobs"
+	"github.com/i-Naji/gramux/internal/journal"
 	"github.com/i-Naji/gramux/internal/marks"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // Service is the set of use cases behind every entry point.
@@ -40,7 +41,7 @@ type Service struct {
 	// and Actions journals what was sent or pressed. Both are nil when the
 	// engine has no such surface.
 	Chats   engine.Chats
-	Actions *actions.Store
+	Actions *journal.Store
 	// FilesDir is where downloads go and sent files come from. A file may
 	// be as large as Telegram allows the account, and at most MaxFile
 	// bytes when that is set.
@@ -51,7 +52,7 @@ type Service struct {
 	Files *files.Store
 	// Accesses are the grants of all accesses as configured now: what one of
 	// them goes by, another does not change. Nil knows only the caller's.
-	Accesses func() []Grant
+	Accesses func() []policy.Grant
 	// ReadPDFs lets callers see the text of PDFs.
 	ReadPDFs bool
 	// Research joins channels on request. It is nil when joining is left to
@@ -79,7 +80,7 @@ type Service struct {
 	Bots map[engine.Account]bool
 	// Authority says what an access may do now. Writes that waited for
 	// approval ask it just before they are carried out.
-	Authority Authority
+	Authority policy.Authority
 	// Approvals keeps writes waiting for the owner. The bot that ApprovalBots
 	// has for a tenant posts the cards of its accounts, which wait
 	// ApprovalWindow.
@@ -99,7 +100,7 @@ type Service struct {
 	OAuthDoor OAuthDoor
 	// ApprovalsByClient says whose own MCP client may ask the person to
 	// approve, where the client can; the card waits as well. Nil is nobody.
-	ApprovalsByClient func(Principal) bool
+	ApprovalsByClient func(policy.Principal) bool
 	// ApprovalsInSaved posts approval cards of user accounts to the
 	// account's own Saved Messages, answered by a reply, instead of
 	// through the approval bot.
@@ -222,7 +223,7 @@ func view(j jobs.Job, srcs []source) (Job, error) {
 
 // Start accepts a job and returns at once. created is false when the same
 // request, or the same idempotency key, already has a job.
-func (s *Service) Start(ctx context.Context, g Grant, r Request) (job Job, created bool, err error) {
+func (s *Service) Start(ctx context.Context, g policy.Grant, r Request) (job Job, created bool, err error) {
 	defer func() {
 		s.audit("research start", g, engine.Account{Tenant: g.Tenant, User: r.Account}, err,
 			"source", strings.Join(r.Sources, ","), "action", job.ID)
@@ -234,8 +235,8 @@ func (s *Service) Start(ctx context.Context, g Grant, r Request) (job Job, creat
 		return Job{}, false, fmt.Errorf("%w: %s is a bot account; bots cannot search channels", ErrUnsupported, r.Account)
 	}
 
-	if !g.Can(ScopeResearch) {
-		return Job{}, false, ErrForbidden
+	if !g.Can(policy.ScopeResearch) {
+		return Job{}, false, policy.ErrForbidden
 	}
 	req, err := s.Limits.normalize(r)
 	if err != nil {
@@ -243,26 +244,26 @@ func (s *Service) Start(ctx context.Context, g Grant, r Request) (job Job, creat
 	}
 	// The account comes from the grant's own list, never from anything a
 	// request or a post can name freely.
-	if !g.account(req.Account) {
-		return Job{}, false, ErrForbidden
+	if !g.Account(req.Account) {
+		return Job{}, false, policy.ErrForbidden
 	}
 	if !s.Accounts[engine.Account{Tenant: g.Tenant, User: req.Account}] {
 		return Job{}, false, bad("account", "%s is not an account of this service", req.Account)
 	}
-	if req.Join && !g.Can(ScopeJoin) {
-		return Job{}, false, ErrForbidden
+	if req.Join && !g.Can(policy.ScopeJoin) {
+		return Job{}, false, policy.ErrForbidden
 	}
-	if req.DeliverTo == SavedMessages && !g.Can(ScopeDeliver) {
-		return Job{}, false, ErrForbidden
+	if req.DeliverTo == SavedMessages && !g.Can(policy.ScopeDeliver) {
+		return Job{}, false, policy.ErrForbidden
 	}
 	for _, ref := range req.Sources {
-		if !g.source(ref) {
-			return Job{}, false, ErrForbidden
+		if !g.Source(ref) {
+			return Job{}, false, policy.ErrForbidden
 		}
 	}
-	p, _ := PrincipalFrom(ctx)
+	p, _ := policy.PrincipalFrom(ctx)
 	if p.Credential == "" {
-		return Job{}, false, ErrForbidden // nobody the job could belong to
+		return Job{}, false, policy.ErrForbidden // nobody the job could belong to
 	}
 	body, key, err := canonical(req)
 	if err != nil {
@@ -270,7 +271,7 @@ func (s *Service) Start(ctx context.Context, g Grant, r Request) (job Job, creat
 	}
 	j, created, err := s.startJob(ctx, jobs.New{
 		Tenant: g.Tenant, Account: req.Account, Caller: g.Name, Key: key, Request: body,
-		Credential: p.Credential, GrantDigest: GrantDigest(p.Grant),
+		Credential: p.Credential, GrantDigest: policy.GrantDigest(p.Grant),
 		Deadline: time.Duration(req.DeadlineSeconds) * time.Second,
 		// A key the service derived from the request must not pin the
 		// caller to a job that ended without a result.
@@ -296,7 +297,7 @@ func (s *Service) startJob(ctx context.Context, n jobs.New) (jobs.Job, bool, err
 	}
 	if found && (old.State == jobs.Queued || old.State == jobs.Running || old.State == jobs.Waiting || old.State == jobs.Failed && old.Reason == whyEnded(old.Credential)) {
 		err := stands(ctx, s.Authority, old.Tenant, old.Credential, old.GrantDigest)
-		if errors.Is(err, ErrAccessEnded) {
+		if errors.Is(err, policy.ErrAccessEnded) {
 			return s.Jobs.Replace(ctx, old, whyEnded(old.Credential), n, func(tx *sql.Tx) error { return dropDelivery(ctx, tx, old.ID) })
 		}
 		if err != nil {
@@ -308,9 +309,9 @@ func (s *Service) startJob(ctx context.Context, n jobs.New) (jobs.Job, bool, err
 }
 
 // find returns a job the grant may see.
-func (s *Service) find(ctx context.Context, g Grant, id string) (jobs.Job, error) {
-	if !g.Can(ScopeResearch) {
-		return jobs.Job{}, ErrForbidden
+func (s *Service) find(ctx context.Context, g policy.Grant, id string) (jobs.Job, error) {
+	if !g.Can(policy.ScopeResearch) {
+		return jobs.Job{}, policy.ErrForbidden
 	}
 	j, found, err := s.Jobs.Get(ctx, g.Tenant, id)
 	if err != nil {
@@ -319,7 +320,7 @@ func (s *Service) find(ctx context.Context, g Grant, id string) (jobs.Job, error
 	if !found {
 		return jobs.Job{}, ErrNotFound
 	}
-	visible, err := g.sees(j)
+	visible, err := g.Sees(j)
 	if err != nil {
 		return jobs.Job{}, err
 	}
@@ -329,34 +330,15 @@ func (s *Service) find(ctx context.Context, g Grant, id string) (jobs.Job, error
 	return j, nil
 }
 
-// sees reports whether a job of the grant's tenant is one the grant may
-// look at: on one of its accounts and, for a grant limited to some sources,
-// inside that limit, whoever started it.
-func (g Grant) sees(j jobs.Job) (bool, error) {
-	if !g.account(j.Account) {
-		return false, nil
-	}
-	var req Request
-	if err := json.Unmarshal(j.Request, &req); err != nil {
-		return false, err
-	}
-	for _, ref := range req.Sources {
-		if !g.source(ref) {
-			return false, nil
-		}
-	}
-	return true, nil
-}
-
 // List returns the newest jobs the grant can see.
-func (s *Service) List(ctx context.Context, g Grant, limit int) ([]Job, error) {
-	if !g.Can(ScopeResearch) {
-		return nil, ErrForbidden
+func (s *Service) List(ctx context.Context, g policy.Grant, limit int) ([]Job, error) {
+	if !g.Can(policy.ScopeResearch) {
+		return nil, policy.ErrForbidden
 	}
 	if limit <= 0 || limit > 50 {
 		limit = 50
 	}
-	list, err := s.Jobs.List(ctx, g.Tenant, limit, g.sees)
+	list, err := s.Jobs.List(ctx, g.Tenant, limit, g.Sees)
 	if err != nil {
 		return nil, err
 	}
@@ -378,7 +360,7 @@ func (s *Service) List(ctx context.Context, g Grant, limit int) ([]Job, error) {
 }
 
 // Status reports a job and the progress of each of its sources.
-func (s *Service) Status(ctx context.Context, g Grant, id string) (Job, error) {
+func (s *Service) Status(ctx context.Context, g policy.Grant, id string) (Job, error) {
 	j, err := s.find(ctx, g, id)
 	if err != nil {
 		return Job{}, err
@@ -388,7 +370,7 @@ func (s *Service) Status(ctx context.Context, g Grant, id string) (Job, error) {
 
 // Cancel asks a job to stop. Work stops before its next step. Joins already
 // made and messages already delivered are not undone.
-func (s *Service) Cancel(ctx context.Context, g Grant, id string) (job Job, err error) {
+func (s *Service) Cancel(ctx context.Context, g policy.Grant, id string) (job Job, err error) {
 	defer func() {
 		account := job.Account
 		if account == "" && len(g.Accounts) == 1 {
@@ -414,7 +396,7 @@ func (s *Service) Cancel(ctx context.Context, g Grant, id string) (job Job, err 
 
 // Result returns the stored result of a job. A caller without the evidence
 // scope gets it without the text of the posts.
-func (s *Service) Result(ctx context.Context, g Grant, id string) (*Result, error) {
+func (s *Service) Result(ctx context.Context, g policy.Grant, id string) (*Result, error) {
 	j, err := s.find(ctx, g, id)
 	if err != nil {
 		return nil, err
@@ -426,7 +408,7 @@ func (s *Service) Result(ctx context.Context, g Grant, id string) (*Result, erro
 	if err := json.Unmarshal(j.Result, &res); err != nil {
 		return nil, err
 	}
-	if !g.Can(ScopeEvidence) {
+	if !g.Can(policy.ScopeEvidence) {
 		for i := range res.Findings {
 			res.Findings[i].Excerpt, res.Findings[i].Author = "", ""
 		}

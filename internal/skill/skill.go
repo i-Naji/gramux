@@ -333,9 +333,3 @@ func Uninstall(parent string, force bool) (Report, error) {
 	}
 	return rep, nil
 }
-
-// Installed reports whether parent holds an installation by this tool.
-func Installed(parent string) bool {
-	m, err := readManifest(filepath.Join(parent, Name))
-	return err == nil && m != nil
-}

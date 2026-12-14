@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // shared is a configuration of two tenants, A and B, each with a person and
@@ -117,11 +117,11 @@ func TestAStaticTokenHasACredentialOfItsOwn(t *testing.T) {
 	if err != nil || p.Tenant != "B" || p.Access != "claude" || p.Credential != "t:"+Hash("gmx_b") || !p.Expires.IsZero() || !p.Grant.Can("send") {
 		t.Fatalf("principal: %+v %v", p, err)
 	}
-	if g, err := c.Current(context.Background(), "B", p.Credential); err != nil || app.GrantDigest(g) != app.GrantDigest(p.Grant) {
+	if g, err := c.Current(context.Background(), "B", p.Credential); err != nil || policy.GrantDigest(g) != policy.GrantDigest(p.Grant) {
 		t.Errorf("current: %+v %v", g, err)
 	}
 	for _, who := range [][2]string{{"A", p.Credential}, {"B", ""}, {"B", "t:"}, {"B", Hash("gmx_b")}, {"B", "o:" + Hash("gmx_b")}, {"B", "t:" + Hash("gone")}} {
-		if _, err := c.Current(context.Background(), who[0], who[1]); !errors.Is(err, app.ErrUnknownToken) {
+		if _, err := c.Current(context.Background(), who[0], who[1]); !errors.Is(err, policy.ErrUnknownToken) {
 			t.Errorf("%q is taken for an access: %v", who, err)
 		}
 	}
@@ -130,14 +130,14 @@ func TestAStaticTokenHasACredentialOfItsOwn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var expired *app.ExpiredError
+	var expired *policy.ExpiredError
 	if _, err := c.Authenticate("gmx_old"); !errors.As(err, &expired) || !expired.At.Equal(past) {
 		t.Errorf("an expired token: %v", err)
 	}
 	if _, err := c.Current(context.Background(), "A", "t:"+Hash("gmx_old")); !errors.As(err, &expired) {
 		t.Errorf("an expired access is current: %v", err)
 	}
-	if _, err := c.Authenticate("gmx_nobody"); !errors.Is(err, app.ErrUnknownToken) {
+	if _, err := c.Authenticate("gmx_nobody"); !errors.Is(err, policy.ErrUnknownToken) {
 		t.Errorf("a token of nobody: %v", err)
 	}
 }

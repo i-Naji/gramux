@@ -15,10 +15,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/i-Naji/gramux/internal/actions"
 	"github.com/i-Naji/gramux/internal/approval"
 	"github.com/i-Naji/gramux/internal/botstore"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/journal"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // PendingApproval is the state of a write that waits for the owner.
@@ -187,7 +188,7 @@ func (s *Service) inTime(r approval.Request, at time.Time) time.Time {
 // which does what was approved and can take long.
 func (s *Service) decide(ctx context.Context, r approval.Request, yes bool, at time.Time) (carry func(ctx context.Context), err error) {
 	nothing := func(context.Context) {}
-	var g Grant
+	var g policy.Grant
 	if err := json.Unmarshal([]byte(r.Grant), &g); err != nil {
 		return nil, err
 	}
@@ -200,7 +201,7 @@ func (s *Service) decide(ctx context.Context, r approval.Request, yes bool, at t
 		if !done {
 			return nothing, s.expire(ctx, r) // decided by another answer, or too late
 		}
-		s.audit("approval denied", g, a, ErrForbidden, "chat", r.Chat, "action", r.ID)
+		s.audit("approval denied", g, a, policy.ErrForbidden, "chat", r.Chat, "action", r.ID)
 		s.unstage(r.ID)
 		s.editCard(ctx, r, "❌ Denied. Nothing was done.")
 		return nothing, nil
@@ -274,7 +275,7 @@ const (
 
 // carryOutApproved does what was approved and tells the owner what came of it.
 // after says how far it had come when the service stopped.
-func (s *Service) carryOutApproved(ctx context.Context, g Grant, a engine.Account, r approval.Request, after *run) {
+func (s *Service) carryOutApproved(ctx context.Context, g policy.Grant, a engine.Account, r approval.Request, after *run) {
 	h, unread := heldOf(r)
 	now, cancel := context.WithTimeout(context.WithValue(ctx, approvedKey{}, approved{r, h, after}), timeFor(h))
 	defer cancel()
@@ -323,7 +324,7 @@ func (s *Service) outcome(ctx context.Context, r approval.Request, at *run, resu
 	switch {
 	case part != nil:
 		return partlyEnding(result, part)
-	case errors.Is(err, ErrAccessEnded):
+	case errors.Is(err, policy.ErrAccessEnded):
 		return ending{approval.Failed, approval.AccessEnded, nil, "🚫 Nothing was done: " + whyEnded(r.Credential) + ".", err}
 	case isChanged(err):
 		return ending{approval.Failed, approval.Changed, nil, "🚫 Nothing was done: what was approved is not what would be done now. The agent can ask again.", err}
@@ -372,13 +373,13 @@ func (s *Service) settled(ctx context.Context, action string) (e ending, some bo
 	_ = json.Unmarshal(act.Result, &res)
 	res.ActionID = act.ID
 	switch {
-	case act.State == actions.Refused || act.Attempted.IsZero():
+	case act.State == journal.Refused || act.Attempted.IsZero():
 		return ending{}, false
-	case act.State == actions.Done:
+	case act.State == journal.Done:
 		return ending{approval.Done, "", res, "✅ Approved and done." + doneWhere(res), nil}, true
 	}
 	res.tell(parts)
-	if act.State == actions.Reserved && !slices.ContainsFunc(parts, func(p actions.Part) bool { return p.State == actions.Attempted }) {
+	if act.State == journal.Reserved && !slices.ContainsFunc(parts, func(p journal.Part) bool { return p.State == journal.Attempted }) {
 		res.State = ActionPartly
 		return partlyEnding(res, &PartlySent{Sent: arrived(parts), Total: len(parts), Err: errStopped}), true
 	}
@@ -388,7 +389,7 @@ func (s *Service) settled(ctx context.Context, action string) (e ending, some bo
 
 // conclude records how an approved request ended, and says it on the card. The
 // first end stands.
-func (s *Service) conclude(ctx context.Context, g Grant, a engine.Account, r approval.Request, e ending) {
+func (s *Service) conclude(ctx context.Context, g policy.Grant, a engine.Account, r approval.Request, e ending) {
 	ctx = context.WithoutCancel(ctx)
 	defer s.unstage(r.ID)
 	raw := []byte{}
@@ -417,7 +418,7 @@ func (s *Service) resume(ctx context.Context, r approval.Request) {
 	if err != nil || r.State != approval.Approved && r.State != approval.CarryingOut {
 		return
 	}
-	var g Grant
+	var g policy.Grant
 	if err := json.Unmarshal([]byte(r.Grant), &g); err != nil {
 		s.note("approval: its access cannot be read", err, "approval", r.ID)
 	}
@@ -432,15 +433,15 @@ func (s *Service) resume(ctx context.Context, r approval.Request) {
 		case err != nil:
 			s.note("approval: reading its action", err, "approval", r.ID)
 			return // the next sweep looks again
-		case act.State == actions.Refused:
+		case act.State == journal.Refused:
 			s.conclude(ctx, g, a, r, ending{approval.Failed, "interrupted", nil, "⚠️ Approved, but it was refused, and the service stopped before it could say why. Nothing was done; the agent can ask again.", nil})
 			return
-		case act.State != actions.Reserved || act.Kind == "press" && !act.Attempted.IsZero():
+		case act.State != journal.Reserved || act.Kind == "press" && !act.Attempted.IsZero():
 			e, _ := s.settled(ctx, at.action)
 			s.conclude(ctx, g, a, r, e)
 			return
 		}
-		at.begun = slices.ContainsFunc(parts, func(p actions.Part) bool { return p.State != actions.Planned })
+		at.begun = slices.ContainsFunc(parts, func(p journal.Part) bool { return p.State != journal.Planned })
 	}
 	if !at.begun && !s.Now().Before(r.Expires) {
 		s.conclude(ctx, g, a, r, ending{approval.Expired, "not begun in time", nil, "⌛ Expired. You approved it, but the service stopped before it began. Nothing was done.", nil})
@@ -472,8 +473,8 @@ func (s *Service) stillAsked(ctx context.Context) (err error) {
 	defer cancel()
 	if r, ok := ctx.Value(approvedKey{}).(approved); ok {
 		err = stands(ctx, s.Authority, r.Tenant, r.Credential, r.GrantDigest)
-	} else if p, ok := PrincipalFrom(ctx); ok {
-		err = stands(ctx, s.Authority, p.Tenant, p.Credential, GrantDigest(p.Grant))
+	} else if p, ok := policy.PrincipalFrom(ctx); ok {
+		err = stands(ctx, s.Authority, p.Tenant, p.Credential, policy.GrantDigest(p.Grant))
 	}
 	if errors.Is(err, errUnchecked) {
 		s.logWarn("access not checked", "err", err)
@@ -520,11 +521,11 @@ func (s *Service) expire(ctx context.Context, r approval.Request) error {
 // says so on its card.
 func (s *Service) closeUnanswered(ctx context.Context, r approval.Request) {
 	s.unstage(r.ID)
-	var g Grant
+	var g policy.Grant
 	_ = json.Unmarshal([]byte(r.Grant), &g)
-	cause := ErrForbidden
+	cause := policy.ErrForbidden
 	if r.Reason == approval.AccessEnded {
-		cause = ErrAccessEnded
+		cause = policy.ErrAccessEnded
 	}
 	s.audit("approval expired", g, engine.Account{Tenant: r.Tenant, User: r.Account}, cause, "chat", r.Chat, "action", r.ID)
 	s.editCard(ctx, r, cardOf(r))
@@ -598,7 +599,7 @@ const readWithin = 15 * time.Second
 
 // ApprovalStatus returns one of the caller's own approvals, waiting up to
 // seconds for its end.
-func (s *Service) ApprovalStatus(ctx context.Context, g Grant, id string, seconds int) (ApprovalView, error) {
+func (s *Service) ApprovalStatus(ctx context.Context, g policy.Grant, id string, seconds int) (ApprovalView, error) {
 	if s.Approvals == nil {
 		return ApprovalView{}, ErrUnsupported
 	}
@@ -648,8 +649,8 @@ func (s *Service) ApprovalStatus(ctx context.Context, g Grant, id string, second
 // asked reports whether the caller is the one that asked for an approval: the
 // same credential, whatever its name. A request from before credentials were
 // kept is nobody's.
-func asked(ctx context.Context, g Grant, r approval.Request) bool {
-	p, _ := PrincipalFrom(ctx)
+func asked(ctx context.Context, g policy.Grant, r approval.Request) bool {
+	p, _ := policy.PrincipalFrom(ctx)
 	return r.Tenant == g.Tenant && r.Credential != "" && p.Credential == r.Credential
 }
 
@@ -776,8 +777,8 @@ func (s *Service) logInfo(msg string, args ...any) {
 
 // clientRequest is a pending request of the caller's, for its own client
 // to ask the person about.
-func (s *Service) clientRequest(ctx context.Context, g Grant, id string) (approval.Request, error) {
-	if p, _ := PrincipalFrom(ctx); s.Approvals == nil || s.ApprovalsByClient == nil || !s.ApprovalsByClient(p) {
+func (s *Service) clientRequest(ctx context.Context, g policy.Grant, id string) (approval.Request, error) {
+	if p, _ := policy.PrincipalFrom(ctx); s.Approvals == nil || s.ApprovalsByClient == nil || !s.ApprovalsByClient(p) {
 		return approval.Request{}, ErrUnsupported
 	}
 	r, err := s.Approvals.Get(ctx, id)
@@ -787,7 +788,7 @@ func (s *Service) clientRequest(ctx context.Context, g Grant, id string) (approv
 	case err != nil:
 		return approval.Request{}, err
 	case !asked(ctx, g, r):
-		return approval.Request{}, ErrForbidden
+		return approval.Request{}, policy.ErrForbidden
 	case r.State != approval.Pending || !s.Now().Before(r.Expires):
 		return approval.Request{}, fmt.Errorf("%w: the request is no longer waiting", engine.ErrRejected)
 	}
@@ -795,7 +796,7 @@ func (s *Service) clientRequest(ctx context.Context, g Grant, id string) (approv
 }
 
 // ApprovalPrompt is what the client shows the person for a request.
-func (s *Service) ApprovalPrompt(ctx context.Context, g Grant, id string) (string, error) {
+func (s *Service) ApprovalPrompt(ctx context.Context, g policy.Grant, id string) (string, error) {
 	r, err := s.clientRequest(ctx, g, id)
 	if err != nil {
 		return "", err
@@ -816,7 +817,7 @@ var clientTime = carryOutTime
 
 // DecideAsClient takes the person's answer given in the caller's own
 // client, where approvals.elicit allows it. The card on Telegram follows.
-func (s *Service) DecideAsClient(ctx context.Context, g Grant, id string, yes bool) (ApprovalView, error) {
+func (s *Service) DecideAsClient(ctx context.Context, g policy.Grant, id string, yes bool) (ApprovalView, error) {
 	r, err := s.clientRequest(ctx, g, id)
 	if err != nil {
 		return ApprovalView{}, err

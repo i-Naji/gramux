@@ -16,6 +16,7 @@ import (
 	"github.com/i-Naji/gramux/internal/engine/fake"
 	"github.com/i-Naji/gramux/internal/jobs"
 	"github.com/i-Naji/gramux/internal/outbox"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // A database that cannot be read says nothing about an access: a job tries
@@ -200,7 +201,7 @@ func TestAFileIsNotSentForAnAccessThatEndedDuringTheUpload(t *testing.T) {
 		caller := w.login("first", sender)
 		w.svc.Chats = &slowUpload{w.eng, func() { w.auth.revoke("t:first") }}
 		err := send(w, caller)
-		if !errors.Is(err, app.ErrAccessEnded) || app.Code(err) != "forbidden" || w.eng.SentTo("user:502") != 0 {
+		if !errors.Is(err, policy.ErrAccessEnded) || app.Code(err) != "forbidden" || w.eng.SentTo("user:502") != 0 {
 			t.Errorf("%s: %v, %d sent", name, err, w.eng.SentTo("user:502"))
 		}
 	}
@@ -319,7 +320,7 @@ func TestResearchOfALiveAccessDoesNotDependOnOneThatEnded(t *testing.T) {
 		}
 		b := w.login("second", neighbour)
 		w.auth.fail(1, errors.New("database is locked"))
-		if _, _, err := w.svc.Start(b, neighbour, w.base()); err == nil || errors.Is(err, app.ErrForbidden) || app.Code(err) != "not_sent" {
+		if _, _, err := w.svc.Start(b, neighbour, w.base()); err == nil || errors.Is(err, policy.ErrForbidden) || app.Code(err) != "not_sent" {
 			t.Errorf("the answer: %v (%s)", err, app.Code(err))
 		}
 		if got := w.status(owner, a.ID); got.State != jobs.Queued {

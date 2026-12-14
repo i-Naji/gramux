@@ -5,9 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/i-Naji/gramux/internal/engine"
 	"io"
 	"time"
+
+	"github.com/i-Naji/gramux/internal/engine"
 )
 
 // DownloadFile implements engine.FileFetcher: Alice's message 9 is a photo

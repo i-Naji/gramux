@@ -14,6 +14,7 @@ import (
 
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/oauth"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // ask is an authorization request, with fields changed.
@@ -168,7 +169,7 @@ func TestRevokeEndsEverythingOfAClient(t *testing.T) {
 		"tokens": func(t *testing.T, w *world) (string, func() int) {
 			h := w.connect(t, "claude")
 			return h.client, func() int {
-				if _, err := w.srv.Authenticate(ctx, h.access); !errors.Is(err, app.ErrUnknownToken) {
+				if _, err := w.srv.Authenticate(ctx, h.access); !errors.Is(err, policy.ErrUnknownToken) {
 					t.Errorf("its token: %v", err)
 				}
 				code, _ := w.token(h.renewal())
@@ -252,7 +253,7 @@ func TestAReusedRefreshTokenEndsTheFamily(t *testing.T) {
 	if code, _ := w.token(h.renewal()); code != 400 {
 		t.Errorf("the old token again: %d", code)
 	}
-	if _, err := w.srv.Authenticate(ctx, next["access_token"].(string)); !errors.Is(err, app.ErrUnknownToken) {
+	if _, err := w.srv.Authenticate(ctx, next["access_token"].(string)); !errors.Is(err, policy.ErrUnknownToken) {
 		t.Errorf("the other holder's access: %v", err)
 	}
 	if code, _ := w.token(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {next["refresh_token"].(string)}, "client_id": {h.client}}); code != 400 {

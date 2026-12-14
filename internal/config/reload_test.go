@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/config"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // A reload takes the accesses and what names them, and nothing else.
@@ -49,7 +49,7 @@ func TestOnlyTheAccessesOfAnotherConfigurationAreTaken(t *testing.T) {
 			if err != nil || got.Listen != first.Listen || got.OAuth.Issuer != first.OAuth.Issuer {
 				t.Errorf("taken: %v %+v", err, got)
 			}
-			if _, err := got.Authenticate("a"); err != app.ErrUnknownToken {
+			if _, err := got.Authenticate("a"); err != policy.ErrUnknownToken {
 				t.Errorf("the old token: %v", err)
 			}
 			if got.Elicits(p) != next.Elicits(p) || len(got.OAuthAccesses()) != len(next.OAuthAccesses()) {

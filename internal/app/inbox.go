@@ -5,14 +5,10 @@ import (
 	"errors"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 	"github.com/i-Naji/gramux/internal/recovery"
-
 	"golang.org/x/sync/errgroup"
 )
-
-// ScopeMark allows marking the chats on the grant's ReadChats list as read
-// or unread. Marking as read sends read receipts.
-const ScopeMark = "mark"
 
 // Sizes of the inbox.
 const (
@@ -65,7 +61,7 @@ const inboxReads = 3
 // Inbox returns the unread chats of the account with the messages others
 // wrote since the account last read each one. It reads each listed chat
 // from Telegram, marks nothing as read and keeps nothing.
-func (s *Service) Inbox(ctx context.Context, g Grant, account string, q InboxQuery) (view InboxView, err error) {
+func (s *Service) Inbox(ctx context.Context, g policy.Grant, account string, q InboxQuery) (view InboxView, err error) {
 	c, err := s.enter("inbox", g, account, "")
 	g = c.g
 	a := c.a
@@ -75,8 +71,8 @@ func (s *Service) Inbox(ctx context.Context, g Grant, account string, q InboxQue
 	if err != nil {
 		return InboxView{}, err
 	}
-	if !c.g.Can(ScopeRead) {
-		return InboxView{}, ErrForbidden
+	if !c.g.Can(policy.ScopeRead) {
+		return InboxView{}, policy.ErrForbidden
 	}
 	switch {
 	case q.Chats < 0:
@@ -98,7 +94,7 @@ func (s *Service) Inbox(ctx context.Context, g Grant, account string, q InboxQue
 	group.SetLimit(inboxReads)
 	for i, ch := range page.Chats {
 		in := &view.Chats[i]
-		in.Chat, in.Readable = ch, g.readable(ch.ID)
+		in.Chat, in.Readable = ch, g.Readable(ch.ID)
 		if !in.Readable {
 			continue
 		}
@@ -147,7 +143,7 @@ type Marked struct {
 // ChatMark marks a chat of the read list as read or unread, as the owner
 // does in their own app. Marking as read tells the other side its messages
 // were read.
-func (s *Service) ChatMark(ctx context.Context, g Grant, account, chat string, in MarkRequest) (res Marked, err error) {
+func (s *Service) ChatMark(ctx context.Context, g policy.Grant, account, chat string, in MarkRequest) (res Marked, err error) {
 	c, err := s.enter("chat mark", g, account, chat)
 	a := c.a
 	defer func() {

@@ -6,9 +6,10 @@ import (
 	"testing"
 
 	"github.com/i-Naji/gramux/internal/app"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
-var finder = app.Grant{Name: "finder", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats, app.ScopeContacts}}
+var finder = policy.Grant{Name: "finder", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeChats, policy.ScopeContacts}}
 
 func TestContactsNeedTheContactsScope(t *testing.T) {
 	w := newWorld(t)
@@ -18,8 +19,8 @@ func TestContactsNeedTheContactsScope(t *testing.T) {
 		t.Fatalf("contacts: %+v %v", view, err)
 	}
 	noScope := finder
-	noScope.Scopes = []string{app.ScopeChats, app.ScopeRead}
-	if _, err := w.svc.ContactList(ctx, noScope, "U1"); !errors.Is(err, app.ErrForbidden) {
+	noScope.Scopes = []string{policy.ScopeChats, policy.ScopeRead}
+	if _, err := w.svc.ContactList(ctx, noScope, "U1"); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("without the contacts scope: %v", err)
 	}
 	w.svc.Chats = nil
@@ -67,11 +68,11 @@ func TestChatsAreFoundAndNamesResolvedWithTheChatsScope(t *testing.T) {
 		}
 	}
 	noScope := finder
-	noScope.Scopes = []string{app.ScopeContacts}
-	if _, err := w.svc.FindChats(ctx, noScope, "U1", app.FindQuery{Text: "a"}); !errors.Is(err, app.ErrForbidden) {
+	noScope.Scopes = []string{policy.ScopeContacts}
+	if _, err := w.svc.FindChats(ctx, noScope, "U1", app.FindQuery{Text: "a"}); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("find without the chats scope: %v", err)
 	}
-	if _, err := w.svc.ResolveName(ctx, noScope, "U1", "alice"); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.ResolveName(ctx, noScope, "U1", "alice"); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("resolve without the chats scope: %v", err)
 	}
 }

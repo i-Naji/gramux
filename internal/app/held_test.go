@@ -15,6 +15,7 @@ import (
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/fake"
 	"github.com/i-Naji/gramux/internal/jobs"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // What a write does can change between the question and the answer. Then
@@ -144,7 +145,7 @@ func TestAFileThatWaitsIsSentAsItWasApproved(t *testing.T) {
 				t.Fatal(err)
 			}
 			g := writing("U1", "user:502")
-			g.Scopes, g.Approve = append(g.Scopes, app.ScopeFiles), []string{"send"}
+			g.Scopes, g.Approve = append(g.Scopes, policy.ScopeFiles), []string{"send"}
 			in := app.FileSendRequest{Path: "owner/contract.txt", Caption: "sign"}
 			res, err := w.svc.ChatSendFile(w.as(g), g, "U1", "user:502", in)
 			if err != nil || res.State != app.PendingApproval || spy.n != 0 {
@@ -233,7 +234,7 @@ func TestNoWriteIsMadeForAnAccessThatEnded(t *testing.T) {
 		for name, run := range table {
 			w, _, spy, msg := gateWorld(t)
 			g := writing("U1", "user:501", "user:502", "chat:601")
-			g.Scopes = append(g.Scopes, app.ScopeJoin)
+			g.Scopes = append(g.Scopes, policy.ScopeJoin)
 			caller := w.login("tok", g)
 			w.auth.revoke("t:tok")
 			if err := run(w, caller, g, target{"U1", "user:502", msg}); app.Code(err) != "forbidden" || spy.n != 0 || w.eng.CallCounts()["join:A"] != 0 {
@@ -300,7 +301,7 @@ func TestAJobThatMayNotJoinSaysWhatItMissed(t *testing.T) {
 func TestAFolderThatCannotBeReadStopsCounting(t *testing.T) {
 	w := sendWorld(t)
 	w.eng.FolderList = []engine.Folder{{ID: 2, Title: "Work", Include: []string{"user:502"}}}
-	g := app.Grant{Name: "x", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeSend}, SendTo: []string{"folder:Work"}}
+	g := policy.Grant{Name: "x", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeSend}, SendTo: []string{"folder:Work"}}
 	send := func() error {
 		w.eng.FailOnce("folders", engine.ErrUnavailable)
 		w.svc.ResolveLists(ctx, g, "U1")

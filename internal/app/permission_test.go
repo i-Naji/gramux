@@ -8,21 +8,22 @@ import (
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/botstore"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 func TestScheduledMessagesAreReadAndDeletedUnderTheirOwnScopes(t *testing.T) {
 	w := extrasWorld(t)
-	list := func(g app.Grant) error { _, err := w.svc.ScheduledList(ctx, g, "U1", "user:502"); return err }
-	change := func(g app.Grant, do string) error {
+	list := func(g policy.Grant) error { _, err := w.svc.ScheduledList(ctx, g, "U1", "user:502"); return err }
+	change := func(g policy.Grant, do string) error {
 		_, err := w.svc.ScheduledChange(ctx, g, "U1", "user:502", app.ScheduledRequest{MessageIDs: []int{3}, Do: do})
 		return err
 	}
-	sends := app.Grant{Name: "s", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeSend}, SendTo: []string{"user:502"}}
-	reads := app.Grant{Name: "r", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeRead}, ReadChats: []string{"user:502"}}
-	elsewhere := app.Grant{Name: "e", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeSend, app.ScopeRead, app.ScopeDelete},
+	sends := policy.Grant{Name: "s", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeSend}, SendTo: []string{"user:502"}}
+	reads := policy.Grant{Name: "r", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeRead}, ReadChats: []string{"user:502"}}
+	elsewhere := policy.Grant{Name: "e", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeSend, policy.ScopeRead, policy.ScopeDelete},
 		SendTo: []string{"user:501"}, ReadChats: []string{"user:501"}}
 	deletes := sends
-	deletes.Scopes = []string{app.ScopeSend, app.ScopeDelete}
+	deletes.Scopes = []string{policy.ScopeSend, policy.ScopeDelete}
 	for name, c := range map[string]struct {
 		err  error
 		goes bool
@@ -36,7 +37,7 @@ func TestScheduledMessagesAreReadAndDeletedUnderTheirOwnScopes(t *testing.T) {
 		"deleting in another chat":         {change(elsewhere, "delete"), false},
 		"sending now with send":            {change(sends, "send_now"), true},
 	} {
-		if c.goes && c.err != nil || !c.goes && !errors.Is(c.err, app.ErrForbidden) {
+		if c.goes && c.err != nil || !c.goes && !errors.Is(c.err, policy.ErrForbidden) {
 			t.Errorf("%s: %v", name, c.err)
 		}
 	}
@@ -74,14 +75,14 @@ func TestAnInlineQueryReachesThoseWhoMayReadThePersonWhoTypedIt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	answer := func(g app.Grant, id string) error {
+	answer := func(g policy.Grant, id string) error {
 		_, err := w.svc.InlineAnswer(ctx, g, "U1", id, []engine.InlineArticle{{Title: "Sunny", Text: id}}, 0)
 		return err
 	}
 	everyone := botAgent
 	everyone.ReadChats = []string{"*"}
 	for name, c := range map[string]struct {
-		g     app.Grant
+		g     policy.Grant
 		sees  []string
 		hides []string
 	}{"one of them": {botAgent, []string{"77"}, []string{"78", "79"}}, "all": {everyone, []string{"77", "78"}, []string{"79"}}} {
@@ -102,7 +103,7 @@ func TestAnInlineQueryReachesThoseWhoMayReadThePersonWhoTypedIt(t *testing.T) {
 		}
 	}
 	// One that cannot read was shown nothing.
-	if err := answer(without(everyone, app.ScopeRead), "77"); app.Code(err) != "not_found" {
+	if err := answer(without(everyone, policy.ScopeRead), "77"); app.Code(err) != "not_found" {
 		t.Errorf("without the read scope: %v", err)
 	}
 }

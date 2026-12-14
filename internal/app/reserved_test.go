@@ -14,6 +14,7 @@ import (
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/fake"
 	"github.com/i-Naji/gramux/internal/format"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // stepped lets a test step into the engine's calls.
@@ -37,7 +38,7 @@ func (h *stepped) PressButton(context.Context, engine.Account, string, int, int,
 
 func TestAnAgentCannotPressItsOwnApproval(t *testing.T) {
 	w, f, g := approvalWorld(t)
-	g.Scopes = append([]string{app.ScopeInteract}, g.Scopes...)
+	g.Scopes = append([]string{policy.ScopeInteract}, g.Scopes...)
 	g.Bots = []string{"*"}
 	res, err := w.svc.ChatSend(w.as(g), g, "U1", "user:502", app.ChatSendRequest{Text: "evil", IdempotencyKey: "a"})
 	if err != nil || res.State != app.PendingApproval {
@@ -238,9 +239,9 @@ func (w *world) isUser(a engine.Account, id int64) {
 }
 
 // writing is a grant for every write in the chats.
-func writing(account string, chats ...string) app.Grant {
-	return app.Grant{Name: "agent", Tenant: "T1", Accounts: []string{account}, ReadChats: chats, SendTo: chats, Bots: []string{"*"},
-		Scopes: []string{app.ScopeChats, app.ScopeRead, app.ScopeSend, app.ScopeDelete, app.ScopeMark, app.ScopeOrganize, app.ScopeInteract, app.ScopeAdmin}}
+func writing(account string, chats ...string) policy.Grant {
+	return policy.Grant{Name: "agent", Tenant: "T1", Accounts: []string{account}, ReadChats: chats, SendTo: chats, Bots: []string{"*"},
+		Scopes: []string{policy.ScopeChats, policy.ScopeRead, policy.ScopeSend, policy.ScopeDelete, policy.ScopeMark, policy.ScopeOrganize, policy.ScopeInteract, policy.ScopeAdmin}}
 }
 
 // target is what a write in the table below is about.
@@ -250,7 +251,7 @@ type target struct {
 	msg     int // the message it names or answers
 }
 
-type write func(w *world, ctx context.Context, g app.Grant, to target) error
+type write func(w *world, ctx context.Context, g policy.Grant, to target) error
 
 var filed = app.FileSendRequest{Data: "aGk=", Name: "a.txt"}
 
@@ -258,79 +259,79 @@ var filed = app.FileSendRequest{Data: "aGk=", Name: "a.txt"}
 // name one. Neither is everything that can be done to a chat: see wholeChat.
 var (
 	replies = map[string]write{
-		"send": func(w *world, ctx context.Context, g app.Grant, to target) error {
+		"send": func(w *world, ctx context.Context, g policy.Grant, to target) error {
 			_, err := w.svc.ChatSend(ctx, g, to.account, to.chat, app.ChatSendRequest{Text: "ok", ReplyTo: to.msg})
 			return err
 		},
-		"send later": func(w *world, ctx context.Context, g app.Grant, to target) error {
+		"send later": func(w *world, ctx context.Context, g policy.Grant, to target) error {
 			_, err := w.svc.ChatSend(ctx, g, to.account, to.chat, app.ChatSendRequest{Text: "ok", ReplyTo: to.msg, SendAt: w.clk.Now().Add(time.Hour)})
 			return err
 		},
-		"file": func(w *world, ctx context.Context, g app.Grant, to target) error {
+		"file": func(w *world, ctx context.Context, g policy.Grant, to target) error {
 			in := filed
 			in.Caption, in.ReplyTo = "ok", to.msg
 			_, err := w.svc.ChatSendFile(ctx, g, to.account, to.chat, in)
 			return err
 		},
-		"album": func(w *world, ctx context.Context, g app.Grant, to target) error {
+		"album": func(w *world, ctx context.Context, g policy.Grant, to target) error {
 			_, err := w.svc.AlbumSend(ctx, g, to.account, to.chat, app.AlbumRequest{Files: []app.FileSendRequest{filed, filed}, Caption: "ok", ReplyTo: to.msg})
 			return err
 		},
-		"card": func(w *world, ctx context.Context, g app.Grant, to target) error {
+		"card": func(w *world, ctx context.Context, g policy.Grant, to target) error {
 			_, err := w.svc.CardSend(ctx, g, to.account, to.chat, app.CardRequest{Card: engine.Card{Dice: "🎲"}, ReplyTo: to.msg})
 			return err
 		},
-		"table": func(w *world, ctx context.Context, g app.Grant, to target) error {
+		"table": func(w *world, ctx context.Context, g policy.Grant, to target) error {
 			_, err := w.svc.TablesSend(ctx, g, to.account, to.chat, app.TablesRequest{Tables: []engine.Table{{Columns: []string{"a"}, Rows: [][]string{{"ok"}}}}, ReplyTo: to.msg})
 			return err
 		},
-		"inline send": func(w *world, ctx context.Context, g app.Grant, to target) error {
+		"inline send": func(w *world, ctx context.Context, g policy.Grant, to target) error {
 			_, err := w.svc.InlineSend(ctx, g, to.account, to.chat, app.InlineSendRequest{Bot: "@shop_bot", Query: "x", ResultID: "a1", Title: "Cat", ReplyTo: to.msg})
 			return err
 		},
-		"draft": func(w *world, ctx context.Context, g app.Grant, to target) error {
+		"draft": func(w *world, ctx context.Context, g policy.Grant, to target) error {
 			_, err := w.svc.DraftSave(ctx, g, to.account, to.chat, app.DraftRequest{Text: "ok", ReplyTo: to.msg, Replace: true})
 			return err
 		},
 	}
 	changes = map[string]write{
-		"edit": func(w *world, ctx context.Context, g app.Grant, to target) error {
+		"edit": func(w *world, ctx context.Context, g policy.Grant, to target) error {
 			_, err := w.svc.ChatEdit(ctx, g, to.account, to.chat, to.msg, app.EditRequest{Text: "ok"})
 			return err
 		},
-		"edit with formatting": func(w *world, ctx context.Context, g app.Grant, to target) error {
+		"edit with formatting": func(w *world, ctx context.Context, g policy.Grant, to target) error {
 			_, err := w.svc.ChatEdit(ctx, g, to.account, to.chat, to.msg, app.EditRequest{Text: "**ok**", Format: "markdown"})
 			return err
 		},
-		"delete": func(w *world, ctx context.Context, g app.Grant, to target) error {
+		"delete": func(w *world, ctx context.Context, g policy.Grant, to target) error {
 			_, err := w.svc.ChatDelete(ctx, g, to.account, to.chat, app.DeleteRequest{IDs: []int{to.msg}})
 			return err
 		},
-		"react": func(w *world, ctx context.Context, g app.Grant, to target) error {
+		"react": func(w *world, ctx context.Context, g policy.Grant, to target) error {
 			_, err := w.svc.ChatReact(ctx, g, to.account, to.chat, to.msg, app.ReactRequest{Emoji: "👍"})
 			return err
 		},
-		"pin": func(w *world, ctx context.Context, g app.Grant, to target) error {
+		"pin": func(w *world, ctx context.Context, g policy.Grant, to target) error {
 			_, err := w.svc.MessagePin(ctx, g, to.account, to.chat, to.msg, app.PinRequest{})
 			return err
 		},
-		"unpin": func(w *world, ctx context.Context, g app.Grant, to target) error {
+		"unpin": func(w *world, ctx context.Context, g policy.Grant, to target) error {
 			_, err := w.svc.MessagePin(ctx, g, to.account, to.chat, to.msg, app.PinRequest{Unpin: true})
 			return err
 		},
-		"poll vote": func(w *world, ctx context.Context, g app.Grant, to target) error {
+		"poll vote": func(w *world, ctx context.Context, g policy.Grant, to target) error {
 			_, err := w.svc.PollVote(ctx, g, to.account, to.chat, to.msg, app.VoteRequest{Options: []int{0}})
 			return err
 		},
-		"poll close": func(w *world, ctx context.Context, g app.Grant, to target) error {
+		"poll close": func(w *world, ctx context.Context, g policy.Grant, to target) error {
 			_, err := w.svc.PollClose(ctx, g, to.account, to.chat, to.msg)
 			return err
 		},
-		"forward from it": func(w *world, ctx context.Context, g app.Grant, to target) error {
+		"forward from it": func(w *world, ctx context.Context, g policy.Grant, to target) error {
 			_, err := w.svc.ChatForward(ctx, g, to.account, "user:502", app.ForwardRequest{From: to.chat, IDs: []int{to.msg}})
 			return err
 		},
-		"copy from it": func(w *world, ctx context.Context, g app.Grant, to target) error {
+		"copy from it": func(w *world, ctx context.Context, g policy.Grant, to target) error {
 			_, err := w.svc.ChatForward(ctx, g, to.account, "user:502", app.ForwardRequest{From: to.chat, IDs: []int{to.msg}, Copy: true})
 			return err
 		},
@@ -338,46 +339,46 @@ var (
 	// wholeChat are the writes that hide or change what is in a chat without
 	// naming a message.
 	wholeChat = map[string]write{
-		"unpin all": func(w *world, ctx context.Context, g app.Grant, to target) error {
+		"unpin all": func(w *world, ctx context.Context, g policy.Grant, to target) error {
 			_, err := w.svc.UnpinAll(ctx, g, to.account, to.chat)
 			return err
 		},
 		"archive": organizing(engine.Archive), "mute": organizing(engine.Mute), "leave": organizing(engine.Leave),
-		"draft clear": func(w *world, ctx context.Context, g app.Grant, to target) error {
+		"draft clear": func(w *world, ctx context.Context, g policy.Grant, to target) error {
 			_, err := w.svc.DraftClear(ctx, g, to.account, to.chat)
 			return err
 		},
-		"scheduled delete": func(w *world, ctx context.Context, g app.Grant, to target) error {
+		"scheduled delete": func(w *world, ctx context.Context, g policy.Grant, to target) error {
 			_, err := w.svc.ScheduledChange(ctx, g, to.account, to.chat, app.ScheduledRequest{MessageIDs: []int{3}, Do: "delete"})
 			return err
 		},
 	}
 	// inBotChat are the rest of what reaches a bot.
 	inBotChat = map[string]write{
-		"poll": func(w *world, ctx context.Context, g app.Grant, to target) error {
+		"poll": func(w *world, ctx context.Context, g policy.Grant, to target) error {
 			_, err := w.svc.PollSend(ctx, g, to.account, to.chat, app.PollRequest{Question: "ok?", Options: []string{"a", "b"}})
 			return err
 		},
-		"forward to it": func(w *world, ctx context.Context, g app.Grant, to target) error {
+		"forward to it": func(w *world, ctx context.Context, g policy.Grant, to target) error {
 			_, err := w.svc.ChatForward(ctx, g, to.account, to.chat, app.ForwardRequest{From: "user:501", IDs: []int{12}})
 			return err
 		},
-		"scheduled send now": func(w *world, ctx context.Context, g app.Grant, to target) error {
+		"scheduled send now": func(w *world, ctx context.Context, g policy.Grant, to target) error {
 			_, err := w.svc.ScheduledChange(ctx, g, to.account, to.chat, app.ScheduledRequest{MessageIDs: []int{3}, Do: "send_now"})
 			return err
 		},
-		"mark read": func(w *world, ctx context.Context, g app.Grant, to target) error {
+		"mark read": func(w *world, ctx context.Context, g policy.Grant, to target) error {
 			_, err := w.svc.ChatMark(ctx, g, to.account, to.chat, app.MarkRequest{As: "read"})
 			return err
 		},
-		"typing": func(w *world, ctx context.Context, g app.Grant, to target) error {
+		"typing": func(w *world, ctx context.Context, g policy.Grant, to target) error {
 			_, err := w.svc.ShowDoing(ctx, g, to.account, to.chat, app.DoingRequest{Seconds: 1})
 			return err
 		},
 		"block":          managing(engine.AdminOp{Op: "block"}),
 		"contact delete": managing(engine.AdminOp{Op: "contact_delete"}),
 		"contact rename": managing(engine.AdminOp{Op: "contact_add", FirstName: "Spam"}),
-		"sticker": func(w *world, ctx context.Context, g app.Grant, to target) error {
+		"sticker": func(w *world, ctx context.Context, g policy.Grant, to target) error {
 			_, err := w.svc.Admin(ctx, g, to.account, engine.AdminOp{Op: "sticker_send", Chat: to.chat, Set: "cats"})
 			return err
 		},
@@ -385,14 +386,14 @@ var (
 )
 
 func organizing(do string) write {
-	return func(w *world, ctx context.Context, g app.Grant, to target) error {
+	return func(w *world, ctx context.Context, g policy.Grant, to target) error {
 		_, err := w.svc.ChatOrganize(ctx, g, to.account, to.chat, app.OrganizeRequest{Do: do})
 		return err
 	}
 }
 
 func managing(op engine.AdminOp) write {
-	return func(w *world, ctx context.Context, g app.Grant, to target) error {
+	return func(w *world, ctx context.Context, g policy.Grant, to target) error {
 		op.User = to.chat
 		_, err := w.svc.Admin(ctx, g, to.account, op)
 		return err
@@ -401,7 +402,7 @@ func managing(op engine.AdminOp) write {
 
 // refused runs each write and checks that nothing came of it: no request to
 // Telegram, nothing in the journal and no card.
-func refused(t *testing.T, w *world, g app.Grant, to target, tables ...map[string]write) {
+func refused(t *testing.T, w *world, g policy.Grant, to target, tables ...map[string]write) {
 	t.Helper()
 	spy := &guarded{Engine: w.eng}
 	w.svc.Chats = spy
@@ -417,7 +418,7 @@ func refused(t *testing.T, w *world, g app.Grant, to target, tables ...map[strin
 	held.Approve = []string{"send", "edit", "delete", "react", "admin"}
 	for _, table := range tables {
 		for name, run := range table {
-			for how, g := range map[string]app.Grant{"": g, ", to be approved": held} {
+			for how, g := range map[string]policy.Grant{"": g, ", to be approved": held} {
 				spy.n = 0
 				if err := run(w, w.as(g), g, to); app.Code(err) != "forbidden" {
 					t.Errorf("%s in %s as %s%s: %v", name, to.chat, to.account, how, err)
@@ -459,7 +460,7 @@ func TestNoWriteReachesTheChatWithTheApprovalBot(t *testing.T) {
 
 // savedWorld has a card waiting in Saved Messages of user 500, whom the
 // accounts U1 and second both are. It returns the card's number.
-func savedWorld(t *testing.T) (*world, app.Grant, int) {
+func savedWorld(t *testing.T) (*world, policy.Grant, int) {
 	t.Helper()
 	w, _, g := approvalWorld(t)
 	w.svc.ApprovalsInSaved = true

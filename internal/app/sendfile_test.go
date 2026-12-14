@@ -9,20 +9,21 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/i-Naji/gramux/internal/actions"
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/fake"
+	"github.com/i-Naji/gramux/internal/journal"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
-var filer = app.Grant{Name: "filer", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeSend, app.ScopeFiles, app.ScopeRead},
+var filer = policy.Grant{Name: "filer", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeSend, policy.ScopeFiles, policy.ScopeRead},
 	ReadChats: []string{"user:501"}, SendTo: []string{"user:502"}}
 
 func fileSendWorld(t *testing.T) (*world, string) {
 	t.Helper()
 	w := newWorld(t)
 	w.svc.Chats = w.eng
-	w.svc.Actions = actions.NewStore(w.db, w.clk.Now)
+	w.svc.Actions = journal.NewStore(w.db, w.clk.Now)
 	w.svc.FilesDir = filepath.Join(t.TempDir(), "files")
 	folder := filepath.Join(w.svc.FilesDir, "T1", "U1", app.OwnerFolder)
 	if err := os.MkdirAll(folder, 0o700); err != nil {
@@ -55,7 +56,7 @@ func TestAFileFromTheFilesFolderIsSentOnce(t *testing.T) {
 func TestAFileGivenInlineIsSent(t *testing.T) {
 	w, _ := fileSendWorld(t)
 	sender := filer
-	sender.Scopes = []string{app.ScopeSend} // no files scope needed for bytes in the request
+	sender.Scopes = []string{policy.ScopeSend} // no files scope needed for bytes in the request
 	sender.ReadChats = nil
 	data := base64.StdEncoding.EncodeToString([]byte{0xff, 0xd8, 0xff, 0xe0, 'j', 'p', 'g'})
 	res, err := w.svc.ChatSendFile(ctx, sender, "U1", "user:502", app.FileSendRequest{Data: data, Name: "../cat.jpg", As: "photo"})
@@ -112,11 +113,11 @@ func TestAPathCannotLeaveTheFilesFolder(t *testing.T) {
 		t.Error("a file outside the folder was sent")
 	}
 	noFiles := filer
-	noFiles.Scopes = []string{app.ScopeSend}
+	noFiles.Scopes = []string{policy.ScopeSend}
 	if err := os.WriteFile(filepath.Join(folder, "ok.txt"), []byte("ok"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.svc.ChatSendFile(ctx, noFiles, "U1", "user:502", app.FileSendRequest{Path: "owner/ok.txt"}); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.ChatSendFile(ctx, noFiles, "U1", "user:502", app.FileSendRequest{Path: "owner/ok.txt"}); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("a path without the files scope: %v", err)
 	}
 }
@@ -151,7 +152,7 @@ func TestASentFileIsChecked(t *testing.T) {
 	if _, err := w.svc.ChatSendFile(ctx, filer, "U1", "user:502", app.FileSendRequest{Path: "owner/report.pdf"}); app.Code(err) != "file_too_large" {
 		t.Errorf("a file over the instance's limit: %v", err)
 	}
-	if _, err := w.svc.ChatSendFile(ctx, filer, "U1", "user:501", app.FileSendRequest{Data: ok, Name: "a.txt"}); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.ChatSendFile(ctx, filer, "U1", "user:501", app.FileSendRequest{Data: ok, Name: "a.txt"}); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("a chat off the send list: %v", err)
 	}
 }

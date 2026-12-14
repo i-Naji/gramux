@@ -12,6 +12,7 @@ import (
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/jobs"
 	"github.com/i-Naji/gramux/internal/outbox"
+	"github.com/i-Naji/gramux/internal/policy"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 )
 
@@ -49,7 +50,7 @@ type Worker struct {
 	Research engine.Research
 	// Authority says whether a job's access still stands. Without one, none
 	// does.
-	Authority Authority
+	Authority policy.Authority
 	Outbox    *outbox.Outbox
 	Limits    Limits
 	Now       func() time.Time
@@ -176,17 +177,17 @@ var effects = []string{effectJoin, effectDeliver}
 
 // effect checks a job's access directly before one of its effects, and returns
 // what it allows now. An effect that is not in operations does nothing.
-func (w *Worker) effect(ctx context.Context, j jobs.Job, what string) (Grant, error) {
+func (w *Worker) effect(ctx context.Context, j jobs.Job, what string) (policy.Grant, error) {
 	op, err := lookup(what)
 	if err != nil {
-		return Grant{}, err
+		return policy.Grant{}, err
 	}
 	g, err := standing(ctx, w.Authority, j.Tenant, j.Credential, j.GrantDigest)
 	if err != nil {
-		return Grant{}, err
+		return policy.Grant{}, err
 	}
-	if !op.write() || !g.Can(op.Scope) || !g.account(j.Account) {
-		return Grant{}, ErrAccessEnded
+	if !op.write() || !g.Can(op.Scope) || !g.Account(j.Account) {
+		return policy.Grant{}, policy.ErrAccessEnded
 	}
 	return g, nil
 }
@@ -199,7 +200,7 @@ func (w *Worker) Step(ctx context.Context, c *jobs.Claim) (jobs.Outcome, error) 
 	if err == nil {
 		out, err = w.step(ctx, c)
 	}
-	if errors.Is(err, ErrAccessEnded) {
+	if errors.Is(err, policy.ErrAccessEnded) {
 		return jobs.Finished(jobs.Failed, whyEnded(c.Job.Credential)), c.Tx(ctx, func(tx *sql.Tx) error { return dropDelivery(ctx, tx, c.Job.ID) })
 	}
 	return out, err
@@ -338,7 +339,7 @@ func (w *Worker) openOne(ctx context.Context, c *jobs.Claim, a engine.Account, r
 		if err != nil {
 			return err
 		}
-		if slices.Contains(g.Approve, classJoin) {
+		if slices.Contains(g.Approve, policy.ClassJoin) {
 			// A job cannot wait for the owner. What can be read without joining
 			// is read, and the rest is said to need it.
 			s.state, s.join = srcOpen, needsJoin

@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -228,17 +227,10 @@ func ownerToken(path string, cfg *config.Config, account string) string {
 			tenants[a.Tenant] = true
 		}
 	}
-	for _, t := range cfg.Tokens {
-		if !access.IsOwner(t) || !tenants[t.Tenant] || !slices.Contains(t.Accounts, account) {
-			continue
-		}
-		if st, file, _ := configfile.CheckToken(path, t.Name, t.SHA256); st == configfile.TokenMatches {
-			if tok, err := configfile.ReadToken(file); err == nil {
-				return tok
-			}
-		}
-	}
-	return ""
+	_, tok := diag.OwnerToken(path, cfg.Tokens, func(t config.Token) bool {
+		return tenants[t.Tenant] && slices.Contains(t.Accounts, account)
+	})
+	return tok
 }
 
 // executable is the absolute path a registration launches.
@@ -305,138 +297,6 @@ func absPath(p string) (string, error) {
 	return filepath.Abs(p)
 }
 
-// authFlags choose how a new account is authorized.
-type authFlags struct {
-	qr                bool
-	tdata, sessionStr string
-	passcode          string
-	tdataAccount      int
-	mode              string
-	botToken          string
-	allowUsers        string
-}
-
-func (f *authFlags) register(fs *flag.FlagSet) {
-	fs.BoolVar(&f.qr, "qr", false, "managed login: scan a QR code with gramux login after serve starts")
-	fs.StringVar(&f.tdata, "tdata", "", "Telegram Desktop's tdata folder, used in place")
-	fs.IntVar(&f.tdataAccount, "tdata-account", 0, "which account of the tdata folder, from 0")
-	fs.StringVar(&f.passcode, "passcode-file", "", "file holding Telegram Desktop's local passcode, if it has one")
-	fs.StringVar(&f.sessionStr, "session-file", "", "file holding a Telethon, Pyrogram, GramJS or gogram session string, used in place")
-	fs.StringVar(&f.mode, "mode", "", "light or normal; default light for --tdata and --session-file, normal for --qr")
-	fs.StringVar(&f.botToken, "bot-token-file", "", "a bot account: file holding its token from @BotFather (chmod 600)")
-	fs.StringVar(&f.allowUsers, "allow-users", "", "bot accounts: people besides the paired owner who may drive it, as user:123")
-}
-
-func (f authFlags) given() bool {
-	return f.qr || f.tdata != "" || f.sessionStr != "" || f.botToken != ""
-}
-
-// account builds the entry. Files are checked to exist; their content is
-// not read until the service connects.
-func (f authFlags) account(tenant, id string) (config.Account, error) {
-	a := config.Account{Tenant: tenant, ID: id, Mode: f.mode}
-	if err := configfile.CheckName("tenant", tenant); err != nil {
-		return a, err
-	}
-	if err := configfile.CheckName("account", id); err != nil {
-		return a, err
-	}
-	n := 0
-	for _, b := range []bool{f.qr, f.tdata != "", f.sessionStr != "", f.botToken != ""} {
-		if b {
-			n++
-		}
-	}
-	if n != 1 {
-		return a, errors.New("choose one way to authorize the account: --qr, --tdata DIR, --session-file FILE or --bot-token-file FILE")
-	}
-	if f.allowUsers != "" && f.botToken == "" {
-		return a, errors.New("--allow-users goes with --bot-token-file")
-	}
-	if f.botToken != "" {
-		if f.mode == "light" {
-			return a, errors.New("a bot stays connected to receive messages: leave out --mode light")
-		}
-		file, err := absPath(f.botToken)
-		if err != nil {
-			return a, err
-		}
-		fi, err := os.Lstat(file)
-		switch {
-		case err != nil || !fi.Mode().IsRegular():
-			return a, fmt.Errorf("--bot-token-file %s is not a file", file)
-		case fi.Mode().Perm()&0o077 != 0:
-			return a, fmt.Errorf("--bot-token-file %s can be read by others; run chmod 600 on it first", file)
-		}
-		a.Kind, a.BotToken, a.Mode = config.KindBot, file, ""
-		for _, u := range access.SplitList(f.allowUsers) {
-			if !strings.HasPrefix(u, "user:") {
-				return a, fmt.Errorf("--allow-users %q: name each person by id, such as user:123", u)
-			}
-			a.AllowUsers = append(a.AllowUsers, u)
-		}
-		return a, nil
-	}
-	if f.mode != "" && f.mode != "light" && f.mode != "normal" {
-		return a, fmt.Errorf("--mode %q: light or normal", f.mode)
-	}
-	if f.tdata == "" && (f.passcode != "" || f.tdataAccount != 0) {
-		return a, errors.New("--passcode-file and --tdata-account go with --tdata")
-	}
-	if f.tdataAccount < 0 {
-		return a, errors.New("--tdata-account counts from 0")
-	}
-	switch {
-	case f.tdata != "":
-		dir, err := absPath(f.tdata)
-		if err != nil {
-			return a, err
-		}
-		if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
-			return a, fmt.Errorf("--tdata %s is not a folder", dir)
-		}
-		pass, err := absPath(f.passcode)
-		if err != nil {
-			return a, err
-		}
-		if pass != "" {
-			if fi, err := os.Stat(pass); err != nil || !fi.Mode().IsRegular() {
-				return a, fmt.Errorf("--passcode-file %s is not a file", pass)
-			}
-		}
-		a.Session = &config.SessionSource{TData: dir, TDataAccount: f.tdataAccount, PasscodeFile: pass}
-	case f.sessionStr != "":
-		file, err := absPath(f.sessionStr)
-		if err != nil {
-			return a, err
-		}
-		if fi, err := os.Stat(file); err != nil || !fi.Mode().IsRegular() {
-			return a, fmt.Errorf("--session-file %s is not a file", file)
-		}
-		a.Session = &config.SessionSource{StringFile: file}
-	}
-	return a, nil
-}
-
-// describeAccount says how an account is authorized, without its secrets.
-func describeAccount(a config.Account, engine string) string {
-	switch {
-	case engine == config.EngineFixture:
-		return "fixture"
-	case a.IsBot():
-		who := "its paired owner"
-		if len(a.AllowUsers) > 0 {
-			who += " and " + strings.Join(a.AllowUsers, ", ")
-		}
-		return "bot, token file " + a.BotToken + "; driven by " + who + " (pair with gramux login)"
-	case a.Session != nil && a.Session.TData != "":
-		return fmt.Sprintf("Telegram Desktop data at %s (account %d), in place", a.Session.TData, a.Session.TDataAccount)
-	case a.Session != nil:
-		return "session string file " + a.Session.StringFile + ", in place"
-	}
-	return "managed login (gramux login)"
-}
-
 // running reports whether the service at listen answers.
 func (c *cli) running(listen string) bool {
 	return diag.Probe(context.Background(), diag.BaseURL(listen), "/healthz", 700*time.Millisecond).Status == diag.OK
@@ -448,20 +308,4 @@ func (c *cli) restartNote(listen string) {
 	if c.running(listen) {
 		fmt.Fprintf(c.out, "\nThe service at %s is running with the previous configuration. Restart gramux serve to use the change.\n", diag.BaseURL(listen))
 	}
-}
-
-// expiresAt reads --expires: a span from now, such as 24h or 7d, or a time.
-func expiresAt(v string, now time.Time) (time.Time, error) {
-	if days, ok := strings.CutSuffix(v, "d"); ok {
-		if n, err := strconv.Atoi(days); err == nil && n > 0 && n <= 3650 {
-			return now.Add(time.Duration(n) * 24 * time.Hour).UTC().Truncate(time.Second), nil
-		}
-	}
-	if d, err := time.ParseDuration(v); err == nil && d > 0 {
-		return now.Add(d).UTC().Truncate(time.Second), nil
-	}
-	if at, err := time.Parse(time.RFC3339, v); err == nil && at.After(now) {
-		return at.UTC(), nil
-	}
-	return time.Time{}, fmt.Errorf("--expires %q: give a span such as 24h or 7d, or a future time such as 2027-01-31T18:00:00Z", v)
 }

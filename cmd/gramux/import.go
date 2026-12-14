@@ -16,7 +16,6 @@ import (
 
 	"github.com/gotd/td/session"
 	"github.com/gotd/td/session/tdesktop"
-
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/configfile"
@@ -293,4 +292,22 @@ func counted(n int, what string) string {
 		return "1 " + what
 	}
 	return strconv.Itoa(n) + " " + what + "s"
+}
+
+func (c *cli) importCmd(ctx context.Context, args []string) error {
+	// import keeps its own flags; the configuration defaults like the rest.
+	has := false
+	for _, a := range args {
+		if a == "--config" || a == "-config" || strings.HasPrefix(a, "--config=") || strings.HasPrefix(a, "-config=") {
+			has = true
+		}
+	}
+	if !has && !containsHelp(args) {
+		path, err := c.configPath("")
+		if err != nil {
+			return err
+		}
+		args = append([]string{"--config", path}, args...)
+	}
+	return c.importSession(ctx, args)
 }

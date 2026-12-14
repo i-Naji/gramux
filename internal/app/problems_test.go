@@ -9,6 +9,7 @@ import (
 
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // A failure tells the caller what happened in a stable word, Telegram's
@@ -31,8 +32,8 @@ func TestAProblemSaysWhatToDoNext(t *testing.T) {
 		{fmt.Errorf("x: %w", engine.ErrUnknownCursor), "invalid_request", "", "correct", 0, "cursor"},
 		{engine.ErrDuplicateSend, "rejected", "", "", 0, ""},
 		{engine.ErrNotSent, "not_sent", "", "can be made again", 0, ""},
-		{app.ErrForbidden, "forbidden", "", "do not retry", 0, ""},
-		{app.ErrAccessEnded, "forbidden", "", "do not retry", 0, ""},
+		{policy.ErrForbidden, "forbidden", "", "do not retry", 0, ""},
+		{policy.ErrAccessEnded, "forbidden", "", "do not retry", 0, ""},
 		{fmt.Errorf("x: %w", &engine.OtherUser{Account: u1, Was: 5, Is: 6}), "other_user", "", "gramux import --force --account U1 --tenant T1", 0, ""},
 	} {
 		p := app.Explain(c.err)

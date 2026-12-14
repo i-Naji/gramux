@@ -19,6 +19,7 @@ import (
 	"github.com/i-Naji/gramux/internal/fixture"
 	"github.com/i-Naji/gramux/internal/jobs"
 	"github.com/i-Naji/gramux/internal/outbox"
+	"github.com/i-Naji/gramux/internal/policy"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 	"github.com/i-Naji/gramux/internal/testkit"
 )
@@ -28,14 +29,14 @@ var (
 	u1  = engine.Account{Tenant: "T1", User: "U1"}
 	u2  = engine.Account{Tenant: "T2", User: "U2"}
 
-	owner = app.Grant{Name: "owner", Tenant: "T1", Accounts: []string{"U1"},
-		Scopes: []string{app.ScopeResearch, app.ScopeJoin, app.ScopeDeliver, app.ScopeEvidence}}
-	other = app.Grant{Name: "other", Tenant: "T2", Accounts: []string{"U2"},
-		Scopes: []string{app.ScopeResearch, app.ScopeJoin, app.ScopeDeliver, app.ScopeEvidence}}
+	owner = policy.Grant{Name: "owner", Tenant: "T1", Accounts: []string{"U1"},
+		Scopes: []string{policy.ScopeResearch, policy.ScopeJoin, policy.ScopeDeliver, policy.ScopeEvidence}}
+	other = policy.Grant{Name: "other", Tenant: "T2", Accounts: []string{"U2"},
+		Scopes: []string{policy.ScopeResearch, policy.ScopeJoin, policy.ScopeDeliver, policy.ScopeEvidence}}
 )
 
 // anyone lets every caller's client ask the person.
-func anyone(app.Principal) bool { return true }
+func anyone(policy.Principal) bool { return true }
 
 const lease = time.Minute
 
@@ -95,7 +96,7 @@ func (w *world) base() app.Request {
 	}
 }
 
-func (w *world) start(g app.Grant, req app.Request) app.Job {
+func (w *world) start(g policy.Grant, req app.Request) app.Job {
 	w.t.Helper()
 	j, _, err := w.svc.Start(w.as(g), g, req)
 	if err != nil {
@@ -118,7 +119,7 @@ func (w *world) drain() {
 	}
 }
 
-func (w *world) status(g app.Grant, id string) app.Job {
+func (w *world) status(g policy.Grant, id string) app.Job {
 	w.t.Helper()
 	j, err := w.svc.Status(ctx, g, id)
 	if err != nil {
@@ -127,7 +128,7 @@ func (w *world) status(g app.Grant, id string) app.Job {
 	return j
 }
 
-func (w *world) result(g app.Grant, id string) *app.Result {
+func (w *world) result(g policy.Grant, id string) *app.Result {
 	w.t.Helper()
 	r, err := w.svc.Result(ctx, g, id)
 	if err != nil {
@@ -344,7 +345,7 @@ func TestAnotherTenantCanNeitherUseNorSeeTheAccountOrItsJobs(t *testing.T) {
 	mine := w.start(owner, w.base())
 	w.drain()
 
-	if _, _, err := w.svc.Start(w.as(other), other, w.base()); !errors.Is(err, app.ErrForbidden) {
+	if _, _, err := w.svc.Start(w.as(other), other, w.base()); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("T2 started a job on T1's account: %v", err)
 	}
 	if _, err := w.svc.Status(ctx, other, mine.ID); !errors.Is(err, app.ErrNotFound) {
@@ -379,35 +380,35 @@ func TestAnotherTenantCanNeitherUseNorSeeTheAccountOrItsJobs(t *testing.T) {
 
 func TestAGrantLimitsWhatACallerMayAsk(t *testing.T) {
 	w := newWorld(t)
-	scoped := func(scopes ...string) app.Grant {
-		return app.Grant{Name: "agent", Tenant: "T1", Accounts: []string{"U1"}, Scopes: scopes}
+	scoped := func(scopes ...string) policy.Grant {
+		return policy.Grant{Name: "agent", Tenant: "T1", Accounts: []string{"U1"}, Scopes: scopes}
 	}
-	if _, _, err := w.svc.Start(w.as(scoped(app.ScopeResearch, app.ScopeDeliver)), scoped(app.ScopeResearch, app.ScopeDeliver), w.base()); !errors.Is(err, app.ErrForbidden) {
+	if _, _, err := w.svc.Start(w.as(scoped(policy.ScopeResearch, policy.ScopeDeliver)), scoped(policy.ScopeResearch, policy.ScopeDeliver), w.base()); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("join without the join scope: %v", err)
 	}
-	if _, _, err := w.svc.Start(w.as(scoped(app.ScopeResearch, app.ScopeJoin)), scoped(app.ScopeResearch, app.ScopeJoin), w.base()); !errors.Is(err, app.ErrForbidden) {
+	if _, _, err := w.svc.Start(w.as(scoped(policy.ScopeResearch, policy.ScopeJoin)), scoped(policy.ScopeResearch, policy.ScopeJoin), w.base()); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("delivery without the deliver scope: %v", err)
 	}
-	if _, _, err := w.svc.Start(w.as(scoped(app.ScopeEvidence)), scoped(app.ScopeEvidence), w.base()); !errors.Is(err, app.ErrForbidden) {
+	if _, _, err := w.svc.Start(w.as(scoped(policy.ScopeEvidence)), scoped(policy.ScopeEvidence), w.base()); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("start without the research scope: %v", err)
 	}
 	wrongAccount := owner
 	wrongAccount.Accounts = []string{"U9"}
-	if _, _, err := w.svc.Start(w.as(wrongAccount), wrongAccount, w.base()); !errors.Is(err, app.ErrForbidden) {
+	if _, _, err := w.svc.Start(w.as(wrongAccount), wrongAccount, w.base()); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("start on an account outside the grant: %v", err)
 	}
 	listed := owner
 	listed.Sources = []string{"@a_channel", "+invB"}
-	if _, _, err := w.svc.Start(w.as(listed), listed, w.base()); !errors.Is(err, app.ErrForbidden) {
+	if _, _, err := w.svc.Start(w.as(listed), listed, w.base()); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("a source outside the grant's list: %v", err)
 	}
 
 	// A caller without the evidence scope gets links and coverage, no text.
 	req := w.base()
 	req.Join, req.DeliverTo = false, app.Pull
-	j := w.start(scoped(app.ScopeResearch), req)
+	j := w.start(scoped(policy.ScopeResearch), req)
 	w.drain()
-	r := w.result(scoped(app.ScopeResearch), j.ID)
+	r := w.result(scoped(policy.ScopeResearch), j.ID)
 	if len(r.Findings) == 0 {
 		t.Fatal("no findings")
 	}
@@ -742,7 +743,7 @@ func TestAGrantListsTheJobsItCanSeeNewestFirst(t *testing.T) {
 	if list, err := w.svc.List(ctx, narrow, 10); err != nil || len(list) != 1 || list[0].ID != second.ID {
 		t.Errorf("a grant limited to one source lists %+v %v", list, err)
 	}
-	stranger := app.Grant{Name: "other", Tenant: "T2", Accounts: []string{"U2"}, Scopes: owner.Scopes}
+	stranger := policy.Grant{Name: "other", Tenant: "T2", Accounts: []string{"U2"}, Scopes: owner.Scopes}
 	if list, err := w.svc.List(ctx, stranger, 10); err != nil || len(list) != 0 {
 		t.Errorf("another tenant lists %+v %v", list, err)
 	}
@@ -751,7 +752,7 @@ func TestAGrantListsTheJobsItCanSeeNewestFirst(t *testing.T) {
 	if list, err := w.svc.List(ctx, elsewhere, 10); err != nil || len(list) != 0 {
 		t.Errorf("a grant for another account lists %+v %v", list, err)
 	}
-	if _, err := w.svc.List(ctx, talker, 10); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.List(ctx, talker, 10); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("a grant without the research scope: %v", err)
 	}
 }

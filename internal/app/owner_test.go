@@ -3,7 +3,6 @@ package app_test
 import (
 	"context"
 	"errors"
-	"github.com/i-Naji/gramux/internal/testkit"
 	"log/slog"
 	"strings"
 	"sync"
@@ -16,11 +15,13 @@ import (
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/fake"
 	"github.com/i-Naji/gramux/internal/identity"
+	"github.com/i-Naji/gramux/internal/policy"
+	"github.com/i-Naji/gramux/internal/testkit"
 )
 
 var ownerBot = engine.Account{Tenant: "T1", User: "mybot"}
 
-var agentWithOwner = app.Grant{Name: "helper", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{app.ScopeChats, app.ScopeOwner}}
+var agentWithOwner = policy.Grant{Name: "helper", Tenant: "T1", Accounts: []string{"U1"}, Scopes: []string{policy.ScopeChats, policy.ScopeOwner}}
 
 func ownerWorld(t *testing.T) (*world, *fakeBotWriter) {
 	t.Helper()
@@ -54,13 +55,13 @@ func TestNotifyTheOwnerOnce(t *testing.T) {
 		t.Errorf("the same key notified twice: %+v", again)
 	}
 	noScope := agentWithOwner
-	noScope.Scopes = []string{app.ScopeChats}
-	if _, err := w.svc.NotifyOwner(ctx, noScope, app.OwnerMessage{Text: "x", IdempotencyKey: "n2"}); !errors.Is(err, app.ErrForbidden) {
+	noScope.Scopes = []string{policy.ScopeChats}
+	if _, err := w.svc.NotifyOwner(ctx, noScope, app.OwnerMessage{Text: "x", IdempotencyKey: "n2"}); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("without the owner scope: %v", err)
 	}
 	elsewhere := agentWithOwner
 	elsewhere.Tenant = "T2"
-	if _, err := w.svc.NotifyOwner(ctx, elsewhere, app.OwnerMessage{Text: "x", IdempotencyKey: "n3"}); !errors.Is(err, app.ErrForbidden) {
+	if _, err := w.svc.NotifyOwner(ctx, elsewhere, app.OwnerMessage{Text: "x", IdempotencyKey: "n3"}); !errors.Is(err, policy.ErrForbidden) {
 		t.Errorf("another tenant: %v", err)
 	}
 }

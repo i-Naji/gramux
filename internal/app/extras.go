@@ -9,11 +9,8 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
-
-// ScopeOrganize allows archiving, muting, pinning in the list and leaving
-// the chats on the grant's ReadChats list, as the owner does in their app.
-const ScopeOrganize = "organize"
 
 // Limits of the calls below.
 const (
@@ -34,7 +31,7 @@ type PinRequest struct {
 
 // MessagePin pins a message for everyone in a chat of the send list, or
 // unpins it.
-func (s *Service) MessagePin(ctx context.Context, g Grant, account, chat string, msgID int, in PinRequest) (res Changed, err error) {
+func (s *Service) MessagePin(ctx context.Context, g policy.Grant, account, chat string, msgID int, in PinRequest) (res Changed, err error) {
 	c, err := s.enter("message pin", g, account, chat)
 	a := c.a
 	defer func() { c.done(err, "chat", chat, "message", msgID, "unpin", in.Unpin) }()
@@ -64,7 +61,7 @@ func (s *Service) MessagePin(ctx context.Context, g Grant, account, chat string,
 
 // PinnedList returns the pinned messages of a chat of the read list,
 // newest first.
-func (s *Service) PinnedList(ctx context.Context, g Grant, account, chat string) (view ChatView, err error) {
+func (s *Service) PinnedList(ctx context.Context, g policy.Grant, account, chat string) (view ChatView, err error) {
 	c, err := s.enter("pinned", g, account, chat)
 	a := c.a
 	defer func() { c.done(err, "chat", chat, "messages", len(view.Messages)) }()
@@ -93,7 +90,7 @@ type ContextView struct {
 
 // MessageContext returns a message of a chat of the read list with the
 // messages around it.
-func (s *Service) MessageContext(ctx context.Context, g Grant, account, chat string, msgID int, q ContextQuery) (view ContextView, err error) {
+func (s *Service) MessageContext(ctx context.Context, g policy.Grant, account, chat string, msgID int, q ContextQuery) (view ContextView, err error) {
 	c, err := s.enter("message context", g, account, chat)
 	a := c.a
 	defer func() { c.done(err, "chat", chat, "message", msgID) }()
@@ -126,7 +123,7 @@ type WaitAllView struct {
 
 // WaitAll waits until someone writes in a chat of the read list, or the
 // wait is over. Messages in other chats do not end it.
-func (s *Service) WaitAll(ctx context.Context, g Grant, account string, q WaitAllQuery) (view WaitAllView, err error) {
+func (s *Service) WaitAll(ctx context.Context, g policy.Grant, account string, q WaitAllQuery) (view WaitAllView, err error) {
 	c, err := s.enter("wait all", g, account, "")
 	g = c.g
 	a := c.a
@@ -137,13 +134,13 @@ func (s *Service) WaitAll(ctx context.Context, g Grant, account string, q WaitAl
 		return WaitAllView{}, err
 	}
 	if len(g.ReadChats) == 0 {
-		return WaitAllView{}, ErrForbidden
+		return WaitAllView{}, policy.ErrForbidden
 	}
 	if q.WaitSeconds < 0 {
 		return WaitAllView{}, bad("wait_seconds", "must not be negative")
 	}
 	seconds := size(q.WaitSeconds, DefaultChatWait, MaxChatWait)
-	found, err := s.Chats.WaitAny(ctx, a, g.readable, time.Duration(seconds)*time.Second)
+	found, err := s.Chats.WaitAny(ctx, a, g.Readable, time.Duration(seconds)*time.Second)
 	if err == nil {
 		err = s.stillAsked(ctx)
 	}
@@ -152,7 +149,7 @@ func (s *Service) WaitAll(ctx context.Context, g Grant, account string, q WaitAl
 	}
 	view = WaitAllView{Messages: []FoundMessage{}, TimedOut: len(found) == 0}
 	for _, f := range found {
-		if g.readable(f.Chat) {
+		if g.Readable(f.Chat) {
 			view.Messages = append(view.Messages, FoundMessage{Chat: f.Chat, ChatTitle: f.ChatTitle, ChatMessage: chatMessages([]engine.ChatMessage{f.ChatMessage})[0]})
 		}
 	}
@@ -172,7 +169,7 @@ type PollRequest struct {
 }
 
 // PollSend sends a poll to a chat of the send list, journaled like a send.
-func (s *Service) PollSend(ctx context.Context, g Grant, account, chat string, in PollRequest) (res ActionResult, err error) {
+func (s *Service) PollSend(ctx context.Context, g policy.Grant, account, chat string, in PollRequest) (res ActionResult, err error) {
 	c, err := s.enter("poll send", g, account, chat)
 	a := c.a
 	defer func() {
@@ -231,7 +228,7 @@ type VoteRequest struct {
 }
 
 // PollVote votes in a poll of a chat of the send list.
-func (s *Service) PollVote(ctx context.Context, g Grant, account, chat string, msgID int, in VoteRequest) (res Changed, err error) {
+func (s *Service) PollVote(ctx context.Context, g policy.Grant, account, chat string, msgID int, in VoteRequest) (res Changed, err error) {
 	c, err := s.enter("poll vote", g, account, chat)
 	a := c.a
 	defer func() { c.done(err, "chat", chat, "message", msgID, "options", in.Options) }()
@@ -278,7 +275,7 @@ var steps = map[string]bool{engine.Archive: true, engine.Unarchive: true, engine
 
 // ChatOrganize archives, mutes, pins in the list or leaves a chat of the
 // read list.
-func (s *Service) ChatOrganize(ctx context.Context, g Grant, account, chat string, in OrganizeRequest) (res Changed, err error) {
+func (s *Service) ChatOrganize(ctx context.Context, g policy.Grant, account, chat string, in OrganizeRequest) (res Changed, err error) {
 	if !steps[in.Do] {
 		return Changed{}, bad("do", "is archive, unarchive, mute, unmute, pin, unpin or leave")
 	}
@@ -330,7 +327,7 @@ type Transcript struct {
 
 // Transcribe asks Telegram for the words of a voice or video note in a chat
 // of the read list, and waits for them up to TranscribeWait seconds.
-func (s *Service) Transcribe(ctx context.Context, g Grant, account, chat string, msgID int) (res Transcript, err error) {
+func (s *Service) Transcribe(ctx context.Context, g policy.Grant, account, chat string, msgID int) (res Transcript, err error) {
 	c, err := s.enter("transcribe", g, account, chat)
 	a := c.a
 	defer func() {
@@ -366,7 +363,7 @@ type AlbumRequest struct {
 
 // AlbumSend sends an album to a chat of the send list, journaled like a
 // send, one identifier per file.
-func (s *Service) AlbumSend(ctx context.Context, g Grant, account, chat string, in AlbumRequest) (res ActionResult, err error) {
+func (s *Service) AlbumSend(ctx context.Context, g policy.Grant, account, chat string, in AlbumRequest) (res ActionResult, err error) {
 	c, err := s.enter("album send", g, account, chat)
 	a := c.a
 	defer func() {
