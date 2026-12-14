@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -780,5 +781,82 @@ func TestAJobIsListedBehindManyOthers(t *testing.T) {
 	narrow.Sources = []string{"@a_channel"}
 	if list, err := w.svc.List(ctx, narrow, 10); err != nil || len(list) != 1 || list[0].ID != mine.ID || len(list[0].Sources) != 1 {
 		t.Errorf("listed %+v %v, want job %s", list, err, mine.ID)
+	}
+}
+
+func searches(w *world) (n int) {
+	for k, v := range w.eng.Calls {
+		if strings.HasPrefix(k, "search:") {
+			n += v
+		}
+	}
+	return n
+}
+
+func TestAFloodWaitOnTheFourthTermRepeatsOnlyThatTerm(t *testing.T) {
+	w := newWorld(t)
+	req := w.base()
+	req.Sources, req.Terms = []string{"@a_channel"}, []string{"one", "two", "three", "four", "five"}
+	j := w.start(owner, req)
+	store := w.svc.Jobs
+	c, err := store.Claim(ctx, "w1", lease)
+	if err != nil || c == nil {
+		t.Fatal(c, err)
+	}
+	done := func() (n int) {
+		if err := w.db.QueryRowContext(ctx, `SELECT terms_done FROM job_source WHERE job_id = ?`, j.ID).Scan(&n); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for done() < 3 {
+		if _, err := w.worker.Step(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Reload(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.eng.FloodOnce("search", 30*time.Second)
+	if out, err := w.worker.Step(ctx, c); err != nil || done() != 3 {
+		t.Fatalf("flooded step: %+v %v, terms done %d", out, err, done())
+	}
+	if err := c.Wait(ctx, w.clk.Now().Add(31*time.Second), "flood_wait"); err != nil {
+		t.Fatal(err)
+	}
+	w.clk.Add(time.Minute)
+	w.drain()
+	if got := w.status(owner, j.ID); got.State != jobs.Done {
+		t.Fatalf("job: %s %s", got.State, got.Reason)
+	}
+	if n := searches(w); n != 5 {
+		t.Errorf("%d searches, want 5: terms 1 to 3 once, 4 and 5 once", n)
+	}
+}
+
+func TestAWorkerWhoseLeaseRanOutJoinsNothing(t *testing.T) {
+	w := newWorld(t)
+	w.start(owner, w.base())
+	c, err := w.svc.Jobs.Claim(ctx, "w1", lease)
+	if err != nil || c == nil {
+		t.Fatal(c, err)
+	}
+	var stepErr error
+	for range 6 {
+		w.clk.Add(2 * lease) // the lease runs out before each step
+		if _, stepErr = w.worker.Step(ctx, c); stepErr != nil {
+			break
+		}
+		if err := c.Reload(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !errors.Is(stepErr, jobs.ErrLostLease) {
+		t.Fatalf("step error %v, want the lease lost", stepErr)
+	}
+	for k := range w.eng.Calls {
+		if strings.HasPrefix(k, "join:") {
+			t.Errorf("a worker without a lease joined: %s", k)
+		}
 	}
 }

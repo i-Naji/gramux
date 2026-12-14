@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -426,5 +427,89 @@ func TestTheRecordsOfAJobGoWhenItEnds(t *testing.T) {
 		if want := map[bool]int{true: 1}[state == jobs.Waiting]; n != want {
 			t.Errorf("%s: %d records, want %d", state, n, want)
 		}
+	}
+}
+
+func TestASlowAccountDoesNotDelayAnothersJob(t *testing.T) {
+	s, _, _ := open(t)
+	slow := create(t, s, newJob("T1", "U1", "k1", `{}`))
+	fast := create(t, s, newJob("T2", "U2", "k1", `{}`))
+	release := make(chan struct{})
+	started := make(chan string, 2)
+	r := &jobs.Runner{Store: s, Owner: "w", Lease: time.Minute, Poll: time.Hour, Retry: time.Second, MaxFailures: 3, Workers: 2,
+		Handler: stepFunc(func(ctx context.Context, c *jobs.Claim) (jobs.Outcome, error) {
+			started <- c.Job.ID
+			if c.Job.ID == slow.ID {
+				<-release
+			}
+			return jobs.Finished(jobs.Done, ""), nil
+		})}
+	run, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); _ = r.Run(run) }()
+	defer func() { cancel(); <-done }()
+	deadline := time.After(5 * time.Second)
+	for finished := false; !finished; {
+		select {
+		case <-started:
+		case <-deadline:
+			t.Fatal("jobs did not start")
+		}
+		if j, _, _ := s.Get(ctx, "T2", fast.ID); j.State == jobs.Done {
+			finished = true
+		} else {
+			time.Sleep(5 * time.Millisecond)
+			if j, _, _ = s.Get(ctx, "T2", fast.ID); j.State == jobs.Done {
+				finished = true
+			}
+		}
+	}
+	if j, _, _ := s.Get(ctx, "T1", slow.ID); j.State == jobs.Done {
+		t.Fatal("the slow job was not slow")
+	}
+	close(release)
+}
+
+func TestWakingWakesEveryWorker(t *testing.T) {
+	s, _, _ := open(t)
+	var n atomic.Int32
+	r := &jobs.Runner{Store: s, Owner: "w", Lease: time.Minute, Poll: time.Hour, Retry: time.Second, MaxFailures: 3, Workers: 3,
+		Handler: stepFunc(func(ctx context.Context, c *jobs.Claim) (jobs.Outcome, error) {
+			n.Add(1)
+			return jobs.Finished(jobs.Done, ""), nil
+		})}
+	run, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); _ = r.Run(run) }()
+	defer func() { cancel(); <-done }()
+	time.Sleep(50 * time.Millisecond) // all asleep
+	for i := range 3 {
+		create(t, s, newJob("T", fmt.Sprint("U", i), "k", `{}`))
+	}
+	r.Wake()
+	for i := 0; i < 200 && n.Load() < 3; i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if n.Load() != 3 {
+		t.Fatalf("%d jobs ran after one wake, want 3", n.Load())
+	}
+}
+
+func TestAClaimIsNotHeldOnceItsLeaseRanOutOrAnotherTookOver(t *testing.T) {
+	s, clk, _ := open(t)
+	create(t, s, newJob("T1", "U1", "k1", `{}`))
+	old, _ := s.Claim(ctx, "w1", time.Minute)
+	if err := old.Held(ctx); err != nil {
+		t.Fatalf("a fresh claim: %v", err)
+	}
+	clk.Add(2 * time.Minute)
+	if err := old.Held(ctx); !errors.Is(err, jobs.ErrLostLease) {
+		t.Fatalf("an expired lease: %v", err)
+	}
+	if fresh, _ := s.Claim(ctx, "w2", time.Minute); fresh == nil {
+		t.Fatal("no takeover")
+	}
+	if err := old.Held(ctx); !errors.Is(err, jobs.ErrLostLease) {
+		t.Fatalf("after a takeover: %v", err)
 	}
 }

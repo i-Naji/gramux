@@ -64,27 +64,63 @@ type Runner struct {
 	// only that a step failed: the cause may name internals.
 	OnError func(job Job, err error)
 
-	wakeOnce sync.Once
-	wake     chan struct{}
+	// Workers is how many jobs Run drives at once; zero is one. The claim
+	// keeps an account to one job whatever the number.
+	Workers int
+
+	mu   sync.Mutex
+	wake chan struct{} // closed at the next Wake
 }
 
+// signal is the channel that the next Wake closes.
 func (r *Runner) signal() chan struct{} {
-	r.wakeOnce.Do(func() { r.wake = make(chan struct{}, 1) })
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.wake == nil {
+		r.wake = make(chan struct{})
+	}
 	return r.wake
 }
 
-// Wake makes a sleeping Run look for work now.
+// Wake makes every sleeping worker of Run look for work now.
 func (r *Runner) Wake() {
-	select {
-	case r.signal() <- struct{}{}:
-	default:
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.wake != nil {
+		close(r.wake)
+		r.wake = nil
 	}
 }
 
-// Run works until ctx ends.
+// Run works until ctx ends: with Workers goroutines, the first error of one
+// stops them all.
 func (r *Runner) Run(ctx context.Context) error {
-	wake := r.signal()
+	if r.Workers <= 1 {
+		return r.work(ctx)
+	}
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	errs := make(chan error, r.Workers)
+	for range r.Workers {
+		go func() {
+			err := r.work(ctx)
+			stop()
+			errs <- err
+		}()
+	}
+	var first error
+	for range r.Workers {
+		if err := <-errs; first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+// work is one worker's loop.
+func (r *Runner) work(ctx context.Context) error {
 	for {
+		wake := r.signal() // before looking, so a Wake in between is not lost
 		worked, err := r.RunOne(ctx)
 		if ctx.Err() != nil {
 			return nil

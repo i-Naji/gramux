@@ -674,3 +674,31 @@ func sizes(m map[string][]byte) map[string]int {
 	}
 	return out
 }
+
+// A source that was searched had read every term of its job.
+func TestTheUpgradeCountsTheTermsOfSearchedSources(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "service.db")
+	sqlitetest.Old{Version: 2, Features: sqlitetest.Features{Normal: true}}.Write(t, path)
+	if _, err := sqlite.MigrateWith(ctx, path, sqlite.Migrations[:14]); err != nil { // everything before the step
+		t.Fatal(err)
+	}
+	old := sqlitetest.OpenFile(t, path)
+	for _, q := range []string{
+		`INSERT INTO job (id,tenant,account,caller,idem_key,request_hash,request,state,created_at,deadline_at,next_run_at)
+			VALUES ('j','T','U','c','k','h','{"terms":["a","b","c"]}','waiting',0,0,0)`,
+		`INSERT INTO job_source (job_id,idx,ref,state,searched) VALUES ('j',0,'x','open',1), ('j',1,'y','open',0)`,
+	} {
+		if _, err := old.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old.Close()
+	if _, err := sqlite.Migrate(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	db := testkit.DBAt(t, path)
+	var searched, unsearched int
+	if err := db.QueryRow(`SELECT (SELECT terms_done FROM job_source WHERE idx = 0), (SELECT terms_done FROM job_source WHERE idx = 1)`).Scan(&searched, &unsearched); err != nil || searched != 3 || unsearched != 0 {
+		t.Fatalf("terms done %d and %d, %v; want 3 and 0", searched, unsearched, err)
+	}
+}

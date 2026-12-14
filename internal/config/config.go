@@ -605,6 +605,9 @@ type Config struct {
 	// Linux, where the kernel can limit the process that reads them, and
 	// false elsewhere.
 	PDFText *bool `json:"pdf_text,omitempty"`
+	// ResearchWorkers is how many research jobs run at once, one for each
+	// account at most: 1 to 8, default 2.
+	ResearchWorkers *int `json:"research_workers,omitempty"`
 
 	grants map[string]app.Grant // by token hash
 	file   string
@@ -701,6 +704,14 @@ func (c *Config) Idle() time.Duration {
 		return DefaultIdle
 	}
 	return time.Duration(*c.Connection.IdleMinutes) * time.Minute
+}
+
+// Workers is how many research jobs run at once.
+func (c *Config) Workers() int {
+	if c.ResearchWorkers == nil {
+		return 2
+	}
+	return *c.ResearchWorkers
 }
 
 // ReadPDFs reports whether view takes the text out of PDFs.
@@ -859,6 +870,9 @@ func (c *Config) check() error {
 	}
 	if c.Connection != nil && c.Connection.IdleMinutes != nil && *c.Connection.IdleMinutes < 0 {
 		return fmt.Errorf("connection: idle_minutes must not be negative")
+	}
+	if c.ResearchWorkers != nil && (*c.ResearchWorkers < 1 || *c.ResearchWorkers > 8) {
+		return fmt.Errorf("research_workers must be 1 to 8")
 	}
 	if len(c.AccountList) == 0 {
 		return fmt.Errorf("accounts: at least one is required")

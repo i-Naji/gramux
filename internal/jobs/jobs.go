@@ -372,6 +372,18 @@ func (c *Claim) Tx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	return tx.Commit()
 }
 
+// Held says whether the claim still holds the job: no one took it over, and
+// the lease has not run out. Check it directly before what cannot be undone.
+func (c *Claim) Held(ctx context.Context) error {
+	var n int
+	err := c.s.db.QueryRowContext(ctx, `SELECT count(*) FROM job WHERE id = ? AND fence = ? AND state = ? AND lease_until >= ?`,
+		c.Job.ID, c.fence, Running, c.s.now().Unix()).Scan(&n)
+	if err == nil && n != 1 {
+		return ErrLostLease
+	}
+	return err
+}
+
 // Reload reads the job again.
 func (c *Claim) Reload(ctx context.Context) error {
 	j, found, err := c.s.Get(ctx, c.Job.Tenant, c.Job.ID)

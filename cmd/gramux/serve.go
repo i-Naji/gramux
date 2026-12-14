@@ -167,7 +167,7 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 	host, _ := os.Hostname()
 	inst.runner = &jobs.Runner{
 		Store: store, Owner: fmt.Sprintf("%s-%d", host, os.Getpid()),
-		Lease: time.Minute, Poll: 2 * time.Second, Retry: 2 * time.Second, MaxFailures: 5,
+		Workers: cfg.Workers(), Lease: time.Minute, Poll: 2 * time.Second, Retry: 2 * time.Second, MaxFailures: 5,
 		// Shorter than the lease, so a step that is cut off still holds
 		// the job when it records the failure.
 		StepTimeout: 40 * time.Second,

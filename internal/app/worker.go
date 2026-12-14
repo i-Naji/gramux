@@ -66,6 +66,7 @@ type source struct {
 	join, cursor             string
 	pages, records           int
 	searched                 bool
+	termsDone                int // search terms read so far
 }
 
 // sourcesOf reads the sources of one job, in order.
@@ -80,7 +81,7 @@ func sources(ctx context.Context, db *sqlite.DB, jobIDs ...string) (map[string][
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.QueryContext(ctx, `SELECT job_id, idx, ref, peer, state, reason, join_state, cursor, pages, records, searched
+	rows, err := db.QueryContext(ctx, `SELECT job_id, idx, ref, peer, state, reason, join_state, cursor, pages, records, searched, terms_done
 		FROM job_source WHERE job_id IN (SELECT value FROM json_each(?)) ORDER BY job_id, idx`, string(ids))
 	if err != nil {
 		return nil, err
@@ -90,7 +91,7 @@ func sources(ctx context.Context, db *sqlite.DB, jobIDs ...string) (map[string][
 	for rows.Next() {
 		var id string
 		var s source
-		if err := rows.Scan(&id, &s.idx, &s.ref, &s.peer, &s.state, &s.reason, &s.join, &s.cursor, &s.pages, &s.records, &s.searched); err != nil {
+		if err := rows.Scan(&id, &s.idx, &s.ref, &s.peer, &s.state, &s.reason, &s.join, &s.cursor, &s.pages, &s.records, &s.searched, &s.termsDone); err != nil {
 			return nil, err
 		}
 		out[id] = append(out[id], s)
@@ -100,8 +101,8 @@ func sources(ctx context.Context, db *sqlite.DB, jobIDs ...string) (map[string][
 
 func saveSource(ctx context.Context, tx *sql.Tx, jobID string, s source) error {
 	_, err := tx.ExecContext(ctx, `UPDATE job_source SET peer = ?, state = ?, reason = ?, join_state = ?, cursor = ?,
-		pages = ?, searched = ?, records = (SELECT count(*) FROM job_record WHERE job_id = ? AND peer = ?)
-		WHERE job_id = ? AND idx = ?`, s.peer, s.state, s.reason, s.join, s.cursor, s.pages, s.searched,
+		pages = ?, searched = ?, terms_done = ?, records = (SELECT count(*) FROM job_record WHERE job_id = ? AND peer = ?)
+		WHERE job_id = ? AND idx = ?`, s.peer, s.state, s.reason, s.join, s.cursor, s.pages, s.searched, s.termsDone,
 		jobID, s.peer, jobID, s.idx)
 	return err
 }
@@ -269,7 +270,7 @@ func (w *Worker) step(ctx context.Context, c *jobs.Claim) (jobs.Outcome, error) 
 func (w *Worker) expire(ctx context.Context, c *jobs.Claim) error {
 	return c.Tx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE job_source SET reason = 'deadline',
-			state = CASE WHEN state = ? AND (pages > 0 OR searched = 1) THEN ? ELSE ? END
+			state = CASE WHEN state = ? AND (pages > 0 OR searched = 1 OR terms_done > 0) THEN ? ELSE ? END
 			WHERE job_id = ? AND state IN (?, ?)`, srcOpen, Partial, Missing, c.Job.ID, srcPending, srcOpen); err != nil {
 			return err
 		}
@@ -285,7 +286,7 @@ func (w *Worker) open(ctx context.Context, c *jobs.Claim, a engine.Account, req 
 		if s.state != srcPending {
 			continue
 		}
-		if err := w.openOne(ctx, c.Job, a, req, &s); err != nil {
+		if err := w.openOne(ctx, c, a, req, &s); err != nil {
 			if out, ok := w.pause(c, err, true); ok {
 				return out, nil
 			}
@@ -297,7 +298,7 @@ func (w *Worker) open(ctx context.Context, c *jobs.Claim, a engine.Account, req 
 	return jobs.Again(), c.Tx(ctx, func(tx *sql.Tx) error { return setPhase(ctx, tx, c.Job.ID, phaseRead) })
 }
 
-func (w *Worker) openOne(ctx context.Context, j jobs.Job, a engine.Account, req Request, s *source) error {
+func (w *Worker) openOne(ctx context.Context, c *jobs.Claim, a engine.Account, req Request, s *source) error {
 	miss := func(reason, join string) error {
 		s.state, s.reason, s.join = Missing, reason, join
 		return nil
@@ -333,7 +334,7 @@ func (w *Worker) openOne(ctx context.Context, j jobs.Job, a engine.Account, req 
 			s.state, s.join = srcOpen, "not_joined"
 			return nil
 		}
-		g, err := w.effect(ctx, j, effectJoin)
+		g, err := w.effect(ctx, c.Job, effectJoin)
 		if err != nil {
 			return err
 		}
@@ -348,6 +349,9 @@ func (w *Worker) openOne(ctx context.Context, j jobs.Job, a engine.Account, req 
 			return err
 		}
 		defer end()
+		if err := c.Held(ctx); err != nil {
+			return err // the job is no longer ours: nothing is joined
+		}
 		out, err := w.Research.Join(ctx, a, peer)
 		switch {
 		case errors.Is(err, engine.ErrDenied):
@@ -384,7 +388,7 @@ func (w *Worker) read(ctx context.Context, c *jobs.Claim, a engine.Account, req 
 			case needsJoin:
 				s.reason = needsJoin
 			}
-			if s.searched || s.pages > 0 {
+			if s.searched || s.termsDone > 0 || s.pages > 0 {
 				// What was read before access ended still counts.
 				s.state = Partial
 			}
@@ -405,17 +409,16 @@ func (w *Worker) read(ctx context.Context, c *jobs.Claim, a engine.Account, req 
 }
 
 func (w *Worker) readOne(ctx context.Context, a engine.Account, req Request, s *source) ([]engine.Message, error) {
-	if !s.searched && len(req.Terms) > 0 {
-		var hits []engine.Message
-		for _, term := range req.Terms {
-			found, err := w.Research.Search(ctx, a, s.peer, term)
-			if err != nil {
-				return nil, err
-			}
-			hits = append(hits, found...)
+	if !s.searched && s.termsDone < len(req.Terms) {
+		// One term a call, saved with its results: a pause on a later term
+		// does not read the earlier ones again.
+		found, err := w.Research.Search(ctx, a, s.peer, req.Terms[s.termsDone])
+		if err != nil {
+			return nil, err
 		}
-		s.searched = true
-		return hits, nil
+		s.termsDone++
+		s.searched = s.termsDone >= len(req.Terms)
+		return found, nil
 	}
 	// Search is a shortcut, not coverage. Only a record older than the
 	// window, or the end of the channel, proves the window was read.
@@ -658,6 +661,9 @@ func (w *Worker) deliver(ctx context.Context, c *jobs.Claim, a engine.Account) (
 				return jobs.Outcome{}, err
 			}
 			defer end() // not before it is on record
+			if err := c.Held(ctx); err != nil {
+				return jobs.Outcome{}, err // the job is no longer ours: nothing is sent
+			}
 			if out, err = w.Outbox.Deliver(ctx, w.Research, a, key, ""); err != nil {
 				return jobs.Outcome{}, err
 			}

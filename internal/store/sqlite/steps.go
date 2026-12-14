@@ -530,6 +530,17 @@ func noMirror(tx *sql.Tx) error {
 	return err
 }
 
+// termsDone counts the search terms read for each source. A source that was
+// searched has read all of its job's terms.
+func termsDone(tx *sql.Tx) error {
+	_, err := tx.Exec(`
+ALTER TABLE job_source ADD COLUMN terms_done INTEGER NOT NULL DEFAULT 0;
+UPDATE job_source SET terms_done = COALESCE((SELECT json_array_length(json_extract(job.request, '$.terms')) FROM job WHERE job.id = job_source.job_id), 0)
+	WHERE searched = 1;
+`)
+	return err
+}
+
 func hasTable(tx *sql.Tx, table string) (has bool, err error) {
 	err = tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)`, table).Scan(&has)
 	return has, err
