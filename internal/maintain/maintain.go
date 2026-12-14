@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	saved "github.com/i-Naji/gramux/internal/files"
 	"github.com/i-Naji/gramux/internal/journal"
 	"github.com/i-Naji/gramux/internal/recovery"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
@@ -212,16 +213,26 @@ func files(ctx context.Context, db *sqlite.DB, keep Retention, at, upgraded int6
 		if ctx.Err() != nil || time.Now().After(until) {
 			break
 		}
-		if err := remove(root, f); err != nil {
-			errs = append(errs, fmt.Errorf("delete a saved file: %w", err))
-			continue
-		}
-		log.Info("saved file deleted", "account", f.tenant+"/"+f.account, "file", f.name)
-		if _, err := db.ExecContext(ctx, `DELETE FROM file WHERE tenant = ? AND account = ? AND name = ? AND created = ?`, f.tenant, f.account, f.name, f.created); err != nil {
+		if err := expire(ctx, db, root, f, log); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func expire(ctx context.Context, db *sqlite.DB, root *os.Root, f file, log *slog.Logger) error {
+	defer saved.Lock()()
+	var still bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM file WHERE tenant = ? AND account = ? AND name = ? AND created = ?)`,
+		f.tenant, f.account, f.name, f.created).Scan(&still); err != nil || !still {
+		return err
+	}
+	if err := remove(root, f); err != nil {
+		return fmt.Errorf("delete a saved file: %w", err)
+	}
+	log.Info("saved file deleted", "account", f.tenant+"/"+f.account, "file", f.name)
+	_, err := db.ExecContext(ctx, `DELETE FROM file WHERE tenant = ? AND account = ? AND name = ? AND created = ?`, f.tenant, f.account, f.name, f.created)
+	return err
 }
 
 // remove deletes a file that lies itself in its account's managed folder. It

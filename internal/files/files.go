@@ -7,11 +7,21 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 )
+
+// Lock holds off retention between recording a download and renaming it,
+// and publication between checking a file and removing it.
+func Lock() func() {
+	managed.Lock()
+	return managed.Unlock
+}
+
+var managed sync.Mutex
 
 // File is a file the service saved.
 type File struct {
@@ -29,10 +39,11 @@ type Store struct {
 // New returns a store.
 func New(db *sqlite.DB, now func() time.Time) *Store { return &Store{db: db, now: now} }
 
-// Add records a file, in place of one of the same name.
+// Add records a file, in place of one of the same name. Two saves in the
+// same second need distinct timestamps for retention's second look.
 func (s *Store) Add(ctx context.Context, a engine.Account, f File) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO file (tenant, account, name, chat, bytes, created) VALUES (?, ?, ?, ?, ?, ?)
-		ON CONFLICT (tenant, account, name) DO UPDATE SET chat = excluded.chat, bytes = excluded.bytes, created = excluded.created`,
+		ON CONFLICT (tenant, account, name) DO UPDATE SET chat = excluded.chat, bytes = excluded.bytes, created = max(file.created + 1, excluded.created)`,
 		a.Tenant, a.User, f.Name, f.Chat, f.Bytes, s.now().Unix())
 	return err
 }

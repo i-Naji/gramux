@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gotd/td/tg"
-	"github.com/gotd/td/tgerr"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/gotd"
 	"github.com/i-Naji/gramux/internal/engine/gotd/script"
@@ -77,15 +75,11 @@ func TestOnlyAClientErrorAnswerMeansTheSendWasNotApplied(t *testing.T) {
 	if _, err := l.Engine.Send(ctx, t1, 1, "x"); !errors.Is(err, engine.ErrRejected) {
 		t.Errorf("400 answer: %v, want ErrRejected", err)
 	}
-	// One server-side failure is asked again under the same identifier.
+	// A failure on the server's side does not promise that the message was not
+	// stored, and a refusal of a hidden second request would: there is none.
 	l.Servers[t1].RejectNextSend(500, "INTERNAL")
-	if _, err := l.Engine.Send(ctx, t1, 2, "x"); err != nil {
-		t.Errorf("one 500 answer: %v", err)
-	}
-	// One that persists does not promise the message was not stored.
-	l.Servers[t1].Fault(tg.MessagesSendMessageRequestTypeID, tgerr.New(500, "INTERNAL"), 2)
-	if _, err := l.Engine.Send(ctx, t1, 3, "x"); err == nil || errors.Is(err, engine.ErrRejected) || !errors.Is(err, engine.ErrUnavailable) {
-		t.Errorf("500 answers: %v, want an unknown outcome", err)
+	if _, err := l.Engine.Send(ctx, t1, 2, "x"); err == nil || errors.Is(err, engine.ErrRejected) || !errors.Is(err, engine.ErrUnavailable) {
+		t.Errorf("a 500 answer: %v, want an unknown outcome", err)
 	}
 }
 

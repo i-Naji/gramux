@@ -249,11 +249,15 @@ type (
 		Messages []scheduledMessage // as they were when the owner was asked
 	}
 	scheduledMessage struct {
+		Due     int64
 		ID      int
 		Text    string
 		Media   string            `json:",omitempty"`
 		ReplyTo int               `json:",omitempty"`
 		Links   []engine.TextLink `json:",omitempty"`
+		// Digest is of what the others do not tell: which photo or file it is,
+		// the formatting and the buttons.
+		Digest string `json:",omitempty"`
 	}
 	joinFields struct {
 		Source string

@@ -110,7 +110,7 @@ func (r *botRig) advance(d time.Duration) {
 	r.clock.Unlock()
 }
 
-func serveBot(t *testing.T, conn *botConn) *botRig {
+func serveBot(t *testing.T, conn *botConn, before ...func(*botRig)) *botRig {
 	t.Helper()
 	l := lane(t, filepath.Join(t.TempDir(), "svc.db"))
 	conn.srv = l.Servers[t1]
@@ -121,6 +121,9 @@ func serveBot(t *testing.T, conn *botConn) *botRig {
 	r := &botRig{lane: l, conn: conn, now: time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC), done: make(chan error, 1)}
 	r.live = &gotd.Live{Store: l.Store, Engine: gotd.New(), Now: r.at, LockDir: t.TempDir(),
 		Bots: map[engine.Account]gotd.BotAccount{t1: {TokenFile: token}}}
+	for _, setup := range before {
+		setup(r)
+	}
 	run, cancel := context.WithCancel(ctx)
 	go func() { r.done <- r.live.Serve(run, t1, conn) }()
 	t.Cleanup(func() {
@@ -522,7 +525,10 @@ func TestABotDeletesOnlyWhatItSentToTheChat(t *testing.T) {
 	}
 	alice := &tg.User{ID: 501, FirstName: "Alice"}
 	alice.SetAccessHash(501*7 + 3)
-	if err := gotd.KeepBotUpdateForTest(ctx, r.live, t1, &tg.Updates{Users: []tg.UserClass{alice}, Chats: []tg.ChatClass{&tg.Chat{ID: 601, Title: "Family"}}, Updates: []tg.UpdateClass{
+	group := &tg.Channel{ID: 1777, Title: "Big", Megagroup: true, Photo: &tg.ChatPhotoEmpty{}}
+	group.SetAccessHash(5)
+	if err := gotd.KeepBotUpdateForTest(ctx, r.live, t1, &tg.Updates{Users: []tg.UserClass{alice}, Chats: []tg.ChatClass{&tg.Chat{ID: 601, Title: "Family"}, group}, Updates: []tg.UpdateClass{
+		&tg.UpdateNewChannelMessage{Message: &tg.Message{ID: 22, FromID: &tg.PeerUser{UserID: 501}, PeerID: &tg.PeerChannel{ChannelID: 1777}, Message: "/menu", Date: int(r.at().Unix())}},
 		&tg.UpdateNewMessage{Message: &tg.Message{ID: 20, FromID: &tg.PeerUser{UserID: 501}, PeerID: &tg.PeerUser{UserID: 501}, Message: "hi", Date: int(r.at().Unix())}},
 		&tg.UpdateNewMessage{Message: &tg.Message{ID: 21, FromID: &tg.PeerUser{UserID: 501}, PeerID: &tg.PeerChat{ChatID: 601}, Message: "/menu", Date: int(r.at().Unix())}},
 	}}); err != nil {
@@ -535,6 +541,10 @@ func TestABotDeletesOnlyWhatItSentToTheChat(t *testing.T) {
 			t.Fatal(err)
 		}
 		return id
+	}
+	// An administrator bot could delete anyone's messages in a large group.
+	if err := r.live.DeleteMessages(ctx, t1, "channel:1777", []int{22}); !errors.Is(err, engine.ErrRejected) {
+		t.Errorf("a member's message in a large group: %v", err)
 	}
 	mine, second, elsewhere := send("user:501", 70), send("user:501", 71), send("chat:601", 72)
 	for name, ids := range map[string][]int{
@@ -698,5 +708,256 @@ func TestAnApprovalPressWaitsUntilItIsTaken(t *testing.T) {
 	<-asked
 	if left, err := store.Approvals(ctx, t1); err != nil || len(left) != 1 || left[0].Data != "apv:y:abc:nonce" {
 		t.Errorf("waiting: %+v %v", left, err)
+	}
+}
+
+func TestABotsFirstCheckpointKeepsMessagesReceivedDuringLogin(t *testing.T) {
+	r := serveBot(t, &botConn{}, func(r *botRig) {
+		r.live.BotStore = botstore.New(r.lane.DB, r.at)
+		if err := r.lane.Store.SetBotOwner(ctx, t1, state.Owner{ID: 501, PairedAt: r.at()}); err != nil {
+			t.Fatal(err)
+		}
+		push := r.live.Updates(t1)
+		script.Answer(r.conn.srv, func(*tg.UpdatesGetStateRequest) (*tg.UpdatesState, error) {
+			u := start("during login").(*tg.Updates)
+			m := u.Updates[0].(*tg.UpdateNewMessage)
+			m.Pts, m.PtsCount = 1, 1
+			if err := push.Handle(ctx, u); err != nil {
+				return nil, err
+			}
+			if err := push.Handle(ctx, &tg.UpdateShortMessage{UserID: 502, ID: 2, Message: "stranger", Pts: 2, PtsCount: 1}); err != nil {
+				return nil, err
+			}
+			return &tg.UpdatesState{Pts: 2, Date: 1}, nil
+		})
+	})
+	testkit.Eventually(t, "the bot connected", func() bool { return r.live.BotUsername(t1) != "" })
+	ms, err := shown(r.live.BotStore.ChatHistory(ctx, t1, "user:501", engine.HistoryQuery{}))
+	if err != nil || len(ms) != 1 || ms[0].Text != "during login" {
+		t.Errorf("first messages: %+v %v", ms, err)
+	}
+	if ok, err := r.live.BotStore.Seen(ctx, t1, "user:502", 2); ok || err != nil {
+		t.Errorf("a stranger: %v %v", ok, err)
+	}
+	if _, found, err := r.lane.Store.GetUserAccessHash(ctx, 900, 501); !found || err != nil {
+		t.Errorf("cannot answer: %v %v", found, err)
+	}
+}
+
+func TestABotKeepsWhatTelegramReturnsWithAChannelGap(t *testing.T) {
+	r := serveBot(t, &botConn{}, func(r *botRig) {
+		r.live.BotStore = botstore.New(r.lane.DB, r.at)
+		if err := r.lane.Store.SetChannelAccessHash(ctx, 900, 701, 701*7+3); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.lane.Store.SetChannelPts(ctx, 900, 701, 50); err != nil {
+			t.Fatal(err)
+		}
+		r.conn.srv.ChannelTooLong(701, 4)
+	})
+	testkit.Eventually(t, "channel checkpoint", func() bool {
+		pts, _, _ := r.lane.Store.GetChannelPts(ctx, 900, 701)
+		return pts == 54
+	})
+	if ok, err := r.live.BotStore.Seen(ctx, t1, "channel:701", 15); !ok || err != nil {
+		t.Fatalf("the checkpoint passed the last message: %v %v", ok, err)
+	}
+	// An overlapping live batch must leave a single copy.
+	if err := gotd.KeepBotUpdateForTest(ctx, r.live, t1, &tg.Updates{Updates: []tg.UpdateClass{
+		&tg.UpdateNewChannelMessage{Message: &tg.Message{ID: 15, PeerID: &tg.PeerChannel{ChannelID: 701}, Message: "missed"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	ms, err := shown(r.live.BotStore.ChatHistory(ctx, t1, "channel:701", engine.HistoryQuery{}))
+	if err != nil || len(ms) != 1 || ms[0].Text != "missed" {
+		t.Errorf("messages: %+v %v", ms, err)
+	}
+	events, err := r.live.BotStore.Events(ctx, t1, 0, 0)
+	if err != nil || len(events) != 1 || events[0].Kind != "update_gap" || events[0].Chat != "channel:701" {
+		t.Errorf("gap: %+v %v", events, err)
+	}
+}
+
+func TestABotStopsBeforeAdvancingPastAFailedDeletionRecord(t *testing.T) {
+	r := serveBot(t, &botConn{}, func(r *botRig) {
+		r.live.BotStore = botstore.New(r.lane.DB, r.at)
+	})
+	testkit.Eventually(t, "the bot connected", func() bool { return r.live.BotUsername(t1) != "" })
+	if err := r.live.BotStore.Keep(ctx, t1, []botstore.Incoming{{Chat: "chat:601", Msg: engine.ChatMessage{ID: 12, Out: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	before, _, err := r.lane.Store.GetState(ctx, 900)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.lane.DB.ExecContext(ctx, "DROP TABLE bot_deleted"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.live.DeleteMessages(ctx, t1, "chat:601", []int{12}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-r.done:
+		r.done <- err
+		if err == nil || !strings.Contains(err.Error(), "bot_deleted") {
+			t.Fatalf("the connection ended with %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the bot kept taking updates")
+	}
+	if after, _, err := r.lane.Store.GetState(ctx, 900); err != nil || after.Pts != before.Pts {
+		t.Errorf("checkpoint %d became %d: %v", before.Pts, after.Pts, err)
+	}
+}
+
+func TestABotRecordsAnAcceptedDeletionWhenTheCallerLeaves(t *testing.T) {
+	r := serveBot(t, &botConn{}, func(r *botRig) {
+		r.live.BotStore = botstore.New(r.lane.DB, r.at)
+	})
+	testkit.Eventually(t, "the bot connected", func() bool { return r.live.BotUsername(t1) != "" })
+	if err := r.live.BotStore.Keep(ctx, t1, []botstore.Incoming{{Chat: "chat:601", Msg: engine.ChatMessage{ID: 12, Out: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	caller, cancel := context.WithCancel(ctx)
+	defer cancel()
+	script.Answer(r.conn.srv, func(*tg.MessagesDeleteMessagesRequest) (*tg.MessagesAffectedMessages, error) {
+		cancel()
+		return &tg.MessagesAffectedMessages{Pts: 2, PtsCount: 1}, nil
+	})
+	_ = r.live.DeleteMessages(caller, t1, "chat:601", []int{12})
+	testkit.Eventually(t, "the accepted deletion to be kept", func() bool {
+		seen, err := r.live.BotStore.Seen(ctx, t1, "chat:601", 12)
+		return err == nil && !seen
+	})
+}
+
+func TestBotKeepsPushesEvenWhenFirstSnapshotFails(t *testing.T) {
+	r := serveBot(t, &botConn{}, func(r *botRig) {
+		r.live.BotStore = botstore.New(r.lane.DB, r.at)
+		push := r.live.Updates(t1)
+		script.Answer(r.conn.srv, func(*tg.UpdatesGetStateRequest) (*tg.UpdatesState, error) {
+			u := &tg.UpdateShortChatMessage{ChatID: 601, FromID: 501, ID: 5, Message: "during login", Pts: 1, PtsCount: 1}
+			if err := push.Handle(ctx, u); err != nil {
+				return nil, err
+			}
+			return nil, errors.New("lost state reply")
+		})
+	})
+	select {
+	case err := <-r.done:
+		r.done <- err
+		if err == nil || !strings.Contains(err.Error(), "lost state reply") {
+			t.Fatalf("snapshot: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("bot failed to stop")
+	}
+	if ok, err := r.live.BotStore.Seen(ctx, t1, "chat:601", 5); !ok || err != nil {
+		t.Errorf("message lost: %v %v", ok, err)
+	}
+	if _, found, err := r.lane.Store.GetState(ctx, 900); found || err != nil {
+		t.Errorf("unexpected checkpoint: %v %v", found, err)
+	}
+}
+
+func TestBotRecoversAChannelFirstSeenDuringLogin(t *testing.T) {
+	r := serveBot(t, &botConn{}, func(r *botRig) {
+		r.live.BotStore = botstore.New(r.lane.DB, r.at)
+		push := r.live.Updates(t1)
+		// The first message is in the startup buffer. The second is
+		// available only through the channel's own difference.
+		r.conn.srv.GroupWrites(701, "first")
+		r.conn.srv.GroupWrites(701, "missed")
+		script.Answer(r.conn.srv, func(*tg.UpdatesGetStateRequest) (*tg.UpdatesState, error) {
+			group := &tg.Channel{ID: 701, Title: "G", Megagroup: true}
+			group.SetAccessHash(701*7 + 3)
+			u := &tg.UpdatesCombined{Chats: []tg.ChatClass{group}, Updates: []tg.UpdateClass{
+				&tg.UpdateNewChannelMessage{Pts: 51, PtsCount: 1, Message: &tg.Message{ID: 12, PeerID: &tg.PeerChannel{ChannelID: 701}, Message: "first"}},
+			}}
+			return &tg.UpdatesState{Pts: 1, Date: 1}, push.Handle(ctx, u)
+		})
+	})
+	testkit.Eventually(t, "channel recovery", func() bool {
+		pts, _, _ := r.lane.Store.GetChannelPts(ctx, 900, 701)
+		return pts == 52
+	})
+	ms, err := shown(r.live.BotStore.ChatHistory(ctx, t1, "channel:701", engine.HistoryQuery{}))
+	if err != nil || len(ms) != 2 || ms[0].Text != "first" || ms[1].Text != "missed" {
+		t.Errorf("channel messages: %+v %v", ms, err)
+	}
+}
+
+func TestBotStartupBoundsTheQueueBeforeIdentityIsKnown(t *testing.T) {
+	r := serveBot(t, &botConn{}, func(r *botRig) {
+		r.live.BotStore = botstore.New(r.lane.DB, r.at)
+		push := r.live.Updates(t1)
+		for range 1025 {
+			if err := push.Handle(ctx, &tg.UpdatesTooLong{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		script.Answer(r.conn.srv, func(*tg.UpdatesGetStateRequest) (*tg.UpdatesState, error) {
+			u := &tg.UpdateShortChatMessage{ChatID: 601, FromID: 501, ID: 8, Message: "after burst", Pts: 1, PtsCount: 1}
+			return &tg.UpdatesState{Pts: 1, Date: 1}, push.Handle(ctx, u)
+		})
+	})
+	testkit.Eventually(t, "connected after burst", func() bool { return r.live.BotUsername(t1) != "" })
+	events, err := r.live.BotStore.Events(ctx, t1, 0, 0)
+	if err != nil || len(events) != 1 || events[0].Kind != "update_gap" {
+		t.Errorf("missing startup gap: %v %v", events, err)
+	}
+	if ok, err := r.live.BotStore.Seen(ctx, t1, "chat:601", 8); !ok || err != nil {
+		t.Errorf("message after burst: %v %v", ok, err)
+	}
+}
+
+func TestBotKeepsPushBeforeServe(t *testing.T) {
+	r := serveBot(t, &botConn{signedIn: true}, func(r *botRig) {
+		r.live.BotStore = botstore.New(r.lane.DB, r.at)
+		u := &tg.UpdateShortChatMessage{ChatID: 601, FromID: 501, ID: 6, Message: "already subscribed", Pts: 1, PtsCount: 1}
+		if err := r.live.Updates(t1).Handle(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+	})
+	testkit.Eventually(t, "bot connected", func() bool { return r.live.BotUsername(t1) != "" })
+	if ok, err := r.live.BotStore.Seen(ctx, t1, "chat:601", 6); !ok || err != nil {
+		t.Errorf("push before Serve: %v %v", ok, err)
+	}
+}
+
+func TestBotTakesEarlyApprovalOnlyOnceItCanEditTheCard(t *testing.T) {
+	taken := make(chan string, 2)
+	r := serveBot(t, &botConn{}, func(r *botRig) {
+		r.live.BotStore = botstore.New(r.lane.DB, r.at)
+		if err := r.lane.Store.SetBotOwner(ctx, t1, state.Owner{ID: 501, PairedAt: r.at()}); err != nil {
+			t.Fatal(err)
+		}
+		r.live.Go = func(_ string, run func(context.Context)) error { run(ctx); return nil }
+		r.live.OnApprovalPress = func(context.Context, engine.Account, botstore.Press) error {
+			taken <- r.live.BotUsername(t1)
+			return nil
+		}
+		push := r.live.Updates(t1)
+		u := &tg.UpdateShort{Update: &tg.UpdateBotCallbackQuery{
+			QueryID: 9, UserID: 501, Peer: &tg.PeerUser{UserID: 501}, MsgID: 30, Data: []byte("apv:y:abc:nonce"),
+		}}
+		if err := push.Handle(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+	})
+	select {
+	case name := <-taken:
+		if name == "" {
+			t.Fatal("handled before bot connected")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("press never handled")
+	}
+	testkit.Eventually(t, "press settled", func() bool {
+		left, err := r.live.BotStore.Approvals(ctx, t1)
+		return err == nil && len(left) == 0
+	})
+	if len(taken) != 0 {
+		t.Error("press handled twice")
 	}
 }

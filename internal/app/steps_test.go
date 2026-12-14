@@ -52,69 +52,33 @@ func TestACreationWithoutAnAnswerIsUncertain(t *testing.T) {
 
 var stillBanned = &engine.PartlyDone{Done: []string{"banned"}, Left: "not yet unbanned", Err: errReset}
 
-func kickWorld(t *testing.T, unban func(n int) error) (*world, *managed) {
-	w := sendWorld(t)
-	w.svc.Audit = audit.New(w.db, w.clk.Now)
-	m := &managed{Engine: w.eng}
-	m.do = func(n int, op engine.AdminOp) (engine.AdminResult, error) {
-		if op.Op == "kick" {
-			return engine.AdminResult{}, stillBanned
+var kick = engine.AdminOp{Op: "kick", Chat: "channel:701", User: "user:502"}
+
+func TestAStoppedKickCannotLiftALaterBanByTheSameAccount(t *testing.T) {
+	for state, failure := range map[string]error{app.AdminPartly: stillBanned, app.ActionUncertain: errReset} {
+		w := sendWorld(t)
+		w.svc.Audit = audit.New(w.db, w.clk.Now)
+		m := &managed{Engine: w.eng}
+		m.do = func(n int, op engine.AdminOp) (engine.AdminResult, error) {
+			if n == 1 && op.Op == "kick" {
+				return engine.AdminResult{}, failure
+			}
+			t.Errorf("a later ban would be lifted by %s", op.Op)
+			return engine.AdminResult{}, nil
 		}
-		return engine.AdminResult{Done: op.Op}, unban(n - 1)
-	}
-	w.svc.Chats = m
-	return w, m
-}
-
-var kick = engine.AdminOp{Op: "kick", Chat: "chat:601", User: "user:502"}
-
-// A kick is a ban and its end. The end is tried again for a minute.
-func TestAKickThatStoppedHalfWayIsFinished(t *testing.T) {
-	waited := time.Duration(0)
-	w, m := kickWorld(t, func(n int) error { return map[bool]error{true: errReset}[n < 3] })
-	w.svc.Pause = func(_ context.Context, d time.Duration) error { waited += d; return nil }
-	res, err := w.svc.Admin(w.as(admin), admin, "U1", kick)
-	if err != nil || res.State != "done" || strings.Join(m.ops, " ") != "kick unban unban unban" || waited > time.Minute {
-		t.Errorf("%+v %v, asked %v in %v", res, err, m.ops, waited)
-	}
-
-	waited = 0
-	w, m = kickWorld(t, func(int) error { return engine.FloodWait{Wait: 3 * time.Second} })
-	w.svc.Pause = func(_ context.Context, d time.Duration) error { waited += d; return nil }
-	res, err = w.svc.Admin(w.as(admin), admin, "U1", kick)
-	if err != nil || res.State != "partly_done" || len(res.Steps) != 1 || !strings.Contains(res.Note, "banned, not yet unbanned") || waited > time.Minute || len(m.ops) < 4 {
-		t.Errorf("%+v %v, asked %d times in %v", res, err, len(m.ops), waited)
-	}
-	list, err := w.svc.Audit.List(ctx, audit.Query{})
-	if err != nil || len(list) != 1 || list[0].Outcome != "partly_done" || !strings.Contains(list[0].Reason, "not yet unbanned") {
-		t.Errorf("the audit log: %+v %v", list, err)
-	}
-}
-
-func TestAKickIsNotFinishedForAnAccessThatEndedNorByAServiceThatStops(t *testing.T) {
-	w, m := kickWorld(t, func(int) error { return errReset })
-	w.svc.Pause = func(context.Context, time.Duration) error {
-		w.auth.revoke("t:" + policy.GrantDigest(admin))
-		return nil
-	}
-	if res, err := w.svc.Admin(w.as(admin), admin, "U1", kick); err != nil || res.State != "partly_done" || len(m.ops) != 1 {
-		t.Errorf("revoked: %+v %v, asked %v", res, err, m.ops)
-	}
-	w, _ = kickWorld(t, func(int) error { return errReset })
-	stopped := make(chan error, 1)
-	time.AfterFunc(20*time.Millisecond, func() { stopped <- w.svc.Work.Stop(ctx) })
-	began := time.Now()
-	if res, err := w.svc.Admin(w.as(admin), admin, "U1", kick); err != nil || res.State != "partly_done" || time.Since(began) > 10*time.Second {
-		t.Errorf("stopped: %+v %v after %v", res, err, time.Since(began))
-	}
-	// A caller that goes away leaves nobody banned.
-	w, m = kickWorld(t, func(int) error { return nil })
-	caller, leave := context.WithCancel(w.as(admin))
-	do := m.do
-	m.do = func(n int, op engine.AdminOp) (engine.AdminResult, error) { leave(); return do(n, op) }
-	w.svc.Pause = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
-	if res, err := w.svc.Admin(caller, admin, "U1", kick); err != nil || res.State != "done" {
-		t.Errorf("the caller left: %+v %v", res, err)
+		w.svc.Chats = m
+		g := admin
+		g.SendTo = []string{kick.Chat}
+		res, err := w.svc.Admin(w.as(g), g, "U1", kick)
+		if err != nil || res.State != state || !strings.Contains(res.Note, "Check the current ban") || len(m.ops) != 1 {
+			t.Errorf("%+v %v, asked %v", res, err, m.ops)
+		}
+		if state == app.AdminPartly {
+			list, err := w.svc.Audit.List(ctx, audit.Query{})
+			if err != nil || len(list) != 1 || list[0].Outcome != state || !strings.Contains(list[0].Reason, "not yet unbanned") {
+				t.Errorf("the audit log: %+v %v", list, err)
+			}
+		}
 	}
 }
 
@@ -206,43 +170,6 @@ func TestTheCardOfAJoinWithoutAnAnswerIsUncertain(t *testing.T) {
 	w.svc.HandlePress(ctx, cardBot, cardPress(t, f, true))
 	if r, _ := w.svc.Approvals.Get(ctx, res.ApprovalID); r.State != approval.Uncertain || strings.Contains(f.editText, "and done") {
 		t.Errorf("%s, the card %q", r.State, f.editText)
-	}
-}
-
-// A ban whose answer was lost may stand. Its end is tried all the same, and
-// what is told speaks of it.
-func TestAKickWhoseBanHadNoAnswerIsFinished(t *testing.T) {
-	for name, c := range map[string]struct {
-		unban engine.AdminResult
-		err   error
-		state string
-		note  string
-	}{
-		"the ban stood, and was ended":  {engine.AdminResult{Done: "unban"}, nil, "done", "ban"},
-		"they are still in":             {engine.AdminResult{Done: engine.StillMember}, nil, "", "still in the chat"},
-		"its end has no answer, either": {engine.AdminResult{}, errReset, "uncertain", "may be banned"},
-	} {
-		w := sendWorld(t)
-		m := &managed{Engine: w.eng}
-		m.do = func(_ int, op engine.AdminOp) (engine.AdminResult, error) {
-			if op.Op == "kick" {
-				return engine.AdminResult{}, errReset
-			}
-			if !op.OwnBan {
-				t.Error("it would end anyone's ban")
-			}
-			return c.unban, c.err
-		}
-		w.svc.Chats = m
-		w.svc.Pause = func(context.Context, time.Duration) error { return nil }
-		res, err := w.svc.Admin(w.as(admin), admin, "U1", kick)
-		told := res.Note
-		if err != nil {
-			told = err.Error()
-		}
-		if res.State != c.state || !strings.Contains(told, c.note) || len(m.ops) < 2 {
-			t.Errorf("%s: %+v %v, asked %v", name, res, err, m.ops)
-		}
 	}
 }
 

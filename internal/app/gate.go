@@ -115,6 +115,9 @@ func (s *Service) gate(ctx context.Context, c *call, payload any, preview string
 	if !c.op.write() {
 		return nil, fmt.Errorf("%w: %s", errOperation, c.what)
 	}
+	if err := c.numbers(); err != nil {
+		return nil, err
+	}
 	bot, err := s.untouchable(ctx, c)
 	if err != nil {
 		return nil, err

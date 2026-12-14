@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"regexp"
 	"strings"
@@ -551,7 +552,7 @@ func (s *Service) BotPress(ctx context.Context, g policy.Grant, account, bot str
 		return ActionResult{}, err
 	}
 	switch {
-	case in.MessageID <= 0:
+	case in.MessageID <= 0 || in.MessageID > math.MaxInt32:
 		return ActionResult{}, bad("message_id", "is required")
 	case in.Row < 0:
 		return ActionResult{}, bad("row", "must not be negative")

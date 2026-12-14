@@ -20,6 +20,7 @@ type RunOptions struct {
 	WrapStorage func(updates.StateStorage) updates.StateStorage
 	// IsBot runs the loop for a bot account.
 	IsBot bool
+	bot   *botIngest
 }
 
 // Updates is a running update loop of one account.
@@ -61,7 +62,14 @@ func (c *Client) StartUpdates(ctx context.Context, opt RunOptions) (*Updates, er
 			return nil, err
 		}
 	}
+	started := make(chan struct{})
 	var handler telegram.UpdateHandler = ingest{c}
+	var api updates.API = c.API
+	if opt.bot != nil {
+		opt.bot.next = handler
+		handler = opt.bot
+		api = botUpdates{API: api, bot: opt.bot, loop: u, started: started}
+	}
 	if opt.WrapHandler != nil {
 		handler = opt.WrapHandler(handler)
 	}
@@ -107,11 +115,10 @@ func (c *Client) StartUpdates(ctx context.Context, opt RunOptions) (*Updates, er
 		return u.mgr.TrackChannel(ctx, channelID, accessHash, pts)
 	})
 
-	started := make(chan struct{})
 	go func() {
 		defer close(u.done)
 		err := recovery.Do(c.Log, "update loop", func() error {
-			return u.mgr.Run(runCtx, c.API, c.UserID, updates.AuthOptions{
+			return u.mgr.Run(runCtx, api, c.UserID, updates.AuthOptions{
 				IsBot:   opt.IsBot,
 				OnStart: func(context.Context) { close(started) },
 			})

@@ -20,6 +20,17 @@ func (e *Engine) Scheduled(ctx context.Context, a engine.Account, chatID string)
 		return nil, classify(err)
 	}
 	out, _ := rendered(res)
+	if found, ok := res.AsModified(); ok {
+		digests := map[int]string{}
+		for _, m := range found.GetMessages() {
+			if m, ok := m.(*tg.Message); ok {
+				digests[m.ID] = contentDigest(m)
+			}
+		}
+		for i := range out {
+			out[i].Digest = digests[out[i].ID]
+		}
+	}
 	slices.SortStableFunc(out, func(a, b engine.ChatMessage) int { return a.Date.Compare(b.Date) })
 	return out, nil
 }
@@ -35,8 +46,8 @@ func (e *Engine) SendScheduled(ctx context.Context, a engine.Account, chatID str
 		return nil, classify(err)
 	}
 	var sent []int
-	if u, ok := res.(*tg.Updates); ok {
-		for _, up := range u.Updates {
+	if u, ok := res.(interface{ GetUpdates() []tg.UpdateClass }); ok {
+		for _, up := range u.GetUpdates() {
 			if gone, ok := up.(*tg.UpdateDeleteScheduledMessages); ok {
 				sent = append(sent, gone.SentMessages...)
 			}

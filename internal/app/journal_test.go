@@ -863,19 +863,20 @@ func TestAnApprovalCutOffByAStopGoesOnAfterwards(t *testing.T) {
 	}
 }
 
-// An open action of a build before the parts were kept is never sent again,
-// and one that was done answers for its key.
+// Older digests cannot prove that even an identical retry is the same request.
 func TestAnActionOfAnOlderBuild(t *testing.T) {
-	for state, want := range map[string]string{"uncertain": app.ActionUncertain, "done": app.ActionDone} {
+	for _, state := range []string{"uncertain", "done", "refused"} {
 		w := sendWorld(t)
 		result := map[string]string{"done": `{"state":"done","message_id":7}`}[state]
 		if _, err := w.db.Exec(`INSERT INTO bot_action (id, tenant, account, caller, idem_key, kind, bot, request_hash, random_id, state, result, created_at, attempted_at)
 			VALUES ('old', 'T1', 'U1', 'sender', 'k', 'message', 'user:502', 'v1:h', 5, ?1, ?2, ?3, ?3)`, state, result, w.clk.Now().Unix()); err != nil {
 			t.Fatal(err)
 		}
-		res, err := sendLetters(w, 1)
-		if err != nil || res.State != want || !res.Repeated || w.eng.SentTo("user:502") != 0 {
-			t.Errorf("%s: %+v %v, %d sent", state, res, err, w.eng.SentTo("user:502"))
+		for _, text := range []string{"original", "original", "different"} {
+			res, err := w.svc.ChatSend(w.as(sender), sender, "U1", "user:502", app.ChatSendRequest{Text: text, IdempotencyKey: "k"})
+			if app.Code(err) != "key_reused" || res.State != "" || w.eng.SentTo("user:502") != 0 {
+				t.Errorf("%s: %+v %v, %d sent", state, res, err, w.eng.SentTo("user:502"))
+			}
 		}
 		// To someone else it is another request in any case.
 		g := sender

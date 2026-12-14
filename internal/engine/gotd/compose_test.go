@@ -44,7 +44,7 @@ func TestSendsAreScheduled(t *testing.T) {
 			&tg.Message{ID: 3, PeerID: &tg.PeerChat{ChatID: 601}, Message: "sooner", Date: 90000, Out: true}}}, nil
 	})
 	list, err := l.Engine.Scheduled(ctx, t1, "chat:601")
-	if err != nil || len(list) != 2 || list[0].ID != 3 || !list[0].Date.Equal(tomorrow) {
+	if err != nil || len(list) != 2 || list[0].ID != 3 || !list[0].Date.Equal(tomorrow) || list[0].Digest == "" {
 		t.Errorf("scheduled, the next one first: %+v %v", list, err)
 	}
 	var sent, dropped []int

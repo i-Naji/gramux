@@ -29,7 +29,10 @@ func (e *Engine) Membership(ctx context.Context, a engine.Account, peer string) 
 		case state.JoinUncertain:
 			return engine.JoinUnknown, nil
 		case state.JoinMember: // it left, or was removed
-			_, err := c.Store.SetJoin(ctx, c.UserID, p.Name, state.JoinNone)
+			cleared, err := c.Store.ClearMember(ctx, c.UserID, p.Name)
+			if err == nil && !cleared { // someone asks to join just now
+				return engine.JoinUnknown, nil
+			}
 			return engine.NotMember, err
 		}
 		return engine.NotMember, nil

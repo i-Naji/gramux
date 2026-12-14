@@ -73,3 +73,24 @@ func TestASendCarriesTheChannelItGoesOutAs(t *testing.T) {
 		t.Errorf("the request names %v as its sender", as)
 	}
 }
+
+func TestCombinedUpdatesCarrySendReceipts(t *testing.T) {
+	l, srv := listedLane(t)
+	script.Answer(srv, func(req *tg.MessagesSendMessageRequest) (*tg.UpdatesCombined, error) {
+		return &tg.UpdatesCombined{Updates: []tg.UpdateClass{
+			&tg.UpdateMessageID{RandomID: req.RandomID + 1, ID: 11},
+			&tg.UpdateMessageID{RandomID: req.RandomID, ID: 12},
+		}}, nil
+	})
+	if id, err := l.Engine.SendTo(ctx, t1, "user:502", 77, "hello", engine.SendOptions{}); err != nil || id != 12 {
+		t.Errorf("send receipt: %d %v", id, err)
+	}
+	script.Answer(srv, func(req *tg.MessagesSendScheduledMessagesRequest) (*tg.UpdatesCombined, error) {
+		gone := &tg.UpdateDeleteScheduledMessages{Peer: &tg.PeerUser{UserID: 502}, Messages: req.ID}
+		gone.SetSentMessages([]int{13})
+		return &tg.UpdatesCombined{Updates: []tg.UpdateClass{gone}}, nil
+	})
+	if ids, err := l.Engine.SendScheduled(ctx, t1, "user:502", []int{3}); err != nil || len(ids) != 1 || ids[0] != 13 {
+		t.Errorf("scheduled receipt: %v %v", ids, err)
+	}
+}

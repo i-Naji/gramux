@@ -142,6 +142,7 @@ func (s *Service) saveAs(ctx context.Context, a engine.Account, chat string, wri
 	if err != nil {
 		return "", "", 0, err
 	}
+	defer files.Lock()()
 	// On record first: a file that is not can be sent by nobody.
 	if s.Files != nil {
 		if err := s.Files.Add(ctx, a, files.File{Name: name, Chat: chat, Bytes: stat.Size()}); err != nil {

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -199,6 +200,9 @@ func (s *Service) ScheduledChange(ctx context.Context, g policy.Grant, account, 
 		return Changed{}, err
 	}
 	fields := scheduledFields{ScheduledRequest: in}
+	describe := func(m engine.ChatMessage) scheduledMessage {
+		return scheduledMessage{m.Date.Unix(), m.ID, m.Text, m.Media, m.ReplyTo, m.Links, m.Digest}
+	}
 	preview := ""
 	for _, id := range in.MessageIDs {
 		i := slices.IndexFunc(waiting, func(m engine.ChatMessage) bool { return m.ID == id })
@@ -206,7 +210,7 @@ func (s *Service) ScheduledChange(ctx context.Context, g policy.Grant, account, 
 			return Changed{}, fmt.Errorf("%w: no message %d is waiting to be sent to %s", engine.ErrNotFound, id, chat)
 		}
 		m := waiting[i]
-		fields.Messages = append(fields.Messages, scheduledMessage{m.ID, m.Text, m.Media, m.ReplyTo, m.Links})
+		fields.Messages = append(fields.Messages, describe(m))
 		preview += fmt.Sprintf("message %d, due %s", m.ID, showValue(m.Date))
 		if m.ReplyTo != 0 {
 			preview += fmt.Sprintf(", answers message %d", m.ReplyTo)
@@ -225,6 +229,28 @@ func (s *Service) ScheduledChange(ctx context.Context, g policy.Grant, account, 
 	}
 	var sent []int
 	if err := s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
+		if isCarrying(ctx) {
+			same := func(ctx context.Context) error {
+				now, err := s.Chats.Scheduled(ctx, c.a, chat)
+				if err != nil {
+					return fmt.Errorf("%w: %w", engine.ErrNotSent, err)
+				}
+				for _, want := range fields.Messages {
+					i := slices.IndexFunc(now, func(m engine.ChatMessage) bool { return m.ID == want.ID })
+					if i < 0 || !reflect.DeepEqual(describe(now[i]), want) {
+						return errChanged
+					}
+				}
+				return s.stillAsked(ctx)
+			}
+			if paced, ok := s.Chats.(interface {
+				BeforeScheduled(context.Context, func(context.Context) error) context.Context
+			}); ok {
+				ctx = paced.BeforeScheduled(ctx, same)
+			} else if err := same(ctx); err != nil {
+				return nil, err
+			}
+		}
 		if in.Do == "delete" {
 			return nil, s.Chats.DropScheduled(ctx, c.a, chat, in.MessageIDs)
 		}

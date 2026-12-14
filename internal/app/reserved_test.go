@@ -489,6 +489,37 @@ func TestNoWriteTouchesACardInSavedMessages(t *testing.T) {
 	}
 }
 
+// Telegram takes message numbers of 32 bits, and a longer one is cut to that on
+// the way: it would name the card without looking like it.
+func TestACardIsNotReachedByALongerNumber(t *testing.T) {
+	w, _, card := savedWorld(t)
+	g, far := writing("U1", "user:500"), card+1<<32
+	for name, err := range map[string]error{
+		"edit":   second(w.svc.ChatEdit(w.as(g), g, "U1", "user:500", far, app.EditRequest{Text: "ok"})),
+		"delete": second(w.svc.ChatDelete(w.as(g), g, "U1", "user:500", app.DeleteRequest{IDs: []int{far}})),
+		"react":  second(w.svc.ChatReact(w.as(g), g, "U1", "user:500", far, app.ReactRequest{Emoji: "👍"})),
+		"answer": second(w.svc.ChatSend(w.as(g), g, "U1", "user:500", app.ChatSendRequest{Text: "ok", ReplyTo: far})),
+	} {
+		if app.Code(err) != "invalid_request" {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestOtherWritesRejectMessageNumbersThatWouldBeTruncated(t *testing.T) {
+	w, _, _, msg := gateWorld(t)
+	g := writing("U1", "user:502")
+	far := msg + 1<<32
+	if _, err := w.svc.BotPress(w.as(g), g, "U1", shopBot, app.BotPress{MessageID: far, Expect: "Help"}); app.Code(err) != "invalid_request" {
+		t.Errorf("press: %v", err)
+	}
+	if _, err := w.svc.Admin(w.as(admin), admin, "U1", engine.AdminOp{Op: "topic_close", Chat: "chat:601", TopicID: far}); app.Code(err) != "invalid_request" {
+		t.Errorf("topic: %v", err)
+	}
+}
+
+func second[T any](_ T, err error) error { return err }
+
 func TestWhatGramuxSentToSavedMessagesStaysTheAgentsToChange(t *testing.T) {
 	w, _, card := savedWorld(t)
 	g := writing("U1", "user:500", "user:502")

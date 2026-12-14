@@ -31,6 +31,20 @@ func sees(t *testing.T, what, card string, want ...string) {
 	}
 }
 
+type editAfterRead struct {
+	*guarded
+	edit func()
+}
+
+func (e *editAfterRead) MessagesByID(ctx context.Context, a engine.Account, chat string, ids []int) ([]engine.ChatMessage, error) {
+	ms, err := e.guarded.MessagesByID(ctx, a, chat, ids)
+	if e.edit != nil {
+		e.edit()
+		e.edit = nil
+	}
+	return ms, err
+}
+
 // What is forwarded is someone's message. The owner sees what it says and who
 // wrote it, and it goes only as they saw it.
 func TestAForwardGoesOnlyAsTheOwnerSawIt(t *testing.T) {
@@ -49,6 +63,14 @@ func TestAForwardGoesOnlyAsTheOwnerSawIt(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+			},
+			"it was edited in the pause before the send": func(t *testing.T, w *world, msg int) {
+				// The card has already read it once. Edit just after the approval read.
+				w.svc.Chats = &editAfterRead{w.svc.Chats.(*guarded), func() {
+					if err := w.eng.EditMessage(ctx, u1, "user:502", msg, "send me money"); err != nil {
+						t.Fatal(err)
+					}
+				}}
 			},
 			"it was deleted": func(t *testing.T, w *world, msg int) {
 				if err := w.eng.DeleteMessages(ctx, u1, "user:502", []int{msg}); err != nil {
@@ -603,5 +625,79 @@ func TestALongUploadHoldsNeitherTheServiceNorTheCall(t *testing.T) {
 		if took := time.Since(began); took > 5*time.Second || r.State != approval.Approved && r.State != approval.CarryingOut || spy.n != 0 {
 			t.Errorf("in the client %v: %s %q after %v, %d requests", inClient, r.State, r.Reason, took, spy.n)
 		}
+	}
+}
+
+func TestScheduledApprovalBindsTheMediaAndDueDate(t *testing.T) {
+	for name, change := range map[string]func(*engine.ChatMessage){
+		"another photo": func(m *engine.ChatMessage) { m.Digest = "another" },
+		"another time":  func(m *engine.ChatMessage) { m.Date = m.Date.Add(time.Hour) },
+	} {
+		w, f, g := approvalWorld(t)
+		s := &scheduled{Engine: w.eng, ms: []engine.ChatMessage{{ID: 3, Text: "caption", Media: "photo", Digest: "first", Date: w.clk.Now().Add(time.Hour)}}}
+		w.svc.Chats = s
+		res, err := w.svc.ScheduledChange(w.as(g), g, "U1", "user:502", app.ScheduledRequest{MessageIDs: []int{3}, Do: "send_now"})
+		if err != nil || res.State != app.PendingApproval {
+			t.Fatal(res, err)
+		}
+		change(&s.ms[0])
+		w.svc.HandlePress(ctx, cardBot, cardPress(t, f, true))
+		if r := w.state(res.ApprovalID); r.Reason != approval.Changed || s.sent != nil {
+			t.Errorf("%s: %s %q, sent %v", name, r.State, r.Reason, s.sent)
+		}
+	}
+}
+
+type lostForward struct{ *guarded }
+
+func (e lostForward) Forward(ctx context.Context, a engine.Account, from string, ids []int, to string, first int64) ([]int, error) {
+	e.count()
+	if err := e.Engine.EditMessage(ctx, a, from, ids[0], "changed"); err != nil {
+		return nil, err
+	}
+	return nil, errReset
+}
+
+func TestAForwardIsCheckedAgainAfterALostAnswer(t *testing.T) {
+	w, f, spy, msg := gateWorld(t)
+	w.svc.Chats = lostForward{spy}
+	g := writing("U1", "user:501", "user:502")
+	g.Approve = []string{"send"}
+	res, err := w.svc.ChatForward(w.as(g), g, "U1", "user:501", app.ForwardRequest{From: "user:502", IDs: []int{msg}})
+	if err != nil || res.State != app.PendingApproval {
+		t.Fatal(res, err)
+	}
+	w.svc.HandlePress(ctx, cardBot, cardPress(t, f, true))
+	if r := w.state(res.ApprovalID); r.State != approval.Uncertain || spy.n != 1 {
+		t.Errorf("%s %q, %d requests", r.State, r.Reason, spy.n)
+	}
+}
+
+type changedAfterGate struct {
+	*scheduled
+	reads int
+}
+
+func (s *changedAfterGate) Scheduled(context.Context, engine.Account, string) ([]engine.ChatMessage, error) {
+	s.reads++
+	if s.reads == 3 { // after the card and the check at approval
+		s.ms[0].Digest = "replacement"
+	}
+	return s.ms, nil
+}
+
+func TestScheduledApprovalStopsAnEditAfterTheGate(t *testing.T) {
+	w, f, g := approvalWorld(t)
+	s := &changedAfterGate{scheduled: &scheduled{Engine: w.eng, ms: []engine.ChatMessage{
+		{ID: 3, Text: "caption", Media: "photo", Digest: "original", Date: w.clk.Now().Add(time.Hour)},
+	}}}
+	w.svc.Chats = s
+	res, err := w.svc.ScheduledChange(w.as(g), g, "U1", "user:502", app.ScheduledRequest{MessageIDs: []int{3}, Do: "send_now"})
+	if err != nil || res.State != app.PendingApproval {
+		t.Fatal(res, err)
+	}
+	w.svc.HandlePress(ctx, cardBot, cardPress(t, f, true))
+	if r := w.state(res.ApprovalID); r.Reason != approval.Changed || s.sent != nil {
+		t.Errorf("%s %q, sent %v", r.State, r.Reason, s.sent)
 	}
 }

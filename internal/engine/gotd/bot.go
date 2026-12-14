@@ -214,8 +214,8 @@ func sent(res tg.UpdatesClass, id int64) (int, error) {
 	switch u := res.(type) {
 	case *tg.UpdateShortSentMessage:
 		return u.ID, nil
-	case *tg.Updates:
-		for _, upd := range u.Updates {
+	case interface{ GetUpdates() []tg.UpdateClass }:
+		for _, upd := range u.GetUpdates() {
 			if m, ok := upd.(*tg.UpdateMessageID); ok && m.RandomID == id {
 				return m.ID, nil
 			}

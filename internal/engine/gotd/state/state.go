@@ -331,6 +331,12 @@ func (s *Store) SetJoin(ctx context.Context, userID int64, name, state string) (
 	return s.changeJoin(ctx, userID, name, state, "")
 }
 
+// ClearMember records that the account is no longer in a channel, unless the
+// record says something newer, such as another request to join.
+func (s *Store) ClearMember(ctx context.Context, userID int64, name string) (bool, error) {
+	return s.changeJoin(ctx, userID, name, JoinNone, ` AND join_state = 'member'`)
+}
+
 func (s *Store) changeJoin(ctx context.Context, userID int64, name, state, also string) (bool, error) {
 	res, err := s.db.ExecContext(ctx, `UPDATE peer SET join_state = ?3 WHERE`+theRecord+also, userID, name, state)
 	if err != nil {

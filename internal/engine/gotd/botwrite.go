@@ -3,9 +3,12 @@ package gotd
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
+	"github.com/gotd/td/bin"
+	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
 	"github.com/i-Naji/gramux/internal/botstore"
 	"github.com/i-Naji/gramux/internal/chats"
@@ -210,31 +213,48 @@ func (l *Live) DeleteMessages(ctx context.Context, a engine.Account, chatID stri
 		return err
 	}
 	ch, isChannel := peer.(*tg.InputPeerChannel)
-	if !isChannel {
-		if l.BotStore == nil {
-			return fmt.Errorf("%w: what the bot sent is not on record", engine.ErrRejected)
-		}
-		other, err := l.BotStore.NotSent(ctx, a, chatID, ids)
-		if err != nil {
-			return fmt.Errorf("%w: %w", engine.ErrNotSent, err)
-		}
-		if len(other) > 0 {
-			return fmt.Errorf("%w: the bot has no record of sending %v to %s, so nothing was deleted", engine.ErrRejected, other, chatID)
-		}
+	// In a group where the bot is an administrator Telegram would delete
+	// anyone's messages.
+	if l.BotStore == nil {
+		return fmt.Errorf("%w: what the bot sent is not on record", engine.ErrRejected)
 	}
+	ids = slices.Clone(ids)
+	other, err := l.BotStore.NotSent(ctx, a, chatID, ids)
+	if err != nil {
+		return fmt.Errorf("%w: %w", engine.ErrNotSent, err)
+	}
+	if len(other) > 0 {
+		return fmt.Errorf("%w: the bot has no record of sending %v to %s, so nothing was deleted", engine.ErrRejected, other, chatID)
+	}
+	// The waiter can return on cancellation while the RPC still succeeds.
+	// Keep the deletion inside it, before handing the position to the loop.
+	var channelID int64
 	if isChannel {
-		_, err = b.api.ChannelsDeleteMessages(ctx, &tg.ChannelsDeleteMessagesRequest{
+		channelID = ch.ChannelID
+	}
+	api := tg.NewClient(b.calls.Wrap(telegram.InvokeFunc(func(ctx context.Context, in bin.Encoder, out bin.Decoder) error {
+		if err := b.raw.Invoke(ctx, in, out); err != nil {
+			return err
+		}
+		keep, cancel := context.WithTimeout(context.WithoutCancel(ctx), tellTime)
+		defer cancel()
+		if err := l.BotStore.Delete(keep, a, chatID, ids); err != nil {
+			l.log().Error("a bot's own deletion is not on record", "account", a.String(), "chat", chatID, "err", err)
+			if loop := b.client.loop.Load(); loop != nil {
+				loop.fail(err)
+			}
+			return nil // Telegram did delete them
+		}
+		pos := out.(*tg.MessagesAffectedMessages)
+		return (affected{b.client}).HandleAffected(ctx, channelID, pos.Pts, pos.PtsCount)
+	})))
+	if isChannel {
+		_, err = api.ChannelsDeleteMessages(ctx, &tg.ChannelsDeleteMessagesRequest{
 			Channel: &tg.InputChannel{ChannelID: ch.ChannelID, AccessHash: ch.AccessHash}, ID: ids})
 	} else {
-		_, err = b.api.MessagesDeleteMessages(ctx, &tg.MessagesDeleteMessagesRequest{Revoke: true, ID: ids})
+		_, err = api.MessagesDeleteMessages(ctx, &tg.MessagesDeleteMessagesRequest{Revoke: true, ID: ids})
 	}
-	if err != nil {
-		return classify(err)
-	}
-	if l.BotStore != nil {
-		_ = l.BotStore.Delete(ctx, a, chatID, ids)
-	}
-	return nil
+	return classify(err)
 }
 
 // React sets the bot's reaction to a message; an empty emoji removes it.

@@ -271,3 +271,22 @@ func TestSeedingChannelPositionsKeepsANewerOne(t *testing.T) {
 		}
 	}
 }
+
+func TestALateMembershipCheckCannotClearANewerJoin(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "s.db"))
+	if err := s.SavePeer(ctx, 1, Peer{Name: "@c", Ref: "@c", Join: JoinMember}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.ClearMember(ctx, 1, "@c"); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if ok, err := s.ClaimJoin(ctx, 1, "@c"); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if ok, err := s.ClearMember(ctx, 1, "@c"); ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if ok, err := s.ClaimJoin(ctx, 1, "@c"); ok || err != nil {
+		t.Errorf("a second claim: %v %v", ok, err)
+	}
+}

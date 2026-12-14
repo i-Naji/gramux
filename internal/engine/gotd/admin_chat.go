@@ -222,7 +222,7 @@ func (e *Engine) chatAdmin(ctx context.Context, c *Client, in tg.InputPeerClass,
 		_, err = c.API.ChannelsEditBanned(ctx, &tg.ChannelsEditBannedRequest{Channel: channel, Participant: peer, BannedRights: rights})
 		if err == nil && op.Op == "kick" {
 			// Removed, not banned: they may join again.
-			if _, err := c.API.ChannelsEditBanned(ctx, &tg.ChannelsEditBannedRequest{Channel: channel, Participant: peer, BannedRights: tg.ChatBannedRights{}}); err != nil {
+			if _, err := c.API.ChannelsEditBanned(once(ctx), &tg.ChannelsEditBannedRequest{Channel: channel, Participant: peer, BannedRights: tg.ChatBannedRights{}}); err != nil {
 				return engine.AdminResult{}, &engine.PartlyDone{Done: []string{"banned"}, Left: "not yet unbanned", Err: classify(err)}
 			}
 		}

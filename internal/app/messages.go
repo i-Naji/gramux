@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -71,7 +73,7 @@ func messageIDs(ids []int) error {
 	}
 	seen := map[int]bool{}
 	for _, id := range ids {
-		if id <= 0 || seen[id] {
+		if id <= 0 || id > math.MaxInt32 || seen[id] {
 			return bad("message_ids", "lists each message once, by its id")
 		}
 		seen[id] = true
@@ -247,9 +249,29 @@ func (s *Service) ChatForward(ctx context.Context, g policy.Grant, account, to s
 	if err != nil || parked != nil {
 		return parkedAction(c, parked), err
 	}
+	same := func(ctx context.Context) error {
+		now, _, err := s.sources(ctx, c.a, in.From, in.IDs)
+		if errors.Is(err, engine.ErrNotFound) || err == nil && !slices.Equal(now, fields.Messages) {
+			return errChanged
+		}
+		if err != nil {
+			return fmt.Errorf("%w: %w", engine.ErrNotSent, err)
+		}
+		return s.stillAsked(ctx)
+	}
 	return s.journaled(ctx, c, write{
 		send: func(ctx context.Context, id int64, _ message) (sent ActionResult, err error) {
 			return sent, s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
+				if fields.Messages != nil {
+					// A paced adapter checks after its own waits, on every attempt.
+					if paced, ok := s.Chats.(interface {
+						BeforeForward(context.Context, func(context.Context) error) context.Context
+					}); ok {
+						ctx = paced.BeforeForward(ctx, same)
+					} else if err := same(ctx); err != nil {
+						return nil, err
+					}
+				}
 				if in.Copy {
 					sent.MessageIDs, err = copier.Copy(ctx, c.a, in.From, in.IDs, to, id)
 				} else {

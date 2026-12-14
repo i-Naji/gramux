@@ -126,8 +126,9 @@ type liveAccount struct {
 	// may be someone else's.
 	refused     error
 	refusedOnce bool
-	login       *Login   // set while a connection is up
-	updates     *Updates // set while the account is signed in
+	login       *Login      // set while a connection is up
+	updates     *Updates    // set while the account is signed in
+	early       *botStartup // bot updates waiting for the first checkpoint
 	bot         *botState
 	pair        *pairing
 }
@@ -153,11 +154,13 @@ func (l *Live) account(a engine.Account, create bool) *liveAccount {
 	return s
 }
 
-// Updates returns the handler to give the account's connection. Before the
-// account is signed in it only watches for the notice that the login code
-// was scanned; afterwards it feeds the update loop.
+// Updates watches for login scans and holds bot pushes until the account
+// is verified. gotd can subscribe before it calls Serve.
 func (l *Live) Updates(a engine.Account) telegram.UpdateHandler {
 	s := l.account(a, true)
+	if l.isBot(a) {
+		s.bufferBot()
+	}
 	return contained(l.log(), telegram.UpdateHandlerFunc(func(ctx context.Context, u tg.UpdatesClass) error {
 		if hasLoginToken(u) {
 			select {
@@ -169,8 +172,11 @@ func (l *Live) Updates(a engine.Account) telegram.UpdateHandler {
 			l.pairFrom(ctx, a, u)
 		}
 		s.mu.Lock()
-		loop := s.updates
+		loop, early := s.updates, s.early
 		s.mu.Unlock()
+		if early != nil {
+			return early.push(ctx, u)
+		}
 		if loop == nil {
 			return nil
 		}
@@ -794,7 +800,6 @@ func (l *Live) Run(ctx context.Context, accounts []engine.Account) error {
 	}
 	var wg sync.WaitGroup
 	for _, a := range accounts {
-		handler := l.Updates(a)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -805,13 +810,15 @@ func (l *Live) Run(ctx context.Context, accounts []engine.Account) error {
 						return err
 					}
 					defer release()
+					// Run can fail before Serve takes the queue.
+					defer l.account(a, true).clearBuffer()
 				}
 				storage, err := l.storage(ctx, a)
 				if err != nil {
 					return err
 				}
 				held := &heldSession{own: storage}
-				opts := telegram.Options{SessionStorage: held, UpdateHandler: handler}
+				opts := telegram.Options{SessionStorage: held, UpdateHandler: l.Updates(a)}
 				if l.Light[a] {
 					opts.UpdateHandler, opts.NoUpdates = nil, true
 				}

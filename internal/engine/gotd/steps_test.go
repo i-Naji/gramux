@@ -34,6 +34,7 @@ func TestAnOperationOfTwoStepsSaysWhatWasDone(t *testing.T) {
 		"kick, the ban is refused":    {engine.AdminOp{Op: "kick", User: "user:502"}, 1, refused, nil, "", true},
 		"kick, no answer to the ban":  {engine.AdminOp{Op: "kick", User: "user:502"}, 1, errCut, nil, "", false},
 		"kick, the unban is refused":  {engine.AdminOp{Op: "kick", User: "user:502"}, 2, refused, []string{"banned"}, "not yet unbanned", false},
+		"kick, the unban must wait":   {engine.AdminOp{Op: "kick", User: "user:502"}, 2, script.Refusal(420, "FLOOD_WAIT_1"), []string{"banned"}, "not yet unbanned", false},
 		"kick, no answer to unban":    {engine.AdminOp{Op: "kick", User: "user:502"}, 2, errCut, []string{"banned"}, "not yet unbanned", false},
 		"edit":                        {op: engine.AdminOp{Op: "edit", Title: "t", About: "a"}},
 		"edit, the title is refused":  {engine.AdminOp{Op: "edit", Title: "t", About: "a"}, 1, refused, nil, "", true},

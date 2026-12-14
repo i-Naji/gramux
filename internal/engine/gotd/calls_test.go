@@ -223,8 +223,8 @@ func TestFilePartsAreNotHeldToTheGeneralPace(t *testing.T) {
 }
 
 // A failure on Telegram's side does not say whether the request was carried
-// out. Only what may be carried out twice is asked again: reads, the parts
-// of a file, and sends that Telegram knows by their identifier.
+// out. Only what may be carried out twice is asked again: reads and the parts
+// of a file. Sends are repeated by the journal, which knows of the first one.
 func TestOnlyWhatMayHappenTwiceIsAskedAgainAfterAServerError(t *testing.T) {
 	peer := &tg.InputPeerUser{UserID: 1}
 	for _, c := range []struct {
@@ -251,11 +251,11 @@ func TestOnlyWhatMayHappenTwiceIsAskedAgainAfterAServerError(t *testing.T) {
 		{"a message", func(api *tg.Client) error {
 			_, err := api.MessagesSendMessage(ctx, &tg.MessagesSendMessageRequest{Peer: peer, RandomID: 7})
 			return err
-		}, 4},
+		}, 1},
 		{"an album", func(api *tg.Client) error {
 			_, err := api.MessagesSendMultiMedia(ctx, &tg.MessagesSendMultiMediaRequest{Peer: peer, MultiMedia: []tg.InputSingleMedia{{Media: &tg.InputMediaEmpty{}, RandomID: 7}}})
 			return err
-		}, 4},
+		}, 1},
 		{"a new group", func(api *tg.Client) error {
 			_, err := api.MessagesCreateChat(ctx, &tg.MessagesCreateChatRequest{Title: "x"})
 			return err
@@ -328,4 +328,120 @@ func TestACreationStillWaitsOutAFloodWait(t *testing.T) {
 			t.Errorf("asked %d times: %v", asked, err)
 		}
 	})
+}
+
+func TestLosingAuthorizationDoesNotSettleAWriteInFlight(t *testing.T) {
+	c := gotd.NewCalls(gotd.DefaultLimits())
+	defer c.Start(ctx)()
+	cut := errors.New("connection closed")
+	started, release := make(chan struct{}), make(chan struct{})
+	inv := c.Wrap(telegram.InvokeFunc(func(_ context.Context, input bin.Encoder, _ bin.Decoder) error {
+		if _, ok := input.(*tg.MessagesSendMessageRequest); ok {
+			close(started)
+			<-release
+			return cut
+		}
+		return tgerr.New(401, "AUTH_KEY_UNREGISTERED")
+	}))
+	done := make(chan error, 1)
+	go func() { done <- inv.Invoke(ctx, &tg.MessagesSendMessageRequest{RandomID: 7}, nil) }()
+	<-started
+	err := inv.Invoke(ctx, &tg.UpdatesGetStateRequest{}, nil)
+	close(release)
+	if !tgerr.Is(err, "AUTH_KEY_UNREGISTERED") {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, cut) || errors.Is(err, engine.ErrNotAuthorized) {
+		t.Errorf("the write: %v", err)
+	}
+	if err := inv.Invoke(ctx, &tg.MessagesSendMessageRequest{}, nil); !errors.Is(err, engine.ErrNotAuthorized) {
+		t.Errorf("the next write: %v", err)
+	}
+}
+
+func TestAForwardIsCheckedAfterEachWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls := gotd.NewCalls(gotd.DefaultLimits())
+		defer calls.Start(t.Context())()
+		checks, sends := 0, 0
+		changed := errors.New("source changed")
+		inv := calls.Wrap(telegram.InvokeFunc(func(_ context.Context, in bin.Encoder, _ bin.Decoder) error {
+			if _, ok := in.(*tg.MessagesForwardMessagesRequest); ok {
+				sends++
+				return tgerr.New(420, "FLOOD_WAIT_1")
+			}
+			return nil
+		}))
+		checked := gotd.New().BeforeForward(t.Context(), func(ctx context.Context) error {
+			if err := inv.Invoke(ctx, &tg.MessagesGetMessagesRequest{}, nil); err != nil {
+				return err
+			}
+			checks++
+			if sends != 0 {
+				return changed
+			}
+			return nil
+		})
+		err := inv.Invoke(checked, &tg.MessagesForwardMessagesRequest{DropAuthor: true}, nil)
+		if !errors.Is(err, changed) || checks != 2 || sends != 1 {
+			t.Errorf("%d checks, %d sends: %v", checks, sends, err)
+		}
+	})
+}
+
+func TestStoppingTheWaiterReleasesANestedRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls := gotd.NewCalls(gotd.DefaultLimits())
+		stop := calls.Start(t.Context())
+		reading := make(chan struct{})
+		inv := calls.Wrap(telegram.InvokeFunc(func(_ context.Context, in bin.Encoder, _ bin.Decoder) error {
+			if _, ok := in.(*tg.MessagesGetMessagesRequest); ok {
+				close(reading)
+				return tgerr.New(420, "FLOOD_WAIT_5")
+			}
+			return errors.New("unexpected forward")
+		}))
+		caller, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		checked := gotd.New().BeforeForward(caller, func(ctx context.Context) error {
+			return inv.Invoke(ctx, &tg.MessagesGetMessagesRequest{}, nil)
+		})
+		done := make(chan error, 1)
+		go func() { done <- inv.Invoke(checked, &tg.MessagesForwardMessagesRequest{}, nil) }()
+		<-reading
+		synctest.Wait()
+		stop()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("forward: %v", err)
+			}
+		case <-time.After(time.Second):
+			t.Error("waiter stuck waiting for its own queue")
+		}
+	})
+}
+
+func TestScheduledChangesAreCheckedAgainAfterAFloodWait(t *testing.T) {
+	for _, req := range []bin.Encoder{&tg.MessagesSendScheduledMessagesRequest{}, &tg.MessagesDeleteScheduledMessagesRequest{}} {
+		synctest.Test(t, func(t *testing.T) {
+			calls := gotd.NewCalls(gotd.DefaultLimits())
+			defer calls.Start(t.Context())()
+			attempts := 0
+			changed := errors.New("scheduled message changed")
+			inv := calls.Wrap(telegram.InvokeFunc(func(context.Context, bin.Encoder, bin.Decoder) error {
+				attempts++
+				return tgerr.New(420, "FLOOD_WAIT_1")
+			}))
+			checked := gotd.New().BeforeScheduled(t.Context(), func(context.Context) error {
+				if attempts > 0 {
+					return changed
+				}
+				return nil
+			})
+			if err := inv.Invoke(checked, req, nil); !errors.Is(err, changed) || attempts != 1 {
+				t.Errorf("%T: %d attempts, %v", req, attempts, err)
+			}
+		})
+	}
 }

@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/i-Naji/gramux/internal/caps"
 	"github.com/i-Naji/gramux/internal/engine"
@@ -135,8 +135,10 @@ func (s *Service) Admin(ctx context.Context, g policy.Grant, account string, op 
 	})
 	var part *engine.PartlyDone
 	unsure := !errors.As(err, &part) && err != nil && !notApplied(err)
-	if op.Op == "kick" && (part != nil || unsure) {
-		return s.finishKick(ctx, c, admin, op, part, err)
+	// Telegram names the banning account but cannot condition an unban on
+	// the original ban. A retry could undo a later decision by that account.
+	if op.Op == "kick" && unsure {
+		return s.unsure(c, op, err, "Telegram did not answer the kick. "+checkBan), nil
 	}
 	switch {
 	case err == nil:
@@ -153,40 +155,21 @@ func (s *Service) Admin(ctx context.Context, g policy.Grant, account string, op 
 	return s.unsure(c, op, err, "Telegram did not say whether it was done: look before you ask for it again, since it would be there twice"), nil
 }
 
+const checkBan = "Check the current ban before using unban. It may have been set later by the same account"
+
 func (s *Service) partly(c *call, op engine.AdminOp, part *engine.PartlyDone) AdminResult {
 	s.note(c.what+": stopped half way", part)
+	next := "Do not repeat the whole operation: do what is left"
+	if op.Op == "kick" {
+		next = checkBan
+	}
 	return AdminResult{State: AdminPartly, AdminResult: engine.AdminResult{Chat: op.Chat, Steps: part.Done,
-		Note: strings.Join(part.Done, ", ") + ", " + part.Left + ", because " + why(part.Err) + ". Do not repeat the whole operation: do what is left"}}
+		Note: strings.Join(part.Done, ", ") + ", " + part.Left + ", because " + why(part.Err) + ". " + next}}
 }
 
 func (s *Service) unsure(c *call, op engine.AdminOp, cause error, note string) AdminResult {
 	s.note(c.what+": outcome unknown", cause)
 	return AdminResult{AdminResult: engine.AdminResult{Chat: op.Chat, Note: note}, State: ActionUncertain}
-}
-
-// finishKick ends the ban that a kick leaves when its second step failed, and
-// the one that it may have left when nobody answered the first. Removed, not
-// banned: that they stay banned is nobody's wish.
-func (s *Service) finishKick(ctx context.Context, c *call, admin engine.Admin, op engine.AdminOp, part *engine.PartlyDone, cause error) (AdminResult, error) {
-	answered := part != nil
-	if !answered {
-		part = &engine.PartlyDone{Err: cause}
-	}
-	out, left := s.unban(ctx, c, admin, op, part)
-	switch {
-	case left != nil && answered:
-		return s.partly(c, op, left), nil
-	case left != nil:
-		return s.unsure(c, op, left.Err, "Telegram did not answer, so they may be banned, and not unbanned. Look at the members, and use unban if they should be able to come back"), nil
-	case out.Done == engine.StillMember:
-		return AdminResult{}, fmt.Errorf("%w: the kick did not arrive, and they are still in the chat", engine.ErrNotSent)
-	case out.Done == engine.NoBans:
-		return s.unsure(c, op, cause, "Telegram did not say whether they were removed: look at the members before you ask again"), nil
-	case !answered:
-		out.Note = "Telegram did not answer the first step. Their ban is ended, if there was one: look at the members to be sure that they are out"
-	}
-	out.Done = op.Op
-	return AdminResult{AdminResult: out, State: "done"}, nil
 }
 
 // AdminPartly is the state of an operation of several steps that stopped after
@@ -198,51 +181,6 @@ const AdminPartly = "partly_done"
 // look.
 var creates = map[string]bool{"group_create": true, "topic_create": true, "folder_create": true, "invite_create": true,
 	"sticker_send": true, "story_post": true}
-
-// unbanTime is how long a kick tries to end its ban.
-const unbanTime = time.Minute
-
-// unban tries the second step of a kick again, until it works, the access ends
-// or the time is over. It goes on if the caller leaves, and stops with the
-// service. Between tries nothing is held that other writes wait for. It returns
-// what is still left, or nil.
-func (s *Service) unban(ctx context.Context, c *call, admin engine.Admin, op engine.AdminOp, left *engine.PartlyDone) (engine.AdminResult, *engine.PartlyDone) {
-	if !admitted(ctx) {
-		ctx = context.WithoutCancel(ctx)
-	}
-	ctx, cancel := context.WithTimeout(ctx, unbanTime)
-	defer cancel()
-	pausing, done := s.Work.Calm(ctx)
-	defer done()
-	stop := func(err error) (engine.AdminResult, *engine.PartlyDone) {
-		return engine.AdminResult{}, &engine.PartlyDone{Done: left.Done, Left: left.Left, Err: err}
-	}
-	last := left.Err
-	pause := time.Second
-	for spent := time.Duration(0); ; {
-		next := max(pause, time.Duration(retryAfter(last))*time.Second)
-		if spent += next; spent >= unbanTime {
-			return stop(last)
-		}
-		if err := s.sleep(pausing, next); err != nil {
-			return stop(last)
-		}
-		if err := s.stillAsked(ctx); err != nil {
-			return stop(err)
-		}
-		var out engine.AdminResult
-		err := s.perform(ctx, c, func(ctx context.Context) (_ []int, err error) {
-			// Not a ban that an admin set meanwhile.
-			out, err = admin.Admin(ctx, c.a, engine.AdminOp{Op: "unban", Chat: op.Chat, User: op.User, OwnBan: true})
-			return nil, err
-		})
-		if err == nil {
-			return engine.AdminResult{Done: out.Done, Chat: op.Chat}, nil
-		}
-		last = err
-		pause = min(2*pause, 15*time.Second)
-	}
-}
 
 // checkAdmin checks an operation's arguments before anything is asked.
 func checkAdmin(ctx context.Context, g policy.Grant, op engine.AdminOp, info adminOp) error {
@@ -262,7 +200,7 @@ func checkAdmin(ctx context.Context, g policy.Grant, op engine.AdminOp, info adm
 		return bad("kind", "is group, supergroup, channel or forum")
 	case (op.Op == "folder_edit" || op.Op == "folder_delete") && op.FolderID < 2:
 		return bad("folder_id", "is the id of one of the account's folders, from folders")
-	case strings.HasPrefix(op.Op, "topic_") && op.Op != "topic_create" && op.TopicID <= 0:
+	case strings.HasPrefix(op.Op, "topic_") && op.Op != "topic_create" && (op.TopicID <= 0 || op.TopicID > math.MaxInt32):
 		return bad("topic_id", "is required")
 	case op.Op == "invite_revoke" && !strings.HasPrefix(op.Link, "https://t.me/"):
 		return bad("link", "is an invite link from invites")

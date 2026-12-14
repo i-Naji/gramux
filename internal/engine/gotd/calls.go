@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -78,6 +77,7 @@ type Calls struct {
 	classes  map[string][]*rate.Limiter
 	peers    map[string]*pacer // by the chat a send goes to
 	authLost func(error)
+	running  context.Context
 	// lost is set once Telegram ended the session: no call can succeed
 	// after that, and one cut off as the connection closes says why.
 	lost bool
@@ -128,7 +128,43 @@ func (c *Calls) middlewares() []telegram.Middleware {
 	if c.rate != nil {
 		mws = append(mws, telegram.MiddlewareFunc(c.pace))
 	}
-	return mws
+	return append(mws, telegram.MiddlewareFunc(c.checkMessage))
+}
+
+type messageCheckKey struct{}
+
+// BeforeForward defers the approval check until after pacing, including
+// any wait before retrying a refused forward or copy.
+func (*Engine) BeforeForward(ctx context.Context, check func(context.Context) error) context.Context {
+	return context.WithValue(ctx, messageCheckKey{}, check)
+}
+
+// BeforeScheduled checks what is still scheduled after each wait.
+func (*Engine) BeforeScheduled(ctx context.Context, check func(context.Context) error) context.Context {
+	return context.WithValue(ctx, messageCheckKey{}, check)
+}
+
+func (c *Calls) checkMessage(next tg.Invoker) telegram.InvokeFunc {
+	return func(ctx context.Context, input bin.Encoder, output bin.Decoder) error {
+		switch input.(type) {
+		case *tg.MessagesForwardMessagesRequest, *tg.MessagesSendScheduledMessagesRequest, *tg.MessagesDeleteScheduledMessagesRequest:
+			if check, ok := ctx.Value(messageCheckKey{}).(func(context.Context) error); ok {
+				// On shutdown the waiter waits for this call before draining
+				// its queue. A read queued by the check must be able to leave.
+				read, cancel := context.WithCancel(ctx)
+				defer cancel()
+				stop := context.AfterFunc(c.running, cancel)
+				defer stop()
+				if err := check(read); err != nil {
+					return err
+				}
+				if err := read.Err(); err != nil {
+					return err
+				}
+			}
+		}
+		return next.Invoke(ctx, input, output)
+	}
 }
 
 // parts are the requests that carry a piece of a file. A file has thousands
@@ -200,27 +236,12 @@ var reads = map[uint32]bool{
 
 // repeatable reports whether a request may be asked again when a server
 // error left open whether it was carried out: a read, a part of a file (the
-// same part under the same file id takes its own place), or a request under
-// a random id, which Telegram does not carry out twice.
+// same part under the same file id takes its own place). A send under a random
+// id is repeated by whoever keeps the journal: here a refusal of the second
+// request would hide that the first one may have arrived.
 func repeatable(input bin.Encoder) bool {
 	id := typeIDOf(input)
-	return reads[id] || parts[id] || underRandomID(input)
-}
-
-// underRandomID reports whether everything a request sends has a random id.
-func underRandomID(input bin.Encoder) bool {
-	var ids []int64
-	switch v := input.(type) {
-	case *tg.MessagesSendMultiMediaRequest:
-		for _, m := range v.MultiMedia {
-			ids = append(ids, m.RandomID)
-		}
-	case interface{ GetRandomID() int64 }:
-		ids = []int64{v.GetRandomID()}
-	case interface{ GetRandomID() []int64 }:
-		ids = v.GetRandomID()
-	}
-	return len(ids) > 0 && !slices.Contains(ids, 0)
+	return reads[id] || parts[id]
 }
 
 // unsettled is a server error to a request that must not be asked again. It
@@ -266,6 +287,7 @@ func (c *Calls) Wrap(next tg.Invoker) tg.Invoker {
 // with the connection, which closes after its user has returned.
 func (c *Calls) Start(ctx context.Context) (stop context.CancelFunc) {
 	ctx, stop = context.WithCancel(ctx)
+	c.running = ctx
 	up := make(chan struct{})
 	go func() {
 		_ = c.waiter.Run(ctx, func(ctx context.Context) error {
@@ -380,7 +402,9 @@ func (c *Calls) guard(next tg.Invoker) telegram.InvokeFunc {
 			c.mu.Lock()
 			lost := c.lost
 			c.mu.Unlock()
-			if lost {
+			// What a write did is not known, so it does not say "not authorized",
+			// which stands for nothing done.
+			if lost && repeatable(input) {
 				return fmt.Errorf("%w: Telegram ended the session: %w", engine.ErrNotAuthorized, err)
 			}
 		}

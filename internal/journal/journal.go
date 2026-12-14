@@ -14,7 +14,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -195,13 +194,10 @@ func (n New) hash() string {
 	return "v2:" + hex.EncodeToString(sum[:])
 }
 
-// names reports whether a stored action is of this request. Of one from before
-// database version 8 it can tell only the kind and the target.
+// A pre-v8 digest omitted request fields. It cannot prove a match, so
+// the key stays occupied without returning a receipt or sending again.
 func (n New) names(a Action, bot, stored string) bool {
-	if strings.HasPrefix(stored, oldForm) {
-		return a.Kind == n.Kind && bot == n.Bot
-	}
-	return stored == n.hash()
+	return a.Kind == n.Kind && bot == n.Bot && stored == n.hash()
 }
 
 // querier is a database or a transaction.
@@ -282,10 +278,6 @@ type Held struct {
 	stored  bool         // the parts are on record
 	first   map[int]bool // the parts whose first attempt is this caller's, and the last it made
 }
-
-// oldForm marks the digest of a request from before database version 8, which
-// left out some of its fields.
-const oldForm = "v1:"
 
 // Begin records an action, or returns the one already recorded under the same
 // key of the same caller and account. It locks the key before it reads or

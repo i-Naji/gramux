@@ -16,7 +16,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 	"github.com/i-Naji/gramux/internal/engine"
@@ -46,6 +45,8 @@ type pairing struct {
 type botState struct {
 	me     *tg.User
 	api    *tg.Client
+	calls  *Calls
+	raw    tg.Invoker
 	client *Client
 	since  time.Time    // when it connected
 	last   atomic.Int64 // when an update last came, in Unix seconds
@@ -101,12 +102,29 @@ func (l *Live) lockPath(token string) string {
 	return filepath.Join(dir, "gramux-bot-"+hex.EncodeToString(sum[:8])+".lock")
 }
 
+func (s *liveAccount) bufferBot() *botStartup {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.early == nil && s.updates == nil {
+		s.early = &botStartup{}
+	}
+	return s.early
+}
+
+func (s *liveAccount) clearBuffer() {
+	s.mu.Lock()
+	s.early = nil
+	s.mu.Unlock()
+}
+
 // serveBot runs a bot account on one connection: it signs in with the
 // token if the session is new, starts the update loop and keeps the
 // pairing state, until the connection or ctx ends.
 func (l *Live) serveBot(ctx context.Context, a engine.Account, c Conn) error {
 	s := l.account(a, true)
 	s.retry(false)
+	early := s.bufferBot()
+	defer s.clearBuffer()
 	refuse := func(err error) error { s.refuse(err, false); return err }
 	st, err := c.Status(ctx)
 	if err != nil {
@@ -173,17 +191,30 @@ func (l *Live) serveBot(ctx context.Context, a engine.Account, c Conn) error {
 	}
 	// A bot has no dialog list to keep.
 	client := &Client{Account: a, UserID: me.ID, Store: l.Store, PageSize: size, Log: l.log(), Go: l.Go}
-	client.Connect(calls.Wrap(c.API().Invoker()))
+	raw := c.API().Invoker()
+	client.Connect(calls.Wrap(raw))
 	if err := client.remember(ctx, index([]tg.UserClass{me}, nil)); err != nil {
 		return err
 	}
-	loop, err := client.StartUpdates(ctx, RunOptions{IsBot: true,
-		WrapHandler: func(next telegram.UpdateHandler) telegram.UpdateHandler { return botIngest{l: l, a: a, next: next} }})
+	ingest := &botIngest{l: l, a: a, client: client}
+	loop, err := client.StartUpdates(ctx, RunOptions{IsBot: true, bot: ingest})
 	if err != nil {
 		return err
 	}
+	if loop.over() {
+		return loop.Wait()
+	}
+	// Hand off one finite backlog. New arrivals follow it into the manager.
+	drain, cancel := context.WithTimeout(ctx, tellTime)
+	err = early.route(drain, ingest, loop.Handle)
+	cancel()
+	if err != nil {
+		loop.fail(err)
+		return loop.Wait()
+	}
 	s.mu.Lock()
-	s.updates, s.bot = loop, &botState{me: me, api: client.API, client: client, since: time.Now()}
+	s.early = nil
+	s.updates, s.bot = loop, &botState{me: me, api: client.API, calls: calls, raw: raw, client: client, since: time.Now()}
 	s.mu.Unlock()
 	l.takeApprovals(a) // that came before the last stop
 	l.log().Info("bot connected", "account", a.String(), "bot", "@"+me.Username)

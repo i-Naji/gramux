@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -52,6 +53,23 @@ type touched struct {
 // on says which messages of its chat a write names, and which it answers.
 func (c *call) on(messages []int, replyTo int) {
 	c.touched = append(c.touched, touched{c.target, messages, replyTo})
+}
+
+// numbers checks the numbers of the messages that a write names. Telegram's
+// have 32 bits, and a longer one is cut to that on the way: it would name
+// another message than the one that was checked.
+func (c *call) numbers() error {
+	for _, t := range c.touched {
+		if t.replyTo < 0 || t.replyTo > math.MaxInt32 {
+			return bad("reply_to", "is no message number")
+		}
+		for _, id := range t.messages {
+			if id < 0 || id > math.MaxInt32 {
+				return bad("message_id", "is no message number")
+			}
+		}
+	}
+	return nil
 }
 
 // enter starts a use case by its name in operations, on a chat or with a bot

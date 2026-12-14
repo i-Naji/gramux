@@ -2,12 +2,15 @@ package gotd
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gotd/td/telegram"
+	"github.com/gotd/td/telegram/updates"
 	"github.com/gotd/td/tg"
 	"github.com/i-Naji/gramux/internal/botstore"
 	"github.com/i-Naji/gramux/internal/chats"
@@ -15,14 +18,153 @@ import (
 	"github.com/i-Naji/gramux/internal/recovery"
 )
 
+// botUpdates keeps messages before gotd stores a position that covers them.
+// Its channel gap callback runs after that write, too late to stop it.
+type botUpdates struct {
+	updates.API
+	bot     *botIngest
+	loop    *Updates
+	started <-chan struct{}
+}
+
+// Before the identity is verified and while gotd loads its saved positions,
+// pushes cannot wait for an RPC: its reply may be in the same container.
+type botStartup struct {
+	mu       sync.Mutex
+	queue    []tg.UpdatesClass
+	overflow bool
+	next     telegram.UpdateHandlerFunc
+	err      error
+}
+
+func (e *botStartup) push(ctx context.Context, u tg.UpdatesClass) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	switch {
+	case e.err != nil:
+		return e.err
+	case e.next != nil:
+		e.err = e.next(ctx, u)
+	case len(e.queue) < 1024:
+		e.queue = append(e.queue, u)
+	default:
+		e.overflow = true
+	}
+	return e.err
+}
+
+func (e *botStartup) route(ctx context.Context, bot *botIngest, next telegram.UpdateHandlerFunc) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.next = next
+	for _, u := range e.queue {
+		if err := next(ctx, u); err != nil {
+			e.err = err
+			return err
+		}
+	}
+	e.queue = nil
+	if e.overflow {
+		e.overflow = false
+		if err := next(ctx, &tg.UpdatesTooLong{}); err != nil {
+			return err
+		}
+		bot.l.log().Warn("bot startup queue full, updates may be missing", "account", bot.a.String())
+		if bot.l.BotStore != nil {
+			return bot.l.BotStore.KeepEvent(ctx, bot.a, botstore.Event{Kind: "update_gap", Once: "startup/" + strconv.FormatInt(time.Now().UnixNano(), 10)})
+		}
+	}
+	return nil
+}
+
+func (b botUpdates) UpdatesGetState(ctx context.Context) (*tg.UpdatesState, error) {
+	select {
+	case <-b.started: // a reset inside the running manager
+		return b.API.UpdatesGetState(ctx)
+	default:
+	}
+	s := b.bot.l.account(b.bot.a, true)
+	s.mu.Lock()
+	early := s.early
+	s.mu.Unlock()
+	if early == nil {
+		return b.API.UpdatesGetState(ctx)
+	}
+	// A first snapshot covers pushes received while waiting for it. Keep
+	// them directly, even if the request eventually fails.
+	positions := map[int64]int{}
+	if err := early.route(ctx, b.bot, func(ctx context.Context, u tg.UpdatesClass) error {
+		if err := b.bot.Handle(ctx, u); err != nil {
+			return err
+		}
+		// Channels have independent positions. Start recovery at the first
+		// message kept, so a later gap cannot skip the rest of the channel.
+		var list []tg.UpdateClass
+		switch v := u.(type) {
+		case interface{ GetUpdates() []tg.UpdateClass }:
+			list = v.GetUpdates()
+		case *tg.UpdateShort:
+			list = []tg.UpdateClass{v.Update}
+		}
+		for _, x := range list {
+			id, pts, count, ok, err := tg.IsChannelPtsUpdate(x)
+			if ok && err == nil && count > 0 && pts > 0 && (positions[id] == 0 || pts < positions[id]) {
+				positions[id] = pts
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	st, err := b.API.UpdatesGetState(ctx)
+	early.mu.Lock()
+	early.next = nil
+	failed := early.err
+	early.mu.Unlock()
+	if failed != nil {
+		return nil, failed
+	}
+	if save := b.bot.client.Store.SeedChannelPts(ctx, b.bot.client.UserID, positions); save != nil {
+		return nil, save
+	}
+	return st, err
+}
+
+func (b botUpdates) UpdatesGetChannelDifference(ctx context.Context, req *tg.UpdatesGetChannelDifferenceRequest) (tg.UpdatesChannelDifferenceClass, error) {
+	diff, err := b.API.UpdatesGetChannelDifference(ctx, req)
+	gap, ok := diff.(*tg.UpdatesChannelDifferenceTooLong)
+	if err != nil || !ok || b.bot.l.BotStore == nil {
+		return diff, err
+	}
+	u := &tg.Updates{Users: gap.Users, Chats: gap.Chats}
+	for _, m := range gap.Messages {
+		u.Updates = append(u.Updates, &tg.UpdateNewChannelMessage{Message: m})
+	}
+	ch, ok := req.Channel.(*tg.InputChannel)
+	if !ok {
+		err := fmt.Errorf("cannot record a bot update gap for %T", req.Channel)
+		b.loop.fail(err)
+		return nil, err
+	}
+	event := botstore.Event{Kind: "update_gap", Chat: chatRef(chats.Channel, ch.ChannelID), Once: strconv.Itoa(req.Pts)}
+	if err := recovery.Do(b.bot.l.log(), "bot channel gap", func() error {
+		return b.bot.keep(ctx, u, botstore.Item{Event: &event})
+	}); err != nil {
+		b.loop.fail(err)
+		return nil, err
+	}
+	return diff, nil
+}
+
 // botIngest keeps what a bot receives, in the order the update loop applies
 // it, so messages that arrived while it was away are kept too. A private
 // chat is kept only with the paired owner and the allowed users: anyone else
 // who writes to the bot is ignored, so strangers cannot reach its agents.
 type botIngest struct {
-	l    *Live
-	a    engine.Account
-	next telegram.UpdateHandler
+	l      *Live
+	a      engine.Account
+	next   telegram.UpdateHandler
+	client *Client
 }
 
 func (b botIngest) Handle(ctx context.Context, u tg.UpdatesClass) error {
@@ -49,7 +191,7 @@ func (b botIngest) allowed(ctx context.Context, id int64) (bool, error) {
 	return err == nil && ok && o.ID == id, err
 }
 
-func (b botIngest) keep(ctx context.Context, u tg.UpdatesClass) error {
+func (b botIngest) keep(ctx context.Context, u tg.UpdatesClass, batch ...botstore.Item) error {
 	var list []tg.UpdateClass
 	var ents entities
 	switch v := u.(type) {
@@ -57,6 +199,12 @@ func (b botIngest) keep(ctx context.Context, u tg.UpdatesClass) error {
 		list, ents = v.Updates, index(v.Users, v.Chats)
 	case *tg.UpdatesCombined:
 		list, ents = v.Updates, index(v.Users, v.Chats)
+	case *tg.UpdateShortMessage:
+		m := &tg.Message{ID: v.ID, PeerID: &tg.PeerUser{UserID: v.UserID}, Out: v.Out, Message: v.Message, Date: v.Date, ReplyTo: v.ReplyTo, Entities: v.Entities}
+		list, ents = []tg.UpdateClass{&tg.UpdateNewMessage{Message: m}}, index(nil, nil)
+	case *tg.UpdateShortChatMessage:
+		m := &tg.Message{ID: v.ID, PeerID: &tg.PeerChat{ChatID: v.ChatID}, FromID: &tg.PeerUser{UserID: v.FromID}, Out: v.Out, Message: v.Message, Date: v.Date, ReplyTo: v.ReplyTo, Entities: v.Entities}
+		list, ents = []tg.UpdateClass{&tg.UpdateNewMessage{Message: m}}, index(nil, nil)
 	case *tg.UpdateShort:
 		list, ents = []tg.UpdateClass{v.Update}, index(nil, nil)
 	default:
@@ -67,12 +215,15 @@ func (b botIngest) keep(ctx context.Context, u tg.UpdatesClass) error {
 	s.mu.Lock()
 	bot := s.bot
 	s.mu.Unlock()
-	if bot != nil && bot.client != nil {
-		if err := bot.client.remember(ctx, ents); err != nil {
+	client := b.client
+	if client == nil && bot != nil {
+		client = bot.client
+	}
+	if client != nil {
+		if err := client.remember(ctx, ents); err != nil {
 			return err
 		}
 	}
-	var batch []botstore.Item
 	var answers []func() // to presses, once they are stored
 	add := func(mc tg.MessageClass) error {
 		var peer tg.PeerClass
@@ -156,7 +307,14 @@ func (b botIngest) keep(ctx context.Context, u tg.UpdatesClass) error {
 		answer()
 	}
 	if slices.ContainsFunc(batch, func(x botstore.Item) bool { return x.Approval != nil }) {
-		b.l.takeApprovals(b.a)
+		// Check after commit. During startup serveBot takes the stored
+		// presses as soon as the bot can update the owner's card.
+		s.mu.Lock()
+		starting := s.early != nil
+		s.mu.Unlock()
+		if !starting {
+			b.l.takeApprovals(b.a)
+		}
 	}
 	return nil
 }
