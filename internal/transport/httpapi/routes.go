@@ -89,7 +89,7 @@ func (rt *router) with(h func(w http.ResponseWriter, r *http.Request, g policy.G
 		}
 		sw, began := &statusWriter{ResponseWriter: w, code: http.StatusOK}, time.Now()
 		defer func() {
-			rt.log.Info("request", "id", requestID(), "access", p.Grant.Name, "route", r.Method+" "+r.Pattern,
+			rt.log.Info("request", "id", requestID(), "access", p.Grant.Name, "route", r.Pattern,
 				"status", sw.code, "ms", time.Since(began).Milliseconds())
 		}()
 		h(sw, r.WithContext(ctx), p.Grant)

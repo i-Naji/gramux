@@ -236,7 +236,7 @@ func (l *Live) DeleteMessages(ctx context.Context, a engine.Account, chatID stri
 		if err := b.raw.Invoke(ctx, in, out); err != nil {
 			return err
 		}
-		keep, cancel := context.WithTimeout(context.WithoutCancel(ctx), tellTime)
+		keep, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		if err := l.BotStore.Delete(keep, a, chatID, ids); err != nil {
 			l.log().Error("a bot's own deletion is not on record", "account", a.String(), "chat", chatID, "err", err)

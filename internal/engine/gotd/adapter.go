@@ -63,6 +63,7 @@ type Client struct {
 	Changes *engine.ChangeLog
 	// loop is the running update loop, if any: see own.go.
 	loop atomic.Pointer[Updates]
+	told told
 
 	// joining holds the join under way.
 	joinOnce sync.Once

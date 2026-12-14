@@ -2,13 +2,17 @@ package gotd
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/gotd/td/bin"
 	"github.com/gotd/td/telegram"
+	"github.com/gotd/td/telegram/updates"
 	"github.com/gotd/td/telegram/updates/hook"
 	"github.com/gotd/td/tg"
+	"github.com/i-Naji/gramux/internal/recovery"
 )
 
 // What the account itself does moves its update position as well, and Telegram
@@ -46,9 +50,20 @@ func (a affected) HandleAffected(ctx context.Context, channelID int64, pts, ptsC
 	return nil
 }
 
-// tellTime bounds handing an answer to the loop, which takes it at once unless
-// it is far behind.
-const tellTime = 5 * time.Second
+// tellTime is how long a request waits for the loop to take its answer. A loop
+// that catches up with hundreds of channels takes nothing for minutes, and the
+// answer follows then, behind those before it.
+const tellTime = 50 * time.Millisecond
+
+// mostTold is how many answers can wait for the loop.
+const mostTold = 1000
+
+// told are answers that wait for the loop, in the order they came.
+type told struct {
+	mu   sync.Mutex
+	next []func()
+	busy bool // someone hands them over
+}
 
 // tell hands something to the running loop. The request it comes from has been
 // carried out: whatever fails here changes nothing about that, and the caller
@@ -58,17 +73,59 @@ func (c *Client) tell(ctx context.Context, what string, f func(ctx context.Conte
 	if loop == nil {
 		return // nobody keeps a position: the next start asks for the difference
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), tellTime)
-	defer cancel()
-	err := f(ctx, loop)
-	if err == nil {
+	ctx = context.WithoutCancel(ctx)
+	failed := func(err error) {
+		if err == nil {
+			return
+		}
+		c.logged("updates: "+what+" did not reach the loop", err)
+		if c.Chats != nil {
+			if err := c.Chats.MarkStale(ctx, c.UserID); err != nil {
+				c.logged("updates: marking the chat list", fmt.Errorf("%s: %w", what, err))
+			}
+		}
+	}
+	q := &c.told
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if !q.busy {
+		now, cancel := context.WithTimeout(ctx, tellTime)
+		err := f(now, loop)
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			failed(err)
+			return
+		}
+	}
+	if len(q.next) >= mostTold {
+		failed(errors.New("too many wait for it"))
 		return
 	}
-	c.logged("updates: "+what+" did not reach the loop", err)
-	if c.Chats != nil {
-		if err := c.Chats.MarkStale(ctx, c.UserID); err != nil {
-			c.logged("updates: marking the chat list", fmt.Errorf("%s: %w", what, err))
+	q.next = append(q.next, func() {
+		// It ends with the loop at the latest. The next start asks for the
+		// difference then, which has this too.
+		if err := recovery.Do(c.Log, what, func() error { return f(ctx, loop) }); !errors.Is(err, updates.ErrStopped) {
+			failed(err)
 		}
+	})
+	if !q.busy {
+		q.busy = true
+		go q.handOver()
+	}
+}
+
+func (q *told) handOver() {
+	for {
+		q.mu.Lock()
+		if len(q.next) == 0 {
+			q.busy = false
+			q.mu.Unlock()
+			return
+		}
+		f := q.next[0]
+		q.next = q.next[1:]
+		q.mu.Unlock()
+		f()
 	}
 }
 

@@ -205,7 +205,7 @@ func (l *Live) serveBot(ctx context.Context, a engine.Account, c Conn) error {
 		return loop.Wait()
 	}
 	// Hand off one finite backlog. New arrivals follow it into the manager.
-	drain, cancel := context.WithTimeout(ctx, tellTime)
+	drain, cancel := context.WithTimeout(ctx, 5*time.Second)
 	err = early.route(drain, ingest, loop.Handle)
 	cancel()
 	if err != nil {
