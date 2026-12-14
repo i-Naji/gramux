@@ -60,9 +60,23 @@ type ChangeLog struct {
 	epoch  string
 	seq    int64
 	size   int
-	ring   []Change // oldest first, at most size
+	ring   []Change // fixed ring of size slots; the oldest is at start
+	start  int
+	count  int
 	wake   chan struct{}
-	chatOf map[int]string // message id to chat, for deletions that name no chat
+	chatOf map[int]chatRef // message id to chat, for deletions that name no chat
+}
+
+// chatRef is the chat a message was seen in, with how many changes of the
+// message the log still holds.
+type chatRef struct {
+	chat string
+	n    int
+}
+
+// mapped says whether c teaches the log which chat its message is in.
+func mapped(c Change) bool {
+	return c.Message != nil && c.Chat != "" && !strings.HasPrefix(c.Chat, "channel:")
 }
 
 // DefaultChangeLogSize is how many changes an account's log keeps.
@@ -77,7 +91,7 @@ func NewChangeLog(size int) *ChangeLog {
 	}
 	var b [4]byte
 	_, _ = rand.Read(b[:])
-	return &ChangeLog{epoch: hex.EncodeToString(b[:]), size: size, wake: make(chan struct{}), chatOf: map[int]string{}}
+	return &ChangeLog{epoch: hex.EncodeToString(b[:]), size: size, ring: make([]Change, size), wake: make(chan struct{}), chatOf: map[int]chatRef{}}
 }
 
 // Add appends changes. A deletion without a chat takes the chat of a
@@ -94,22 +108,29 @@ func (l *ChangeLog) Add(cs ...Change) {
 			c.At = time.Now().UTC()
 		}
 		switch {
-		case c.Message != nil && c.Chat != "" && !strings.HasPrefix(c.Chat, "channel:"):
-			l.chatOf[c.Message.ID] = c.Chat
+		case mapped(c):
+			r := l.chatOf[c.Message.ID]
+			l.chatOf[c.Message.ID] = chatRef{c.Chat, r.n + 1}
 		case c.Kind == ChangeDelete && c.Chat == "":
 			c = l.place(c)
 		}
 		l.seq++
 		c.Seq = l.seq
-		l.ring = append(l.ring, c)
-	}
-	if over := len(l.ring) - l.size; over > 0 {
-		for _, c := range l.ring[:over] {
-			if c.Message != nil && l.chatOf[c.Message.ID] == c.Chat {
-				delete(l.chatOf, c.Message.ID)
+		if l.count == l.size {
+			old := l.ring[l.start]
+			if mapped(old) {
+				if r := l.chatOf[old.Message.ID]; r.n <= 1 {
+					delete(l.chatOf, old.Message.ID)
+				} else {
+					l.chatOf[old.Message.ID] = chatRef{r.chat, r.n - 1}
+				}
 			}
+			l.ring[l.start] = c
+			l.start = (l.start + 1) % l.size
+		} else {
+			l.ring[(l.start+l.count)%l.size] = c
+			l.count++
 		}
-		l.ring = append([]Change(nil), l.ring[over:]...)
 	}
 	close(l.wake)
 	l.wake = make(chan struct{})
@@ -120,7 +141,8 @@ func (l *ChangeLog) Add(cs ...Change) {
 func (l *ChangeLog) place(c Change) Change {
 	chat := ""
 	for _, id := range c.IDs {
-		seen, ok := l.chatOf[id]
+		r, ok := l.chatOf[id]
+		seen := r.chat
 		if !ok || chat != "" && seen != chat {
 			return c
 		}
@@ -153,12 +175,13 @@ func (l *ChangeLog) page(cursor string, keep func(string) bool, limit int) (Chan
 		out.Reset = "restarted"
 		return out, nil
 	}
-	oldest := l.seq - int64(len(l.ring)) + 1
+	oldest := l.seq - int64(l.count) + 1
 	if after < oldest-1 {
 		out.Reset = "overrun"
 		return out, nil
 	}
-	for _, c := range l.ring[after-oldest+1:] {
+	for i := int(after - oldest + 1); i < l.count; i++ {
+		c := l.ring[(l.start+i)%l.size]
 		if limit > 0 && len(out.Changes) == limit {
 			out.More = true
 			break

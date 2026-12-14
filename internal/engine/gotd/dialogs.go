@@ -288,6 +288,13 @@ func (c *Client) followChannels(ctx context.Context, positions map[int64]int, e 
 	c.hookMu.Lock()
 	follow := c.follow
 	c.hookMu.Unlock()
+	type join struct {
+		id   int64
+		pts  int
+		hash int64
+	}
+	var want []join
+	seed := map[int64]int{}
 	for id, pts := range positions {
 		ch, ok := e.chans[id]
 		if !ok || ch.Left || ch.Min {
@@ -297,19 +304,24 @@ func (c *Client) followChannels(ctx context.Context, positions map[int64]int, e 
 		if !ok {
 			continue
 		}
-		if _, found, err := c.Store.GetChannelPts(ctx, c.UserID, id); err != nil || found {
-			if err != nil {
-				return err
-			}
+		if _, found, err := c.Store.GetChannelPts(ctx, c.UserID, id); err != nil {
+			return err
+		} else if found {
 			continue
 		}
-		if err := c.Store.SetChannelPts(ctx, c.UserID, id, pts); err != nil {
-			return err
+		seed[id] = pts
+		want = append(want, join{id, pts, hash})
+	}
+	// One write for all; it also keeps a position that arrived meanwhile.
+	if err := c.Store.SeedChannelPts(ctx, c.UserID, seed); err != nil {
+		return err
+	}
+	for _, w := range want {
+		if follow == nil {
+			break
 		}
-		if follow != nil {
-			if err := follow(ctx, id, hash, pts); err != nil {
-				return err
-			}
+		if err := follow(ctx, w.id, w.hash, w.pts); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -544,7 +556,8 @@ func (c *Client) loadDialogs(ctx context.Context) error {
 	return c.Chats.EndLoad(ctx, c.UserID)
 }
 
-// applyChats keeps the chat list current from one batch of updates.
+// applyChats keeps the chat list current from one batch of updates, in one
+// transaction: a failure drops the whole batch, which is delivered again.
 func (c *Client) applyChats(ctx context.Context, e entities, list []tg.UpdateClass) error {
 	if c.Chats == nil {
 		return nil
@@ -553,6 +566,11 @@ func (c *Client) applyChats(ctx context.Context, e entities, list []tg.UpdateCla
 	if err != nil || !st.Loaded && !st.Loading {
 		return err // nothing to keep current yet
 	}
+	return c.Chats.Batch(ctx, func(chs *chats.Store) error { return c.applyChatsIn(ctx, chs, e, list) })
+}
+
+// applyChatsIn writes the batch's effects on the list to chs.
+func (c *Client) applyChatsIn(ctx context.Context, chs *chats.Store, e entities, list []tg.UpdateClass) error {
 	message := func(mc tg.MessageClass) error {
 		var peer tg.PeerClass
 		var id, date int
@@ -577,7 +595,7 @@ func (c *Client) applyChats(ctx context.Context, e entities, list []tg.UpdateCla
 				known = nil
 			}
 		}
-		return c.Chats.Message(ctx, c.UserID, chats.Message{
+		return chs.Message(ctx, c.UserID, chats.Message{
 			Kind: kind, PeerID: pid, ID: id, Date: time.Unix(int64(date), 0).UTC(), Out: out, Mention: mention,
 		}, known)
 	}
@@ -590,41 +608,41 @@ func (c *Client) applyChats(ctx context.Context, e entities, list []tg.UpdateCla
 			err = message(v.Message)
 		case *tg.UpdateReadHistoryInbox:
 			kind, id := space(v.Peer)
-			err = c.Chats.ReadInbox(ctx, c.UserID, kind, id, v.MaxID, v.StillUnreadCount)
+			err = chs.ReadInbox(ctx, c.UserID, kind, id, v.MaxID, v.StillUnreadCount)
 		case *tg.UpdateReadChannelInbox:
-			err = c.Chats.ReadInbox(ctx, c.UserID, chats.Channel, v.ChannelID, v.MaxID, v.StillUnreadCount)
+			err = chs.ReadInbox(ctx, c.UserID, chats.Channel, v.ChannelID, v.MaxID, v.StillUnreadCount)
 		case *tg.UpdateReadHistoryOutbox:
 			kind, id := space(v.Peer)
-			err = c.Chats.ReadOutbox(ctx, c.UserID, kind, id, v.MaxID)
+			err = chs.ReadOutbox(ctx, c.UserID, kind, id, v.MaxID)
 		case *tg.UpdateReadChannelOutbox:
-			err = c.Chats.ReadOutbox(ctx, c.UserID, chats.Channel, v.ChannelID, v.MaxID)
+			err = chs.ReadOutbox(ctx, c.UserID, chats.Channel, v.ChannelID, v.MaxID)
 		case *tg.UpdateDialogPinned:
 			if p, ok := v.Peer.(*tg.DialogPeer); ok {
 				kind, id := space(p.Peer)
-				err = c.Chats.Pin(ctx, c.UserID, kind, id, v.Pinned)
+				err = chs.Pin(ctx, c.UserID, kind, id, v.Pinned)
 			}
 		case *tg.UpdatePinnedDialogs:
 			// The new order is not in the update; read the list again.
-			err = c.Chats.MarkStale(ctx, c.UserID)
+			err = chs.MarkStale(ctx, c.UserID)
 		case *tg.UpdateFolderPeers:
 			for _, fp := range v.FolderPeers {
 				kind, id := space(fp.Peer)
-				if err = c.Chats.Fold(ctx, c.UserID, kind, id, fp.FolderID); err != nil {
+				if err = chs.Fold(ctx, c.UserID, kind, id, fp.FolderID); err != nil {
 					break
 				}
 			}
 		case *tg.UpdateChannel:
 			if ch, ok := e.chans[v.ChannelID]; ok && ch.Left {
-				err = c.Chats.MarkStale(ctx, c.UserID)
+				err = chs.MarkStale(ctx, c.UserID)
 			}
 		case *tg.UpdateDeleteMessages:
-			err = c.Chats.Deleted(ctx, c.UserID, v.Messages)
+			err = chs.Deleted(ctx, c.UserID, v.Messages)
 		case *tg.UpdateDeleteChannelMessages:
-			err = c.Chats.DeletedInChannel(ctx, c.UserID, v.ChannelID, v.Messages)
+			err = chs.DeletedInChannel(ctx, c.UserID, v.ChannelID, v.Messages)
 		case *tg.UpdateDialogUnreadMark:
 			if p, ok := v.Peer.(*tg.DialogPeer); ok {
 				kind, id := space(p.Peer)
-				err = c.Chats.Mark(ctx, c.UserID, kind, id, v.Unread)
+				err = chs.Mark(ctx, c.UserID, kind, id, v.Unread)
 			}
 		case *tg.UpdateNotifySettings:
 			if p, ok := v.Peer.(*tg.NotifyPeer); ok {
@@ -633,17 +651,17 @@ func (c *Client) applyChats(ctx context.Context, e entities, list []tg.UpdateCla
 					until = time.Unix(int64(u), 0).UTC()
 				}
 				kind, id := space(p.Peer)
-				err = c.Chats.Mute(ctx, c.UserID, kind, id, until)
+				err = chs.Mute(ctx, c.UserID, kind, id, until)
 			}
 		case *tg.UpdateReadMessagesContents:
-			err = c.Chats.ContentsRead(ctx, c.UserID, v.Messages)
+			err = chs.ContentsRead(ctx, c.UserID, v.Messages)
 		case *tg.UpdateChannelReadMessagesContents:
-			err = c.Chats.Repair(ctx, c.UserID, chats.Channel, v.ChannelID)
+			err = chs.Repair(ctx, c.UserID, chats.Channel, v.ChannelID)
 		case *tg.UpdateChannelAvailableMessages:
 			// History before a point was cleared: the counts are not known.
-			err = c.Chats.Repair(ctx, c.UserID, chats.Channel, v.ChannelID)
+			err = chs.Repair(ctx, c.UserID, chats.Channel, v.ChannelID)
 		case *tg.UpdateChannelTooLong:
-			err = c.Chats.Repair(ctx, c.UserID, chats.Channel, v.ChannelID)
+			err = chs.Repair(ctx, c.UserID, chats.Channel, v.ChannelID)
 		}
 		if err != nil {
 			return err
@@ -653,21 +671,21 @@ func (c *Client) applyChats(ctx context.Context, e entities, list []tg.UpdateCla
 	// with any update carry the current ones.
 	for _, u := range e.users {
 		if ch := e.describe(&tg.PeerUser{UserID: u.ID}); ch != nil {
-			if err := c.Chats.Rename(ctx, c.UserID, ch.Kind, ch.PeerID, ch.Title, ch.Username); err != nil {
+			if err := chs.Rename(ctx, c.UserID, ch.Kind, ch.PeerID, ch.Title, ch.Username); err != nil {
 				return err
 			}
 		}
 	}
 	for id := range e.chats {
 		if ch := e.describe(&tg.PeerChat{ChatID: id}); ch != nil {
-			if err := c.Chats.Rename(ctx, c.UserID, ch.Kind, ch.PeerID, ch.Title, ch.Username); err != nil {
+			if err := chs.Rename(ctx, c.UserID, ch.Kind, ch.PeerID, ch.Title, ch.Username); err != nil {
 				return err
 			}
 		}
 	}
 	for id := range e.chans {
 		if ch := e.describe(&tg.PeerChannel{ChannelID: id}); ch != nil {
-			if err := c.Chats.Rename(ctx, c.UserID, ch.Kind, ch.PeerID, ch.Title, ch.Username); err != nil {
+			if err := chs.Rename(ctx, c.UserID, ch.Kind, ch.PeerID, ch.Title, ch.Username); err != nil {
 				return err
 			}
 		}

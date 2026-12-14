@@ -257,3 +257,18 @@ func TestALateRecordTakesNothingAway(t *testing.T) {
 		t.Errorf("records: %+v %v", ps, err)
 	}
 }
+
+func TestSeedingChannelPositionsKeepsANewerOne(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "s.db"))
+	if err := s.SetChannelPts(ctx, 1, 42, 50); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SeedChannelPts(ctx, 1, map[int64]int{42: 7, 43: 8}); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[int64]int{42: 50, 43: 8} {
+		if pts, found, _ := s.GetChannelPts(ctx, 1, id); !found || pts != want {
+			t.Errorf("channel %d pts = %d found=%v, want %d", id, pts, found, want)
+		}
+	}
+}

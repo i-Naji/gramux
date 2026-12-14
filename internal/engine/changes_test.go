@@ -84,3 +84,17 @@ func TestWaitingWakesOnAChangeInAKeptChat(t *testing.T) {
 		t.Errorf("a quiet wait: %+v", p)
 	}
 }
+
+func TestMessageStaysMappedWhileAnyChangeOfItIsLogged(t *testing.T) {
+	l := engine.NewChangeLog(2)
+	msg := &engine.ChatMessage{ID: 7}
+	l.Add(engine.Change{Kind: engine.ChangeNew, Chat: "user:1", Message: msg})
+	l.Add(engine.Change{Kind: engine.ChangeEdit, Chat: "user:1", Message: msg})
+	l.Add(engine.Change{Kind: engine.ChangeNew, Chat: "user:2", Message: &engine.ChatMessage{ID: 8}}) // pushes out the first
+	cur, _ := l.Page("", all, 0)
+	l.Add(engine.Change{Kind: engine.ChangeDelete, IDs: []int{7}})
+	p, err := l.Page(cur.Cursor, all, 0)
+	if err != nil || len(p.Changes) != 1 || p.Changes[0].Chat != "user:1" {
+		t.Fatalf("deletion not placed: %+v %v", p, err)
+	}
+}

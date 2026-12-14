@@ -608,3 +608,59 @@ func TestReadingDoesNotHideANewerMessage(t *testing.T) {
 		t.Errorf("after reading up to 10: %+v, to repair %v", a, repairs(t, s))
 	}
 }
+
+// commits counts the commits other connections made to db so far.
+func commits(t *testing.T, db *sqlite.DB) int {
+	t.Helper()
+	var n int
+	if err := db.QueryRowContext(ctx, `PRAGMA data_version`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestACatchUpOfAHundredMessagesIsOneCommit(t *testing.T) {
+	db, err := sqlite.Open(filepath.Join(t.TempDir(), "service.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	s := chats.New(db, func() time.Time { return at(0) })
+	loaded(t, s)
+	before := commits(t, db)
+	err = s.Batch(ctx, func(b *chats.Store) error {
+		for i := 1; i <= 100; i++ {
+			if err := b.Message(ctx, me, chats.Message{Kind: chats.User, PeerID: 1, ID: 10 + i, Date: at(10)}, nil); err != nil {
+				return err
+			}
+		}
+		return b.Deleted(ctx, me, []int{11, 12})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := commits(t, db) - before; got > 3 {
+		t.Errorf("%d commits for one batch", got)
+	}
+	if c := get(t, s, chats.User, 1); c.TopID != 110 || c.Unread != 102 {
+		t.Errorf("batch not applied: %+v", c)
+	}
+}
+
+func TestABatchThatFailsChangesNothing(t *testing.T) {
+	s := newStore(t)
+	loaded(t, s)
+	boom := errors.New("boom")
+	err := s.Batch(ctx, func(b *chats.Store) error {
+		if err := b.Message(ctx, me, chats.Message{Kind: chats.User, PeerID: 1, ID: 99, Date: at(10)}, nil); err != nil {
+			return err
+		}
+		return boom
+	})
+	if !errors.Is(err, boom) {
+		t.Fatal(err)
+	}
+	if c := get(t, s, chats.User, 1); c.TopID != 10 {
+		t.Errorf("a failed batch left %+v", c)
+	}
+}

@@ -96,6 +96,26 @@ func (s *Store) SetChannelPts(ctx context.Context, userID, channelID int64, pts 
 	return err
 }
 
+// SeedChannelPts records the positions of channels that have none yet, in one
+// transaction. A position already there stays: it may be newer.
+func (s *Store) SeedChannelPts(ctx context.Context, userID int64, pts map[int64]int) error {
+	if len(pts) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for id, p := range pts {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO channel_state (user_id, channel_id, pts) VALUES (?,?,?)
+			ON CONFLICT (user_id, channel_id) DO NOTHING`, userID, id, p); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (s *Store) ForEachChannels(ctx context.Context, userID int64, f func(ctx context.Context, channelID int64, pts int) error) error {
 	rows, err := s.db.QueryContext(ctx, `SELECT channel_id, pts FROM channel_state WHERE user_id = ? ORDER BY channel_id`, userID)
 	if err != nil {
