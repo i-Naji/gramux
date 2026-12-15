@@ -25,52 +25,60 @@ import (
 	"golang.org/x/term"
 )
 
-const usage = `Connect your agent to Telegram.
+// greeting is what gramux says without a command.
+const greeting = `Gramux gives your agent access to Telegram, within limits you set.
+
+  gramux demo      see it work on made-up chats, without an account
+  gramux setup     connect your Telegram account and choose what the agent may do
+  gramux serve     run the service; the agent needs it running
+  gramux status    what is connected, and what to do next
+  gramux doctor    check every step from the config to the agent's tools
+  gramux help      all commands
+
+First time: https://github.com/i-Naji/gramux/blob/main/docs/start.md
+`
+
+const usage = `Gramux gives your agent access to Telegram, within limits you set.
 
 Get started
-  gramux setup                       connect Telegram and choose agent permissions
-  gramux setup --client codex        connect Codex (also claude or cursor)
-  gramux serve                       run the service (MCP at /mcp and administration)
-  gramux doctor                      check configuration, service and an agent's MCP access
-  gramux status                      check service, accounts, bots and hooks
-  gramux audit                       what each agent wrote and was refused (owner, on this host)
+  demo                         see it work on made-up chats, without an account
+  setup                        connect your account and choose what the agent may do
+  serve                        run the service
+  status                       what is connected, and what to do next
+  doctor                       check every step from the config to the agent's tools
 
-Accounts and access
-  gramux account list | add ID ...   accounts and how they are authorized
-  gramux account remove ID           remove an account locally with the service stopped
-  gramux login --account ID          scan a QR code or pair a bot
-  gramux import --account ID ...     copy an existing authorization (Telethon, Pyrogram, GramJS,
-                                     gogram session string, or Telegram Desktop tdata)
-  gramux access list | add NAME ... | revoke NAME
-                                     what each agent may do; its token stays in a private file
+Accounts
+  account list|add|remove      your Telegram accounts and bots
+  login --account ID           scan a QR code, or pair a bot with you
+  import --account ID          copy a session from Telethon, Pyrogram, GramJS, gogram
+                               or Telegram Desktop
 
 Agents
-  gramux hook install|on|off|status|test|uninstall   answer permission prompts in Telegram
-  gramux mcp add codex|claude|cursor|manual
-  gramux mcp remove codex|claude|cursor
-  gramux mcp [--url URL] [--token-file FILE] [--account ID] [--tools LIST]
-                                     stdio MCP launcher that forwards to the running service
-  gramux skill install|uninstall [--client codex,claude | --dir DIR]
-  gramux alert list|add|remove       manage alerts sent to your owner bot
-  gramux oauth open|close|list|revoke   manage remote clients
+  access list|add|revoke       what each agent may do
+  mcp add|remove CLIENT        connect codex, claude or cursor; manual prints the settings
+  mcp [flags]                  what the client runs: passes its messages to the service
+  skill install|uninstall      a short guide for the agent
+  audit                        what agents wrote, and what was refused
 
-More
-  gramux backup FILE                 copy the database, also while the service runs
-  gramux compact                     reclaim unused database space offline
-  gramux migrate                     upgrade the database offline, after a backup
-  gramux demo                        scripted walkthrough on the fixture; no network
-  gramux join reset CHANNEL --account ID
-                                     let an account ask again to join a channel
-  gramux action list | forget ID     list the writes with an unknown outcome, or forget one
-  gramux token                       print a new caller token and its hash (manual configuration)
-  gramux health [--config FILE] [--addr HOST:PORT]
-                                     exit 0 when the running service is ready (container health check)
-  gramux version
-  gramux help COMMAND                details of a command
+Your own bot
+  hook install|on|off|status|test|uninstall
+                               answer Claude Code and Codex prompts in Telegram
+  alert list|add|remove        messages that your bot tells you about
+  oauth open|close|list|revoke claude.ai, ChatGPT and other remote clients
 
-Every command that reads the configuration takes --config FILE. The default is
-$GRAMUX_CONFIG, else $XDG_CONFIG_HOME/gramux/config.json, else ~/.config/gramux/config.json.
-The live engine reads TELEGRAM_API_ID and TELEGRAM_API_HASH from serve's environment.
+Upkeep
+  backup FILE                  copy the database, also while the service runs
+  migrate                      upgrade the database without serving
+  compact                      shrink the database file; stop the service first
+  action list|forget           writes with an unknown outcome
+  join reset CHANNEL           let an account ask to join a channel again
+  health                       exit 0 when the service is ready
+  token                        make a token for a configuration written by hand
+  version
+
+gramux help COMMAND explains one command. Commands that read the configuration
+take --config FILE. The default is $GRAMUX_CONFIG, else
+$XDG_CONFIG_HOME/gramux/config.json, else ~/.config/gramux/config.json.
 `
 
 // help is the detail of each command, shown by "help CMD" and "CMD --help"
@@ -92,9 +100,10 @@ nothing is registered or installed unless named. A live account is never chosen
 for you: name it with --account.`,
 	"serve": `gramux serve [--config FILE] [--log-format text|json] [--log-level debug|info|warn|error]
 
-Runs the service in the foreground until interrupted. It takes the database and
+Runs the service in the foreground until interrupted. For real accounts it needs
+TELEGRAM_API_ID and TELEGRAM_API_HASH in its environment each time. It takes the database and
 its session files for itself, so a second service on them does not start. A
-database that an older build wrote is copied first and then upgraded; the log
+database that an earlier release wrote is copied first and then upgraded; the log
 names the copy. SIGHUP makes it read the accesses in the configuration again; an
 invalid file changes nothing. Other changes take effect when serve restarts.
 Closing the terminal does not stop it, because that sends SIGHUP as well: press
@@ -111,9 +120,10 @@ log. Allow twice the database size in free space. Reports sizes in bytes.`,
 	"backup": `gramux backup FILE [--config FILE]
 
 Copies the database to FILE, a new file that only you can read, and checks the
-copy. It names what killed backups left beside FILE. The service may go on running. Sessions, the configuration and tokens are
-not in it. To restore: stop the service, move the database and its -wal and -shm
-files away, and put FILE in the database's place.`,
+copy. The service can keep running. It also lists incomplete backups left by
+interrupted commands. Sessions, the configuration and tokens are not in it.
+To restore: stop the service, move the database and its -wal and -shm files
+away, and put FILE in the database's place.`,
 	"login": `gramux login --account ID [--config FILE] [--url URL] [--token-file FILE] [--repair]
 
 Start gramux serve first. For a user account, scan the QR code in Telegram
@@ -121,9 +131,8 @@ under Settings, Devices, Link Desktop Device. Enter your two-step password
 if asked. For a bot, open the private link and press Start. Use --repair
 only to forget its paired owner and pair again.
 
-The owner token comes from --token-file,
-GRAMUX_TOKEN, TELEGRAM_SERVICE_TOKEN, or the owner token file next to the
-configuration, in that order.`,
+The owner token comes from --token-file, GRAMUX_TOKEN, TELEGRAM_SERVICE_TOKEN
+or the owner token file next to the configuration, in that order.`,
 	"import": `gramux import --account ID [--session-file FILE | --tdata DIR] [--config FILE]
              [--tenant ID] [--passcode-file FILE] [--tdata-account N] [--force]
 
@@ -319,8 +328,8 @@ func (c *cli) run(ctx context.Context, args []string) error {
 
 func (c *cli) dispatch(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		fmt.Fprint(c.out, usage)
-		return errors.New("a command is required")
+		fmt.Fprint(c.out, greeting)
+		return errQuiet
 	}
 	switch args[0] {
 	case "help", "-h", "--help":
@@ -406,8 +415,7 @@ func (c *cli) dispatch(ctx context.Context, args []string) error {
 		fmt.Fprintf(c.out, "token:  %s\nsha256: %s\n\nGive the token to the caller. Put only the sha256 in the configuration file.\n", token, hash)
 		return nil
 	}
-	fmt.Fprint(c.out, usage)
-	return fmt.Errorf("unknown command %q", args[0])
+	return fmt.Errorf("unknown command %q; gramux help lists them", args[0])
 }
 
 // flags makes a flag set whose --help shows the command's detail and

@@ -264,13 +264,17 @@ func TestMcpAddAndRemoveHandleConflictsAndMissingClients(t *testing.T) {
 	out = w.must("mcp", "remove", "codex", "--config", w.cfg)
 	contains(t, out, "nothing to remove")
 
-	// A missing client prints the manual entries.
+	// A missing client prints how to add it by hand, and only that client.
 	w.must("access", "add", "claude", "--config", w.cfg, "--chats", "user:501")
 	out, err = w.run("mcp", "add", "claude", "--config", w.cfg)
 	if err == nil {
 		t.Fatal("added to a client that is not installed")
 	}
-	contains(t, out, "claude is not on PATH", "[mcp_servers.telegram]", "claude mcp add --scope user telegram --", `"mcpServers"`)
+	contains(t, out, "claude is not on PATH", "claude mcp add --scope user telegram --")
+	if strings.Contains(out, "[mcp_servers.telegram]") || strings.Contains(out, "mcpServers") {
+		t.Errorf("entries of other clients:\n%s", out)
+	}
+	contains(t, w.must("mcp", "add", "manual", "--config", w.cfg, "--access", "claude"), "[mcp_servers.telegram]", "claude mcp add", `"mcpServers"`, "Authorization: Bearer")
 	// The owner's credential is never registered.
 	if _, err := w.run("mcp", "add", "codex", "--config", w.cfg, "--access", "owner"); err == nil {
 		t.Error("registered the owner's access")
@@ -366,7 +370,17 @@ func TestHelpAndInvalidInput(t *testing.T) {
 	out := w.must("help", "mcp")
 	contains(t, out, "stdout carries only the protocol")
 	contains(t, w.must("help", "backup"), "To restore")
-	contains(t, w.must("help"), "gramux backup FILE", "gramux migrate")
+	contains(t, w.must("help"), "backup FILE", "migrate")
+	if out, err := w.run("frobnicate"); err == nil || out != "" || !strings.Contains(err.Error(), "gramux help") {
+		t.Errorf("an unknown command: %v\n%s", err, out)
+	}
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.run("login", "--account", "U1", "--token-file", token, "--url", "http://127.0.0.1:1"); err == nil || !strings.Contains(err.Error(), "run gramux serve") {
+		t.Errorf("login without a service: %v", err)
+	}
 	for _, args := range [][]string{{"frobnicate"}, {"help", "frobnicate"}, {"setup", "--bogus"}, {"mcp", "list"}, {"account"}, {"access", "add"}, {"skill", "install"}, {"mcp", "add", "vim", "--config", w.cfg}, {"backup", "--config", w.cfg}} {
 		if _, err := w.run(args...); err == nil {
 			t.Errorf("%v succeeded", args)
