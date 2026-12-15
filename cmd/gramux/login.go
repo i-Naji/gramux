@@ -83,7 +83,10 @@ func (o loginOptions) call(ctx context.Context, method, path string, body any) (
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, err := client.Do(req)
 	if err != nil {
-		return engine.LoginState{}, err
+		if ctx.Err() != nil {
+			return engine.LoginState{}, err
+		}
+		return engine.LoginState{}, errors.New(diag.Unreachable(o.URL, err) + "; run gramux serve" + o.ConfigArg + " in another terminal and keep it running")
 	}
 	defer func() { _ = res.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))

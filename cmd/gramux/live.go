@@ -50,7 +50,7 @@ func (c *cli) takeEffect(ctx context.Context, file, listen, owner string) {
 		err = fmt.Errorf("it serves another configuration, %s", r.File)
 	}
 	if err != nil {
-		fmt.Fprintf(c.out, "\nThe change does not count yet: the service at %s still has the accesses as they were (%v). Send it SIGHUP, or restart gramux serve.\n", base, err)
+		fmt.Fprintf(c.out, "\nSaved, but the service at %s still uses the old permissions (%v). Restart gramux serve, or send it SIGHUP, to apply them.\n", base, err)
 		return
 	}
 	fmt.Fprintf(c.out, "\nThe change takes effect now, in the service at %s.\n", base)

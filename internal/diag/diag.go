@@ -142,7 +142,7 @@ func Probe(ctx context.Context, base, path string, timeout time.Duration) Reach 
 	}
 	res, err := client(timeout).Do(req)
 	if err != nil {
-		return Reach{Unavailable, unreachable(base, err)}
+		return Reach{Unavailable, Unreachable(base, err)}
 	}
 	defer func() { _ = res.Body.Close() }()
 	body, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
@@ -154,7 +154,8 @@ func Probe(ctx context.Context, base, path string, timeout time.Duration) Reach 
 	return Reach{OK, v.Status}
 }
 
-func unreachable(base string, err error) string {
+// Unreachable says in words why the service at base did not answer.
+func Unreachable(base string, err error) string {
 	switch {
 	case errors.Is(err, syscall.ECONNREFUSED):
 		return "nothing is listening at " + base
@@ -225,11 +226,11 @@ func Doctor(ctx context.Context, o Options) []Check {
 
 	cfg, err := config.Load(o.ConfigPath)
 	if err != nil {
-		next := "run gramux setup, or fix the file and run gramux doctor again"
+		next, detail := "fix the file and run gramux doctor again", err.Error()
 		if errors.Is(err, fs.ErrNotExist) {
-			next = "run gramux setup" + cfgFlag
+			next, detail = "gramux setup"+cfgFlag, "none yet at "+o.ConfigPath
 		}
-		add(Check{Name: "configuration", Status: Fail, Detail: err.Error(), Next: next, Required: true})
+		add(Check{Name: "configuration", Status: Fail, Detail: detail, Next: next, Required: true})
 		return out
 	}
 	add(Check{Name: "configuration", Status: OK, Required: true,
@@ -393,7 +394,7 @@ func getJSON(ctx context.Context, u, token string, timeout time.Duration, v any)
 	req.Header.Set("Authorization", "Bearer "+token)
 	res, err := client(timeout).Do(req)
 	if err != nil {
-		return 0, errors.New(unreachable(u, err))
+		return 0, errors.New(Unreachable(u, err))
 	}
 	defer func() { _ = res.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
@@ -517,10 +518,12 @@ func Summary(ctx context.Context, path string, timeout time.Duration, getenv fun
 	add := func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
 	cfg, err := config.Load(path)
 	if err != nil {
-		add("config     %s: %v", path, err)
 		if errors.Is(err, fs.ErrNotExist) {
+			add("config     none yet at %s", path)
 			add("next       gramux setup%s", ConfigArg(path, getenv))
+			return lines, true
 		}
+		add("config     %s: %v", path, err)
 		return lines, true
 	}
 	add("config     %s (engine %s)", path, cfg.Engine)
@@ -573,7 +576,7 @@ func Summary(ctx context.Context, path string, timeout time.Duration, getenv fun
 	base := BaseURL(cfg.Listen)
 	h := Probe(ctx, base, "/healthz", timeout)
 	if h.Status != OK {
-		add("service    %s: %s", base, h.Detail)
+		add("service    %s", h.Detail)
 		add("next       gramux serve%s", ConfigArg(path, getenv))
 		return lines, false
 	}

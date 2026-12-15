@@ -96,7 +96,7 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 		id, err := strconv.Atoi(getenv("TELEGRAM_API_ID"))
 		apiHash = getenv("TELEGRAM_API_HASH")
 		if err != nil || id <= 0 || apiHash == "" {
-			return nil, errors.New("the gotd engine needs TELEGRAM_API_ID (a number) and TELEGRAM_API_HASH in the environment; get them at my.telegram.org")
+			return nil, errors.New("set TELEGRAM_API_ID (a number) and TELEGRAM_API_HASH in this terminal first; you get them at https://my.telegram.org/apps")
 		}
 		apiID = id
 		if err := os.MkdirAll(cfg.Sessions, 0o700); err != nil {
