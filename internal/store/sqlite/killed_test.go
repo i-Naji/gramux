@@ -69,20 +69,21 @@ func namesIn(t *testing.T, dir string) []string {
 	return out
 }
 
-// good reports whether a file is a whole database of version 2.
+// good reports whether a file is a whole database of the old version.
 func good(t *testing.T, file string) bool {
 	t.Helper()
 	var ok string
 	var v int
 	db := sqlitetest.OpenFile(t, file)
 	defer db.Close()
-	return db.QueryRow(`PRAGMA integrity_check`).Scan(&ok) == nil && ok == "ok" && db.QueryRow(`PRAGMA user_version`).Scan(&v) == nil && v == 2
+	return db.QueryRow(`PRAGMA integrity_check`).Scan(&ok) == nil && ok == "ok" && db.QueryRow(`PRAGMA user_version`).Scan(&v) == nil && v == sqlite.Baseline
 }
 
 // However often a start is killed while it copies the database, the good
 // copies stay, and nothing half done has the name of one.
 func TestCopiesCutOffByAKillDoNotReplaceGoodOnes(t *testing.T) {
 	if path := os.Getenv("GRAMUX_TEST_COPY"); path != "" {
+		sqlite.NextVersion(t)
 		_, err := sqlite.MigrateWith(ctx, path, broken(func(*sql.Tx) error {
 			time.Sleep(time.Minute) // the kill came late: do not go further
 			return nil
@@ -96,7 +97,7 @@ func TestCopiesCutOffByAKillDoNotReplaceGoodOnes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	earlier := []string{"service.db.v2-100", "service.db.v2-200", "service.db.v2-300"}
+	earlier := []string{"service.db.v17-100", "service.db.v17-200", "service.db.v17-300"}
 	for _, name := range earlier {
 		if err := os.WriteFile(filepath.Join(dir, name), raw, 0o600); err != nil {
 			t.Fatal(err)
@@ -108,7 +109,7 @@ func TestCopiesCutOffByAKillDoNotReplaceGoodOnes(t *testing.T) {
 	}
 	db.Close()
 	// What a person keeps there is left alone, whatever it looks like.
-	for _, name := range []string{"service.db.partial", "service.db.v2-mine.partial", "mine.partial"} {
+	for _, name := range []string{"service.db.partial", "service.db.v17-mine.partial", "mine.partial"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -150,11 +151,11 @@ func TestCopiesCutOffByAKillDoNotReplaceGoodOnes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := copies(), []string{filepath.Base(backup), "service.db.v2-200", "service.db.v2-300"}; !sameNames(got, want) {
+	if got, want := copies(), []string{filepath.Base(backup), "service.db.v17-200", "service.db.v17-300"}; !sameNames(got, want) {
 		t.Errorf("after the upgrade the copies are %q, want %q", got, want)
 	}
-	if got, want := namesIn(t, dir), []string{"service.db", filepath.Base(backup), "service.db.v2-200", "service.db.v2-300",
-		"service.db.partial", "service.db.v2-mine.partial", "mine.partial"}; !sameNames(got, want) {
+	if got, want := namesIn(t, dir), []string{"service.db", filepath.Base(backup), "service.db.v17-200", "service.db.v17-300",
+		"service.db.partial", "service.db.v17-mine.partial", "mine.partial"}; !sameNames(got, want) {
 		t.Errorf("the folder holds %q, want %q", got, want)
 	}
 }

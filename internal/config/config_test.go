@@ -147,10 +147,3 @@ func TestPDFTextIsOnWhereTheKernelCanLimitIt(t *testing.T) {
 		}
 	}
 }
-
-func TestTheMirrorIsRefusedWithAWayOut(t *testing.T) {
-	_, err := config.Load(write(t, strings.Replace(valid, `"engine": "gotd",`, `"engine": "gotd", "mirror": true,`, 1)))
-	if err == nil || !strings.Contains(err.Error(), "is gone") {
-		t.Errorf("%v", err)
-	}
-}

@@ -188,7 +188,7 @@ func TestARepeatedForcedImportSetsTheSessionAsideOnce(t *testing.T) {
 	for _, f := range []string{database, database + "-wal", database + "-shm"} {
 		_ = os.Remove(f)
 	}
-	sqlitetest.Old{Version: 2}.Write(t, database) // it cannot be cleared
+	sqlitetest.TooOld(t, database) // it cannot be cleared
 	force := []string{"import", "--config", path, "--account", "U1", "--force"}
 	for range 2 {
 		err := run(t.Context(), force, &strings.Builder{}, func(string) string { return "" })

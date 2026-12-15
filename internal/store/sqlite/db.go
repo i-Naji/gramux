@@ -89,6 +89,8 @@ func ready(path string) error {
 		return fmt.Errorf("%s: %w", path, ErrNoDatabase)
 	case have > version:
 		return tooNew(path, have, version)
+	case have < baseline:
+		return tooOld(path, have)
 	case have < version:
 		return fmt.Errorf("%s has version %d and this build needs %d; %w", path, have, version, ErrOldVersion)
 	}

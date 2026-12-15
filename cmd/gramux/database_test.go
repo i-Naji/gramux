@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -19,7 +18,6 @@ import (
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/store/sqlite/sqlitetest"
-	"github.com/i-Naji/gramux/internal/testkit"
 )
 
 // whileServing runs do while the service of a configuration runs, and
@@ -42,7 +40,7 @@ func whileServing(t *testing.T, cfg *config.Config, do func(base string)) string
 	return log.String()
 }
 
-// oldWorld is a fixture installation whose database version 2 wrote.
+// oldWorld is a fixture installation whose database is too old to upgrade.
 func oldWorld(t *testing.T) (w *world, database string) {
 	t.Helper()
 	w = newWorld(t)
@@ -51,7 +49,7 @@ func oldWorld(t *testing.T) (w *world, database string) {
 	if err := os.MkdirAll(filepath.Dir(database), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	sqlitetest.Old{Version: 2}.Write(t, database)
+	sqlitetest.TooOld(t, database)
 	return w, database
 }
 
@@ -86,7 +84,7 @@ func equal(a, b map[string]string) bool {
 	return true
 }
 
-func TestAuditDoesNotMigrateTheDatabase(t *testing.T) {
+func TestAnOldDatabaseIsNotChanged(t *testing.T) {
 	t.Run("closed cleanly", func(t *testing.T) { auditChangesNothing(t, false) })
 	t.Run("after a crash", func(t *testing.T) { auditChangesNothing(t, true) })
 }
@@ -98,10 +96,10 @@ func auditChangesNothing(t *testing.T, crashed bool) {
 	}
 	before := dirOf(t, database)
 	for _, args := range [][]string{
-		{"audit"}, {"oauth", "list"}, {"oauth", "revoke", "someone"}, {"backup", filepath.Join(w.home, "copy.db")},
+		{"audit"}, {"oauth", "list"}, {"oauth", "revoke", "someone"}, {"backup", filepath.Join(w.home, "copy.db")}, {"migrate"}, {"serve"},
 	} {
 		out, err := w.run(append(args, "--config", w.cfg)...)
-		if err == nil || !strings.Contains(err.Error(), "run gramux migrate") {
+		if err == nil || !strings.Contains(err.Error(), "from version 17 on") {
 			t.Errorf("%v: %v\n%s", args, err, out)
 		}
 	}
@@ -109,6 +107,7 @@ func auditChangesNothing(t *testing.T, crashed bool) {
 		_, _ = w.run(append(args, "--config", w.cfg)...) // they report that nothing serves
 	}
 	after := dirOf(t, database)
+	delete(after, filepath.Base(database)+".lock")
 	if crashed {
 		delete(after, filepath.Base(database)+"-shm") // the index of the log, which SQLite needs to read it
 	}
@@ -134,57 +133,6 @@ func TestACommandThatLooksDoesNotMakeADatabase(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Dir(database)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the database's folder: %v", err)
-	}
-}
-
-func TestMigrateUpgradesAndNamesItsBackup(t *testing.T) {
-	w, database := oldWorld(t)
-	out := w.must("migrate", "--config", w.cfg)
-	backup := regexp.MustCompile(regexp.QuoteMeta(filepath.Base(database)) + `\.v2-[0-9]+`).FindString(out)
-	if _, err := os.Stat(filepath.Join(filepath.Dir(database), backup)); backup == "" || err != nil {
-		t.Errorf("backup %q, %v\n%s", backup, err, out)
-	}
-	contains(t, w.must("migrate", "--config", w.cfg), "up to date")
-	contains(t, w.must("audit", "--config", w.cfg, "--since", "1970-01-01"), "action of audit")
-}
-
-func TestServeUpgradesAfterABackupItLogs(t *testing.T) {
-	w, database := oldWorld(t)
-	log := whileServing(t, w.load(), func(string) {})
-	m := regexp.MustCompile(`database upgraded.*backup="?([^"\n]+\.v2-[0-9]+)`).FindStringSubmatch(log)
-	if m == nil {
-		t.Fatalf("log:\n%s", log)
-	}
-	var v int
-	if err := sqlitetest.OpenFile(t, m[1]).QueryRow(`PRAGMA user_version`).Scan(&v); err != nil || v != 2 {
-		t.Errorf("the backup has version %d, %v", v, err)
-	}
-	if rows := sqlitetest.Contents(t, testkit.DBAt(t, database).DB); !slices.Contains(rows, "audit.action = action of audit") {
-		t.Errorf("the audit log is gone: %q", rows)
-	}
-	if log := whileServing(t, w.load(), func(string) {}); strings.Contains(log, "upgraded") {
-		t.Errorf("the next start upgraded again:\n%s", log)
-	}
-}
-
-func TestServeDoesNotStartWithoutABackup(t *testing.T) {
-	w, database := oldWorld(t)
-	raw, err := os.ReadFile(database)
-	if err != nil {
-		t.Fatal(err)
-	}
-	page := strings.Index(string(raw), "payload_hash of audit") &^ 4095
-	copy(raw[page:], bytes.Repeat([]byte{0xff}, 64)) // a damaged page of the audit log
-	if err := os.WriteFile(database, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := w.run("serve", "--config", w.cfg); err == nil || !strings.Contains(err.Error(), "so it was not upgraded") {
-		t.Errorf("serve: %v", err)
-	}
-	after := dirOf(t, database)
-	delete(after, filepath.Base(database)+".lock")
-	if !equal(after, map[string]string{filepath.Base(database): string(raw)}) {
-		t.Error("the database folder changed")
 	}
 }
 
@@ -375,16 +323,16 @@ func TestBackupNeedsAFile(t *testing.T) {
 	contains(t, w.must("help"), "gramux backup FILE", "gramux migrate")
 }
 
-// Builds from before the lock do not take it; one that still answers is
-// found by its address.
-func TestAnOlderServiceThatAnswersIsNotDisturbed(t *testing.T) {
+// A service that answers is found by its address, also when it does not hold
+// the lock.
+func TestAServiceThatAnswersIsNotDisturbed(t *testing.T) {
 	path, _ := writeConfig(t, config.EngineGotd, map[string]any{"listen": freePort(t)})
 	cfg, err := config.Load(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	database := cfg.Database
-	sqlitetest.Old{Version: 2}.Write(t, database)
+	sqlitetest.Filled(t, database)
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		t.Fatal(err)

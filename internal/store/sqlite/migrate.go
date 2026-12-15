@@ -18,30 +18,20 @@ type Migration struct {
 	Up      func(*sql.Tx) error
 }
 
-// migrations are the steps in order, without gaps. The last one's version is
-// the version this build reads and writes.
-var migrations = []Migration{
-	{1, "plain idempotency keys", plainKeys},
-	{2, "compact receipts", compactReceipts},
-	{3, "every table in every database", everyTable},
-	{4, "credentials and account identities", credentials},
-	{5, "one waiting approval for each request", oneApproval},
-	{6, "where downloaded files came from", downloadedFiles},
-	{7, "a code to compare on the consent card", consentCode},
-	{8, "the parts of an action", actionParts},
-	{9, "one record for a channel of several names", sourceAliases},
-	{10, "revisions of the chat list", chatRevisions},
-	{11, "each update of a bot once", botUpdatesOnce},
-	{12, "what a catch-up left out", catchUpLeft},
-	{13, "deletion by age", upkeep},
-	{14, "no mirror of posts", noMirror},
-	{15, "search terms done", termsDone},
-	{16, "owner questions", func(tx *sql.Tx) error { _, err := tx.Exec(questionSchema); return err }},
-	{17, "formatted owner cards", func(tx *sql.Tx) error { _, err := tx.Exec(questionCard); return err }},
-}
+// baseline is the version that the first public build wrote. Databases from
+// before it are refused.
+const baseline = 17
+
+// migrations are the steps after baseline, in order and without gaps. A step
+// that was released is never edited: databases out there went through it as it
+// was.
+var migrations []Migration
 
 // version is the schema version of this build.
-var version = migrations[len(migrations)-1].Version
+var version = baseline + len(migrations)
+
+// ErrTooOld is the error of a database from before baseline.
+var ErrTooOld = fmt.Errorf("this build reads databases from version %d on; keep the file, and name a new one in the config", baseline)
 
 // ErrOldVersion is the error of opening a database that an older build wrote.
 var ErrOldVersion = errors.New("stop the service and run gramux migrate, or start gramux serve: each makes a backup and upgrades it")
@@ -63,12 +53,14 @@ func migrate(ctx context.Context, path string, steps []Migration) (backup string
 	if err != nil {
 		return "", err
 	}
-	want := steps[len(steps)-1].Version
+	want := baseline + len(steps)
 	switch {
 	case blank:
 		return "", fmt.Errorf("%s: %w", path, ErrNoDatabase)
 	case have > want:
 		return "", tooNew(path, have, want)
+	case have < baseline:
+		return "", tooOld(path, have)
 	case have == want:
 		return "", nil
 	}
@@ -205,4 +197,8 @@ func look(db interface {
 
 func tooNew(path string, have, want int) error {
 	return fmt.Errorf("%s: unsupported database version %d: this build knows versions up to %d; use a newer gramux, or restore a backup", path, have, want)
+}
+
+func tooOld(path string, have int) error {
+	return fmt.Errorf("%s has version %d: %w", path, have, ErrTooOld)
 }

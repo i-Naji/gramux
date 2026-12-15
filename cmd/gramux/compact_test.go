@@ -54,10 +54,10 @@ func TestCompactRefusesOldOrMissing(t *testing.T) {
 	if _, err := w.run("compact", "--config", w.cfg); err == nil {
 		t.Fatal("created database")
 	}
-	sqlitetest.Old{Version: 2}.Write(t, file)
+	sqlitetest.TooOld(t, file)
 	before := fileText(t, file)
 	for _, args := range [][]string{{"compact"}, {"account", "remove", "first", "--yes"}} {
-		if _, err := w.run(append(args, "--config", w.cfg)...); !errors.Is(err, sqlite.ErrOldVersion) || fileText(t, file) != before {
+		if _, err := w.run(append(args, "--config", w.cfg)...); !errors.Is(err, sqlite.ErrTooOld) || fileText(t, file) != before {
 			t.Fatalf("%v: %v", args, err)
 		}
 	}

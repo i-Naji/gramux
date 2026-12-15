@@ -4,7 +4,7 @@ package sqlite
 // gets to the same by the migrations: a change here needs a migration that
 // makes it too, and a column that a migration adds stands last in its table,
 // where ALTER TABLE puts it.
-const schema = questionSchema + questionCard + `
+const schema = `
 -- The Telegram user that each account is.
 CREATE TABLE account_identity (
 	tenant TEXT NOT NULL, account TEXT NOT NULL, tg_id INTEGER NOT NULL, kind TEXT NOT NULL, seen_at INTEGER NOT NULL,
@@ -297,4 +297,17 @@ CREATE TABLE outbox (
 	msg_id INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, in_doubt_since INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (tenant, account, key)
 );
+
+-- What an agent asked its owner, and the answer.
+CREATE TABLE owner_question (
+	tenant TEXT NOT NULL, account TEXT NOT NULL, owner TEXT NOT NULL,
+	caller TEXT NOT NULL, credential TEXT NOT NULL, idem_key TEXT NOT NULL,
+	msg_id INTEGER NOT NULL, expires INTEGER NOT NULL, buttons_only INTEGER NOT NULL,
+	options TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'waiting', answered INTEGER NOT NULL DEFAULT 0,
+	choice INTEGER NOT NULL DEFAULT -1, reply TEXT NOT NULL DEFAULT '', edited INTEGER NOT NULL DEFAULT 0,
+	card TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (tenant, account, owner, msg_id),
+	UNIQUE (tenant, account, caller, credential, idem_key)
+);
+CREATE INDEX question_end ON owner_question (edited, state, expires);
 `

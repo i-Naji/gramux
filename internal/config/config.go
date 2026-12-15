@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/i-Naji/gramux/internal/caps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -15,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/i-Naji/gramux/internal/caps"
 
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/policy"
@@ -266,9 +267,6 @@ type Config struct {
 	// database. MaxFileMB caps one file; absent leaves it to Telegram's
 	// limit for the account.
 	Files string `json:"files,omitempty"`
-	// Mirror is a setting of older builds, of which nobody could read what it
-	// kept. It is known only to say so.
-	Mirror *bool `json:"mirror,omitempty"`
 	// Approvals says where approval cards go: a bot account, whose paired
 	// owner approves or denies.
 	Approvals *Approvals `json:"approvals,omitempty"`

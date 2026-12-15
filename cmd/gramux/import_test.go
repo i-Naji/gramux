@@ -379,9 +379,9 @@ func TestAForcedImportThatIsCutOffMixesNoUsers(t *testing.T) {
 	for _, f := range []string{database, database + "-wal", database + "-shm"} {
 		_ = os.Remove(f)
 	}
-	sqlitetest.Old{Version: 2}.Write(t, database)
+	sqlitetest.TooOld(t, database)
 	force[2] = path
-	if err := run(context.Background(), force, &bytes.Buffer{}, env); err == nil || !strings.Contains(err.Error(), "gramux migrate") {
+	if err := run(context.Background(), force, &bytes.Buffer{}, env); err == nil || !strings.Contains(err.Error(), "from version 17 on") {
 		t.Errorf("beside an old database: %v", err)
 	}
 	if after, err := os.ReadFile(file); err != nil || !bytes.Equal(before, after) {

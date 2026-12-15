@@ -3,9 +3,7 @@ package config
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
-	"github.com/i-Naji/gramux/internal/caps"
 	"maps"
 	"net"
 	"net/url"
@@ -14,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/i-Naji/gramux/internal/caps"
 
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/policy"
@@ -211,9 +211,6 @@ var userID = regexp.MustCompile(`^user:[1-9][0-9]{0,18}$`)
 var chatID = regexp.MustCompile(`^(user|chat|channel):[1-9][0-9]{0,18}$`)
 
 func (c *Config) check() error {
-	if c.Mirror != nil {
-		return errors.New(`"mirror" is gone: remove it from the configuration`)
-	}
 	if c.ActionDays < 0 || c.ActionDays > 3650 {
 		return fmt.Errorf("action_retention_days must be 0 (default) or 1..3650")
 	}
