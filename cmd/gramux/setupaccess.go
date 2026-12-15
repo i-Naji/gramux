@@ -94,11 +94,11 @@ func (c *cli) askAccess(af *accessFlags, p *prompter, fixture bool) error {
 			def = "user:501"
 		}
 		if af.profile != access.Custom {
-			fmt.Fprintln(p.out, "Your agent can see chat names and unread counts across this account.")
+			fmt.Fprintln(p.out, "Your agent will see the chat list of this account: names, usernames, unread counts and last activity.\nIt reads messages only in the chats you name here.")
 		}
 		listOnly := !fixture && af.profile == access.ReadOnly && !af.files
 		if listOnly {
-			fmt.Fprintln(p.out, "Don’t know the IDs? Press Enter to share only the chat list, then ask your agent for IDs.")
+			fmt.Fprintln(p.out, "To start, type me for your Saved Messages. Press Enter to share only the chat list; your agent can then tell you the IDs.")
 		}
 		v, err := p.askValid("Chats to read (user:123, @username, me for Saved Messages, or * for all)", def, func(v string) error {
 			if v == "" {

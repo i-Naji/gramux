@@ -118,7 +118,7 @@ func (c *cli) accessAdd(ctx context.Context, args []string) error {
 	}
 	fmt.Fprintf(c.out, "Access %s (%s): %s.\n", name, got.State, access.Describe(got.Token))
 	if slices.Contains(got.Token.Scopes, "chats") {
-		fmt.Fprintln(c.out, "It can list every chat's name and unread count and look up public chats; it reads messages only in the chats named.")
+		fmt.Fprintln(c.out, "It can list every chat with its name, unread count and last activity, and look up public chats. It reads messages only in the chats named.")
 	}
 	if *dry {
 		fmt.Fprintln(c.out, "Dry run: nothing written.")
@@ -132,7 +132,7 @@ func (c *cli) accessAdd(ctx context.Context, args []string) error {
 		fmt.Fprintf(c.out, "Previous configuration saved as %s.\n", res.Backup)
 	}
 	fmt.Fprintf(c.out, "Token file: %s\n", got.TokenFile)
-	fmt.Fprintf(c.out, "Register it: gramux mcp add codex|claude|cursor|manual --access %s%s\n", name, diag.ConfigArg(file, c.getenv))
+	fmt.Fprintf(c.out, "Connect Claude Code (or codex, cursor or manual): gramux mcp add claude --access %s%s\n", name, diag.ConfigArg(file, c.getenv))
 	if got.State != "unchanged" || *approvalBot != "" || *ownerBot != "" {
 		tokens, err := doc.Tokens()
 		if err != nil {

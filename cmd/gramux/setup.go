@@ -71,7 +71,7 @@ func (c *cli) setupCmd(ctx context.Context, args []string) error {
 	fs.BoolVar(&f.rotate, "rotate", false, "make new tokens for existing access")
 	fs.BoolVar(&f.replace, "replace-access", false, "change the permissions of existing access")
 	fs.BoolVar(&f.dry, "dry-run", false, "show the plan and write nothing")
-	fs.BoolVar(&f.start, "start", false, "start the service in this terminal afterwards")
+	fs.BoolVar(&f.start, "start", false, "start the service in this terminal afterwards; with --non-interactive only for --fixture")
 	fs.BoolVar(&f.yes, "yes", false, "interactive: skip the final confirmation")
 	f.auth.register(fs)
 	f.af.register(fs)
@@ -251,7 +251,7 @@ func (c *cli) setupNewLiveAccount(s *setup, p *prompter, required bool) error {
 		}
 	}
 	if c.getenv("TELEGRAM_API_ID") == "" || c.getenv("TELEGRAM_API_HASH") == "" {
-		fmt.Fprintln(c.out, "Before starting Gramux, set TELEGRAM_API_ID and TELEGRAM_API_HASH from https://my.telegram.org/apps.")
+		fmt.Fprintln(c.out, "TELEGRAM_API_ID and TELEGRAM_API_HASH are not set in this terminal. You can finish setup without them,\nbut Gramux needs them to start. Get them at https://my.telegram.org/apps.")
 	}
 	tenant := f.tenant
 	if tenant == "" {
@@ -366,11 +366,12 @@ func (c *cli) setupClients(s *setup, p *prompter) error {
 		if fi, err := os.Stat(filepath.Join(c.home(), ".cursor")); err == nil && fi.IsDir() {
 			found = append(found, "cursor")
 		}
-		hint := "none found on this computer"
+		hint, def := "none found on this computer", "none"
 		if len(found) > 0 {
+			def = found[0]
 			hint = "found: " + strings.Join(found, ", ")
 		}
-		v, err := p.askValid(fmt.Sprintf("\nRegister with which clients? codex, claude, cursor or none (%s)", hint), "none", func(v string) error {
+		v, err := p.askValid(fmt.Sprintf("\nConnect which clients? codex, claude, cursor or none (%s)", hint), def, func(v string) error {
 			for _, id := range access.SplitList(v) {
 				if id != "none" && !slices.Contains(clients.IDs, id) {
 					return fmt.Errorf("%q: choose codex, claude, cursor or none", id)
@@ -537,12 +538,16 @@ func (c *cli) applySetup(ctx context.Context, s *setup, p *prompter) error {
 		}
 	}
 	failed := false
-	for _, r := range s.regs {
+	planned := s.regs
+	s.regs = nil // from here on those that worked
+	for _, r := range planned {
 		fmt.Fprintf(c.out, "\nRegistering with %s:\n", r.id)
 		if err := c.registerClient(ctx, r.id, r.reg, s.f.cursorFile, clients.Options{}); err != nil {
 			failed = true
 			fmt.Fprintf(c.out, "The configuration is saved; retry with: gramux mcp add %s --access %s%s\n", r.id, s.names[r.id], diag.ConfigArg(s.file, c.getenv))
+			continue
 		}
+		s.regs = append(s.regs, r)
 	}
 	for _, d := range s.skillDirs {
 		rep, err := skill.Install(gramux.Skill(), d, version.Version, false)
@@ -558,7 +563,8 @@ func (c *cli) applySetup(ctx context.Context, s *setup, p *prompter) error {
 		}
 	}
 	if failed {
-		fmt.Fprintln(c.out, "\nSome steps failed; see above.")
+		fmt.Fprintln(c.out, "\nSome steps failed; see above. The configuration is saved.")
+		c.nextSteps(ctx, s, res.Wrote || len(res.Tokens) > 0, c.running(s.doc.Listen()))
 		return errQuiet
 	}
 	return c.finishSetup(ctx, s, p, res.Wrote || len(res.Tokens) > 0)
@@ -582,9 +588,10 @@ func (c *cli) nextSteps(ctx context.Context, s *setup, changed, running bool) {
 		step("restart the running service so it reads the new configuration: stop it, then gramux serve%s", cfgArg)
 	case !running:
 		if live && (c.getenv("TELEGRAM_API_ID") == "" || c.getenv("TELEGRAM_API_HASH") == "") {
-			step("export TELEGRAM_API_ID and TELEGRAM_API_HASH (from https://my.telegram.org) in the terminal you start it from")
+			step("export TELEGRAM_API_ID and TELEGRAM_API_HASH (from https://my.telegram.org/apps) in this terminal")
 		}
 		step("start the service and keep it running: gramux serve%s", cfgArg)
+		fmt.Fprintln(c.out, "  Then, in a second terminal:")
 	}
 	if live {
 		accounts, _ := s.doc.Accounts()
@@ -600,7 +607,7 @@ func (c *cli) nextSteps(ctx context.Context, s *setup, changed, running bool) {
 	}
 	step("check everything: gramux doctor%s --access %s", cfgArg, agent)
 	if len(s.regs) == 0 {
-		step("connect Codex (or substitute claude, cursor or manual)\n     gramux mcp add codex --access %s%s", agent, cfgArg)
+		step("connect Claude Code (or codex, cursor or manual): gramux mcp add claude --access %s%s", agent, cfgArg)
 	} else {
 		step("%s", s.firstPrompt(cfgArg))
 	}
@@ -622,7 +629,7 @@ func sessionSaved(s *setup, a config.Account) bool {
 
 func (s *setup) firstPrompt(configArg string) string {
 	if len(s.regs) == 0 {
-		return "In a second terminal, print your MCP settings with gramux mcp add manual --access " + s.outcomes[0].Token.Name + configArg
+		return "In a second terminal, connect Claude Code (or codex, cursor or manual): gramux mcp add claude --access " + s.outcomes[0].Token.Name + configArg
 	}
 	prefix := "Open a new agent session and ask "
 	switch {
@@ -630,6 +637,8 @@ func (s *setup) firstPrompt(configArg string) string {
 		return prefix + `"Which Telegram channels can you research?"`
 	case slices.Equal(s.req.Scopes, []string{"chats"}):
 		return prefix + `"List my Telegram chats with unread messages and include their IDs."`
+	case slices.Equal(s.req.ReadChats, []string{"me"}) && (s.newAccount == nil || !s.newAccount.IsBot()):
+		return prefix + `"Summarize my last five Saved Messages."`
 	case len(s.req.ReadChats) > 0 && s.req.Profile != access.Custom:
 		return prefix + `"Summarize unread Telegram messages in the chats you can read."`
 	default:

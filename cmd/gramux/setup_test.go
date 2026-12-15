@@ -214,7 +214,7 @@ func TestSetupInteractiveFixture(t *testing.T) {
 	if err := c.run(context.Background(), []string{"setup", "--listen", "127.0.0.1:0", "--config", w.cfg}); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	contains(t, out.String(), "What may the agent do?", "chat names and unread counts", "Write these changes", "Next steps")
+	contains(t, out.String(), "What may the agent do?", "will see the chat list", "Write these changes", "Next steps")
 	if got := w.token("agent").ReadChats; !slices.Equal(got, []string{"user:501"}) {
 		t.Errorf("chats %v", got)
 	}

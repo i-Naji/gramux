@@ -162,7 +162,7 @@ func TestAccountRemove(t *testing.T) {
 
 func TestAccountRemovePreview(t *testing.T) {
 	w := removalWorld(t, nil)
-	contains(t, w.must("help"), "gramux account remove ID", "gramux compact")
+	contains(t, w.must("help"), "account list|add|remove", "compact")
 	contains(t, w.must("help", "account"), "--dry-run", "--yes", "--tenant")
 	contains(t, w.must("help", "compact"), "Stop the service")
 	seedRemoval(t, w, false)
