@@ -474,29 +474,38 @@ func (c *cursorClient) Remove(_ context.Context, r Registration, o Options) (Out
 	return Outcome{Done: true, Message: fmt.Sprintf("cursor: removed %s from %s", r.Name, c.path), Steps: steps}, nil
 }
 
-// Manual is the registration written out for any client: Codex TOML,
-// Claude Code's command, the mcpServers JSON most clients read, and direct
-// HTTP. It never contains the token.
-func Manual(r Registration) string {
+// Manual is the registration written out for a client: Codex TOML, Claude
+// Code's command or the mcpServers JSON that Cursor and most others read.
+// Without a client it is all of them, and direct HTTP. It never contains the
+// token.
+func Manual(r Registration, client string) string {
 	var b strings.Builder
 	q := func(s string) string {
 		raw, _ := json.Marshal(s)
 		return string(raw)
 	}
-	args := make([]string, len(r.Args))
-	for i, a := range r.Args {
-		args[i] = q(a)
+	if client == "" || client == "codex" {
+		args := make([]string, len(r.Args))
+		for i, a := range r.Args {
+			args[i] = q(a)
+		}
+		fmt.Fprintf(&b, "Codex (~/.codex/config.toml):\n\n[mcp_servers.%s]\ncommand = %s\nargs = [%s]\n\n", r.Name, q(r.Command), strings.Join(args, ", "))
 	}
-	fmt.Fprintf(&b, "Codex (~/.codex/config.toml):\n\n[mcp_servers.%s]\ncommand = %s\nargs = [%s]\n\n", r.Name, q(r.Command), strings.Join(args, ", "))
-	fmt.Fprintf(&b, "Claude Code:\n\n%s\n\n", show("claude", append([]string{"mcp", "add", "--scope", "user", r.Name, "--"}, r.Argv()...)))
-	entry := map[string]any{"mcpServers": map[string]any{r.Name: map[string]any{"command": r.Command, "args": r.Args}}}
-	var j bytes.Buffer
-	enc := json.NewEncoder(&j)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	_ = enc.Encode(entry)
-	fmt.Fprintf(&b, "Cursor (~/.cursor/mcp.json) and other clients that read mcpServers JSON:\n\n%s\n", j.String())
-	fmt.Fprintf(&b, "Clients that speak Streamable HTTP directly:\n\n  URL:    %s\n  Header: Authorization: Bearer <the contents of %s>\n", r.URL, r.TokenFile)
-	fmt.Fprintf(&b, "\nKeep the token in its file; do not paste it into a client's configuration if the client can read it from a file or the launcher above.\n")
+	if client == "" || client == "claude" {
+		fmt.Fprintf(&b, "Claude Code:\n\n%s\n\n", show("claude", append([]string{"mcp", "add", "--scope", "user", r.Name, "--"}, r.Argv()...)))
+	}
+	if client == "" || client == "cursor" {
+		entry := map[string]any{"mcpServers": map[string]any{r.Name: map[string]any{"command": r.Command, "args": r.Args}}}
+		var j bytes.Buffer
+		enc := json.NewEncoder(&j)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(entry)
+		fmt.Fprintf(&b, "Cursor (~/.cursor/mcp.json) and other clients that read mcpServers JSON:\n\n%s\n", j.String())
+	}
+	if client == "" {
+		fmt.Fprintf(&b, "Clients that speak Streamable HTTP directly:\n\n  URL:    %s\n  Header: Authorization: Bearer <the contents of %s>\n", r.URL, r.TokenFile)
+		fmt.Fprintf(&b, "\nKeep the token in its file; do not paste it into a client's configuration if the client can read it from a file or the launcher above.\n")
+	}
 	return b.String()
 }

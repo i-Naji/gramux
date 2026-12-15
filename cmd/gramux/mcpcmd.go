@@ -80,7 +80,7 @@ func (c *cli) mcpAdd(ctx context.Context, args []string) error {
 		return err
 	}
 	if id == "manual" {
-		fmt.Fprint(c.out, clients.Manual(reg))
+		fmt.Fprint(c.out, clients.Manual(reg, ""))
 		return nil
 	}
 	return c.registerClient(ctx, id, reg, *f.file, clients.Options{DryRun: *f.dry, Replace: *replace})
@@ -102,7 +102,7 @@ func (c *cli) registerClient(ctx context.Context, id string, reg clients.Registr
 	if err != nil {
 		fmt.Fprintf(c.out, "%s: %v\n", id, err)
 		if !errors.Is(err, clients.ErrConflict) {
-			fmt.Fprintf(c.out, "\nRegister it by hand instead:\n\n%s", clients.Manual(reg))
+			fmt.Fprintf(c.out, "\nTo add it by hand:\n\n%s", clients.Manual(reg, id))
 		}
 		return errQuiet
 	}
