@@ -11,6 +11,7 @@ import (
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/files"
 	"github.com/i-Naji/gramux/internal/policy"
+	"github.com/i-Naji/gramux/internal/private"
 )
 
 // fileLimit is the largest file the account may fetch, or send with
@@ -126,7 +127,7 @@ func (s *Service) saveAs(ctx context.Context, a engine.Account, chat string, wri
 	if err := privateDir(dir); err != nil {
 		return "", "", 0, err
 	}
-	tmp, err := os.CreateTemp(dir, ".download-*") // mode 0600
+	tmp, err := private.Temp(dir, ".download-", "")
 	if err != nil {
 		return "", "", 0, err
 	}
@@ -150,5 +151,5 @@ func (s *Service) saveAs(ctx context.Context, a engine.Account, chat string, wri
 		}
 	}
 	path = filepath.Join(dir, name)
-	return path, ManagedFolder + "/" + name, stat.Size(), os.Rename(tmp.Name(), path)
+	return path, ManagedFolder + "/" + name, stat.Size(), private.Replace(tmp.Name(), path)
 }

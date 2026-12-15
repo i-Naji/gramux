@@ -10,11 +10,12 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"sync"
 
-	_ "modernc.org/sqlite" // pure-Go driver, no cgo
-
 	"github.com/i-Naji/gramux/internal/filelock"
+	"github.com/i-Naji/gramux/internal/private"
+	_ "modernc.org/sqlite" // pure-Go driver, no cgo
 )
 
 // readers is how many reads run side by side.
@@ -54,7 +55,11 @@ func Open(path string) (*DB, error) {
 
 // open opens a database that is there and of this version. It makes none.
 func open(path string) (*DB, error) {
-	if err := os.Chmod(path, 0o600); err != nil {
+	if err := private.Protect(path); err != nil {
+		return nil, err
+	}
+	// The log beside it holds the same data.
+	if err := private.Folder(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
 	h := &health{}

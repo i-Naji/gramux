@@ -1,7 +1,6 @@
 package sqlite
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,16 +8,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"slices"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/i-Naji/gramux/internal/filelock"
+	"github.com/i-Naji/gramux/internal/private"
 )
-
-// keepBackups is how many copies made by upgrades stay beside a database.
-const keepBackups = 3
 
 // partial ends the name of a copy that is not finished. Only a whole and
 // checked copy gets the name it was asked for.
@@ -38,12 +32,12 @@ func (d *DB) Backup(ctx context.Context, file string) error {
 		return err
 	}
 	if reserved(path, file) {
-		return fmt.Errorf("%s is a name that the database, its lock or its upgrades use, and what is there gets overwritten or deleted; choose another", file)
+		return fmt.Errorf("%s is a name that the database, its lock or its journal use, and what is there gets overwritten or deleted; choose another", file)
 	}
 	if _, err := os.Lstat(file); err == nil {
 		return exists(file)
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(file), filepath.Base(file)+".*"+partial) // mode 0600
+	tmp, err := private.Temp(filepath.Dir(file), filepath.Base(file)+".", partial)
 	if err != nil {
 		return err
 	}
@@ -55,7 +49,7 @@ func exists(file string) error {
 }
 
 // reserved reports whether file is one that the database at path, its lock
-// or its upgrades make beside it, however its name and folder are spelled.
+// or its journal makes beside it, however its name and folder are spelled.
 func reserved(path, file string) bool {
 	here, err := os.Stat(filepath.Dir(path))
 	if err != nil {
@@ -74,26 +68,7 @@ func reserved(path, file string) bool {
 	case ".lock", "-journal", "-wal", "-shm":
 		return true
 	}
-	return automatic.MatchString(end) || unfinished.MatchString(end)
-}
-
-// backUp copies a database of version v to <database>.v<v>-<unix time>. The
-// caller holds the database's lock.
-func backUp(ctx context.Context, path string, v int) (file string, err error) {
-	// The newest copy has the highest time, also after the clock went back.
-	at := time.Now().Unix()
-	if made := backups(path); len(made) > 0 && made[0].at >= at {
-		at = made[0].at + 1
-	}
-	file = fmt.Sprintf("%s.v%d-%d", path, v, at)
-	tmp, err := os.OpenFile(file+partial, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return "", err
-	}
-	if err := copyTo(ctx, path, tmp, file); err != nil {
-		return "", err
-	}
-	return file, nil
+	return false
 }
 
 // copyTo copies the database at path into tmp, a new and empty file beside
@@ -154,7 +129,7 @@ func place(tmp, file string) error {
 	err := os.Link(tmp, file)
 	switch {
 	case err == nil:
-		_ = os.Remove(tmp) // the copy is good; the next upgrade tries again
+		_ = os.Remove(tmp) // the copy is good
 		return nil
 	case errors.Is(err, os.ErrExist):
 		return exists(file)
@@ -166,6 +141,8 @@ func place(tmp, file string) error {
 		return nil
 	case errors.Is(err, os.ErrExist):
 		return exists(file)
+	case runtime.GOOS == "windows":
+		return err // it has such a rename, so this is a real failure
 	}
 	if _, err := os.Lstat(file); err == nil {
 		return exists(file)
@@ -230,67 +207,4 @@ func flushFolder(name string) error {
 		return err
 	}
 	return errors.Join(dir.Sync(), dir.Close())
-}
-
-// made is a copy that an upgrade made.
-type made struct {
-	file string
-	at   int64
-}
-
-// What follows the database's name in that of a copy an upgrade made, and in
-// those of a copy it did not finish.
-var (
-	automatic  = regexp.MustCompile(`^\.v[0-9]+-([0-9]+)$`)
-	unfinished = regexp.MustCompile(`^\.v[0-9]+-[0-9]+\.partial(-journal)?$`)
-)
-
-// madeAt returns the time in the name of a copy that an upgrade of the
-// database at path made; ok is false for any other name.
-func madeAt(path, name string) (at int64, ok bool) {
-	rest, ok := strings.CutPrefix(name, filepath.Base(path))
-	if !ok {
-		return 0, false
-	}
-	m := automatic.FindStringSubmatch(rest)
-	if m == nil {
-		return 0, false
-	}
-	at, err := strconv.ParseInt(m[1], 10, 64)
-	return at, err == nil
-}
-
-// backups are the copies that upgrades of the database at path made, newest
-// first.
-func backups(path string) []made {
-	entries, _ := os.ReadDir(filepath.Dir(path))
-	var out []made
-	for _, e := range entries {
-		if at, ok := madeAt(path, e.Name()); ok && e.Type().IsRegular() {
-			out = append(out, made{filepath.Join(filepath.Dir(path), e.Name()), at})
-		}
-	}
-	slices.SortFunc(out, func(a, b made) int { return cmp.Compare(b.at, a.at) })
-	return out
-}
-
-// prune deletes all but the newest finished copies that upgrades made. One
-// that cannot be deleted stays until the next upgrade.
-func prune(path string, keep int) {
-	if list := backups(path); len(list) > keep {
-		for _, old := range list[keep:] {
-			_ = os.Remove(old.file)
-		}
-	}
-}
-
-// sweep deletes the copies that upgrades did not finish. The caller holds the
-// database's lock, so nobody is making one.
-func sweep(path string) {
-	entries, _ := os.ReadDir(filepath.Dir(path))
-	for _, e := range entries {
-		if end, ok := strings.CutPrefix(e.Name(), filepath.Base(path)); ok && unfinished.MatchString(end) && e.Type().IsRegular() {
-			_ = os.Remove(filepath.Join(filepath.Dir(path), e.Name()))
-		}
-	}
 }

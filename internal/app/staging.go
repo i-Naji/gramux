@@ -17,6 +17,7 @@ import (
 
 	"github.com/i-Naji/gramux/internal/approval"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/private"
 )
 
 // A file that waits for approval is copied to a folder of the service's own,
@@ -121,12 +122,12 @@ func (s *Service) stage(ctx context.Context, files []engine.OutFile) (marks []fi
 		return nil, st, err
 	}
 	name := "new-" + hex.EncodeToString(raw)
-	if err := os.Mkdir(filepath.Join(st.root, name), 0o700); err != nil {
+	if err := private.Mkdir(filepath.Join(st.root, name)); err != nil {
 		return nil, st, fmt.Errorf("%w: %w", engine.ErrNotSent, err)
 	}
 	st.name = name
 	for i, f := range files {
-		w, err := os.OpenFile(filepath.Join(st.root, name, strconv.Itoa(i)), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		w, err := private.Create(filepath.Join(st.root, name, strconv.Itoa(i)))
 		if err != nil {
 			return nil, st, fmt.Errorf("%w: %w", engine.ErrNotSent, err)
 		}
@@ -160,7 +161,7 @@ func (s *Service) stagingRoot() string { return filepath.Join(s.FilesDir, stagin
 // privateDir makes a folder that only the service's user can look into, and
 // takes no link for one.
 func privateDir(dir string) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := private.MkdirAll(dir); err != nil {
 		return err
 	}
 	info, err := os.Lstat(dir)
@@ -170,7 +171,7 @@ func privateDir(dir string) error {
 	if !info.IsDir() {
 		return fmt.Errorf("%s is not a folder", dir)
 	}
-	return os.Chmod(dir, 0o700)
+	return private.Protect(dir)
 }
 
 // keep gives the copies to an approval.
@@ -178,7 +179,7 @@ func (st *staged) keep(id string) error {
 	if st.name == "" {
 		return nil
 	}
-	if err := os.Rename(filepath.Join(st.root, st.name), filepath.Join(st.root, id)); err != nil {
+	if err := private.Replace(filepath.Join(st.root, st.name), filepath.Join(st.root, id)); err != nil {
 		return err
 	}
 	st.name = ""
@@ -188,8 +189,21 @@ func (st *staged) keep(id string) error {
 // drop removes copies that no approval took.
 func (st *staged) drop() {
 	if st.name != "" {
-		_ = os.RemoveAll(filepath.Join(st.root, st.name))
+		_ = removeStaging(filepath.Join(st.root, st.name))
 	}
+}
+
+// removeStaging gives Windows scanners time to release a file after its
+// writer closed it. RemoveAll otherwise can leave one temporary copy behind.
+func removeStaging(path string) error {
+	var err error
+	for wait := 5 * time.Millisecond; wait < time.Second; wait *= 2 {
+		if err = os.RemoveAll(path); err == nil {
+			return nil
+		}
+		time.Sleep(wait)
+	}
+	return err
 }
 
 // unstage removes the copies of an approval that is over.
@@ -197,7 +211,7 @@ func (s *Service) unstage(id string) {
 	if s.FilesDir == "" || !stagedName.MatchString(id) {
 		return
 	}
-	if err := os.RemoveAll(filepath.Join(s.stagingRoot(), id)); err != nil {
+	if err := removeStaging(filepath.Join(s.stagingRoot(), id)); err != nil {
 		s.note("approval: removing the files that waited", err, "approval", id)
 	}
 }

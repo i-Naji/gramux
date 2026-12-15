@@ -5,18 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"slices"
 
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/filelock"
+	"github.com/i-Naji/gramux/internal/private"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 )
 
 // openDatabase opens the database for a command that may run beside the
-// service. It neither creates nor upgrades one.
+// service. It does not create one.
 func openDatabase(cfg *config.Config) (*sqlite.DB, error) {
 	db, err := sqlite.OpenExisting(cfg.Database)
 	return db, explainMissing(cfg, err)
@@ -32,7 +32,7 @@ func explainMissing(cfg *config.Config, err error) error {
 // lockDatabase takes the database for this process, making its folder if
 // needed. Where a command also needs sessions, their locks come after it.
 func lockDatabase(cfg *config.Config) (release func(), err error) {
-	if err := os.MkdirAll(filepath.Dir(cfg.Database), 0o700); err != nil {
+	if err := private.MkdirAll(filepath.Dir(cfg.Database)); err != nil {
 		return nil, err
 	}
 	return sqlite.Lock(cfg.Database)
@@ -62,7 +62,7 @@ func lockSessions(cfg *config.Config, accounts ...engine.Account) (release func(
 	var files []string
 	for _, a := range accounts {
 		file := sessionFile(cfg, a)
-		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		if err := private.MkdirAll(filepath.Dir(file)); err != nil {
 			return nil, err
 		}
 		if file, err = filelock.Real(file); err != nil {
@@ -102,9 +102,8 @@ func ownSessions(cfg *config.Config) []engine.Account {
 	return out
 }
 
-// claim takes the database and the sessions for the service and brings the
-// database up to date.
-func claim(ctx context.Context, cfg *config.Config, log *slog.Logger) (release func(), err error) {
+// claim takes the database and the sessions for the service.
+func claim(_ context.Context, cfg *config.Config, _ *slog.Logger) (release func(), err error) {
 	freeDatabase, err := lockDatabase(cfg)
 	if err != nil {
 		return nil, err
@@ -114,50 +113,7 @@ func claim(ctx context.Context, cfg *config.Config, log *slog.Logger) (release f
 		freeDatabase()
 		return nil, err
 	}
-	release = func() { freeSessions(); freeDatabase() }
-	backup, err := sqlite.Migrate(ctx, cfg.Database)
-	if err != nil && !errors.Is(err, sqlite.ErrNoDatabase) { // a missing one is made when it is opened
-		release()
-		return nil, err
-	}
-	if backup != "" {
-		log.Info("database upgraded", "database", cfg.Database, "backup", backup)
-	}
-	return release, nil
-}
-
-// migrateCmd upgrades the database without starting the service.
-func (c *cli) migrateCmd(ctx context.Context, args []string) error {
-	fs := c.flags("migrate", c.out)
-	path := fs.String("config", "", "configuration file")
-	if done, err := parse(fs, args); done {
-		return err
-	}
-	cfg, file, err := c.loadConfig(*path)
-	if err != nil {
-		return err
-	}
-	if _, err := os.Stat(cfg.Database); errors.Is(err, os.ErrNotExist) {
-		return explainMissing(cfg, sqlite.ErrNoDatabase)
-	}
-	release, err := lockDatabase(cfg)
-	if err != nil {
-		return err
-	}
-	defer release()
-	if err := c.notServing(ctx, cfg, file); err != nil {
-		return err
-	}
-	backup, err := sqlite.Migrate(ctx, cfg.Database)
-	if err != nil {
-		return explainMissing(cfg, err)
-	}
-	if backup == "" {
-		fmt.Fprintf(c.out, "%s is up to date.\n", cfg.Database)
-		return nil
-	}
-	fmt.Fprintf(c.out, "Upgraded %s. The database as it was is in %s\n", cfg.Database, backup)
-	return nil
+	return func() { freeSessions(); freeDatabase() }, nil
 }
 
 // backupCmd copies the database, also while the service runs.
