@@ -2,14 +2,12 @@ package mcpapi
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/i-Naji/gramux/internal/app"
-	"github.com/i-Naji/gramux/internal/pdftext"
 	"github.com/i-Naji/gramux/internal/policy"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -63,6 +61,9 @@ func fileSendTool(s *toolbox, svc *app.Service, g policy.Grant) {
 	})
 }
 
+// maxView is the largest file that view fetches.
+const maxView = 20 << 20
+
 // maxViewText is the most text view reads from a file.
 const maxViewText = 512 << 10
 
@@ -88,8 +89,8 @@ type viewed struct {
 }
 
 // view saves a message's file like download and shows it: an image to
-// look at, or the text of a text file, and of a PDF when pdfs is set.
-func view(ctx context.Context, saved app.SavedFile, pdfs bool) (*mcp.CallToolResult, any, error) {
+// look at, or the text of a text file.
+func view(saved app.SavedFile) (*mcp.CallToolResult, any, error) {
 	v := viewed{File: saved, Shown: "nothing"}
 	var extra mcp.Content
 	switch {
@@ -111,29 +112,6 @@ func view(ctx context.Context, saved app.SavedFile, pdfs bool) (*mcp.CallToolRes
 			break
 		}
 		v.Shown, extra = "text", &mcp.TextContent{Text: string(data)}
-	case saved.MimeType == "application/pdf" || strings.EqualFold(filepath.Ext(saved.Name), ".pdf"):
-		if !pdfs {
-			v.Note = "taking the text out of PDFs is off here (pdf_text in the configuration); it is saved at file.path"
-			break
-		}
-		if saved.Size > pdftext.MaxInput {
-			v.Note = "the PDF is larger than 20 MB; it is saved at file.path"
-			break
-		}
-		f, err := os.Open(saved.Path)
-		if err != nil {
-			return failed(err)
-		}
-		text, pages, err := pdftext.Extract(ctx, f)
-		_ = f.Close()
-		switch {
-		case err != nil:
-			v.Note = "the PDF's text could not be read (" + err.Error() + "); it is saved at file.path"
-		case strings.TrimSpace(text) == "":
-			v.Note = fmt.Sprintf("the PDF has %d pages but no text layer, such as a scan; it is saved at file.path", pages)
-		default:
-			v.Shown, v.Note, extra = "text", fmt.Sprintf("%d pages", pages), &mcp.TextContent{Text: text}
-		}
 	default:
 		v.Note = "this kind of file cannot be shown; it is saved at file.path"
 	}

@@ -53,8 +53,6 @@ type Service struct {
 	// Accesses are the grants of all accesses as configured now: what one of
 	// them goes by, another does not change. Nil knows only the caller's.
 	Accesses func() []policy.Grant
-	// ReadPDFs lets callers see the text of PDFs.
-	ReadPDFs bool
 	// Research joins channels on request. It is nil when joining is left to
 	// jobs alone.
 	Research engine.Research

@@ -9,7 +9,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -244,14 +243,7 @@ type Token struct {
 
 // Config is the content of the file.
 type Config struct {
-	ActionDays int `json:"action_retention_days,omitempty"`
-	// AuditDays is how long the audit log keeps entries: 0 means 90 days.
-	AuditDays int `json:"audit_retention_days,omitempty"`
-	// BotDays is how long the messages bot accounts receive are kept: 0
-	// means 90 days.
-	BotDays int `json:"bot_retention_days,omitempty"`
-	// Retention is how long everything else is kept, and these three where it
-	// names them.
+	// Retention is how long stored data is kept.
 	Retention *Retention `json:"retention,omitempty"`
 	Listen    string     `json:"listen"`
 	// AllowRemote permits a listen address that is not loopback. The
@@ -285,10 +277,6 @@ type Config struct {
 	// Webhooks post an account's changes to the owner's own receivers.
 	Webhooks  []Webhook `json:"webhooks,omitempty"`
 	MaxFileMB int       `json:"max_file_mb,omitempty"`
-	// PDFText lets view take the text out of PDFs. Not set is true on
-	// Linux, where the kernel can limit the process that reads them, and
-	// false elsewhere.
-	PDFText *bool `json:"pdf_text,omitempty"`
 	// ResearchWorkers is how many research jobs run at once, one for each
 	// account at most: 1 to 8, default 2.
 	ResearchWorkers *int `json:"research_workers,omitempty"`
@@ -321,14 +309,6 @@ func (c *Config) Workers() int {
 		return 2
 	}
 	return *c.ResearchWorkers
-}
-
-// ReadPDFs reports whether view takes the text out of PDFs.
-func (c *Config) ReadPDFs() bool {
-	if c.PDFText == nil {
-		return runtime.GOOS == "linux"
-	}
-	return *c.PDFText
 }
 
 // FilesDir is where downloaded files go.

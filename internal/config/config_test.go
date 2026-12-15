@@ -3,7 +3,6 @@ package config_test
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -135,15 +134,5 @@ func TestATokenNamesTheBotsItMayTalkTo(t *testing.T) {
 	}
 	if owner, _ := config.GrantOf(c, "owner-secret"); owner.Can(policy.ScopeInteract) || len(owner.Bots) != 0 {
 		t.Errorf("owner grant: %+v", owner)
-	}
-}
-
-// Whether PDFs are read follows the system until the file says.
-func TestPDFTextIsOnWhereTheKernelCanLimitIt(t *testing.T) {
-	for line, want := range map[string]bool{"": runtime.GOOS == "linux", `"pdf_text": true,`: true, `"pdf_text": false,`: false} {
-		c, err := config.Load(write(t, strings.Replace(valid, `"engine": "gotd",`, `"engine": "gotd",`+line, 1)))
-		if err != nil || c.ReadPDFs() != want {
-			t.Errorf("%q: %v %v", line, c, err)
-		}
 	}
 }

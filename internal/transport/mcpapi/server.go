@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/app"
-	"github.com/i-Naji/gramux/internal/pdftext"
 	"github.com/i-Naji/gramux/internal/policy"
 	"github.com/i-Naji/gramux/internal/version"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -150,7 +149,7 @@ func server(svc *app.Service, g policy.Grant, choice string) *toolbox {
 	}
 	s := &toolbox{inputs: map[string]inputInfo{}, reading: map[string]bool{"view": true}, selected: selected, accounts: g.Accounts, Server: mcp.NewServer(&mcp.Implementation{Name: version.Name, Version: version.Version}, &mcp.ServerOptions{
 		SchemaCache: schemas,
-		Instructions: "Profiles via ?tools=core,bots,media,manage,compose,research or all. Works through a person's own Telegram accounts and bots, within what this token allows. " +
+		Instructions: "Profiles via ?tools=core,watch,bots,media,manage,compose,admin,research or all. Works through a person's own Telegram accounts and bots, within what this token allows. " +
 			"Name a chat by its id, such as user:123, from chats or find, or a public @username; me is the person's own Saved Messages or, on a bot account, the bot's chat with its owner. Tools that read reach the chats on this " +
 			"token's read list, tools that send those on its send list; forbidden means the operation is outside this grant. Reading " +
 			"marks nothing as read. " +
@@ -281,24 +280,20 @@ func server(svc *app.Service, g policy.Grant, choice string) *toolbox {
 		})
 	}
 	if g.Can(policy.ScopeFiles) && note[viewArgs](s, "view") {
-		what := "a text file"
-		if svc.ReadPDFs {
-			what += " or PDF"
-		}
 		mcp.AddTool(s.Server, &mcp.Tool{
 			Name:        "view",
 			Title:       "Look at a message's file",
-			Description: "Shows a message's image (up to 1 MB), or the text of " + what + " (up to 512 KB), saving it like download.",
+			Description: "Shows a message's image (up to 1 MB), or the text of a text file (up to 512 KB), saving it like download.",
 			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: yes()},
 		}, func(ctx context.Context, _ *mcp.CallToolRequest, in viewArgs) (*mcp.CallToolResult, any, error) {
-			saved, err := svc.ViewFile(ctx, g, in.Account, in.Chat, in.MessageID, pdftext.MaxInput)
+			saved, err := svc.ViewFile(ctx, g, in.Account, in.Chat, in.MessageID, maxView)
 			if app.Code(err) == "file_too_large" {
 				return failed(fmt.Errorf("%w: view shows files up to 20 MB; use download for larger ones", err))
 			}
 			if err != nil {
 				return failed(err)
 			}
-			return view(ctx, saved, svc.ReadPDFs)
+			return view(saved)
 		})
 	}
 	if g.Can(policy.ScopeJoin) {

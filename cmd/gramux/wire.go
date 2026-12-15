@@ -74,7 +74,7 @@ type instance struct {
 }
 
 // build composes the service. It takes the database and the sessions for this
-// process until the instance is closed, and upgrades the database; ctx ends
+// process until the instance is closed, and opens the database; ctx ends
 // that early.
 func build(ctx context.Context, cfg *config.Config, getenv func(string) string, log *slog.Logger) (_ *instance, err error) {
 	if log == nil {
@@ -177,7 +177,7 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 	svc := &app.Service{
 		Jobs: store, Accounts: cfg.Accounts(), Limits: limits, Now: time.Now,
 		Wake: inst.runner.Wake, Login: login, Research: eng, Chats: chat,
-		FilesDir: cfg.FilesDir(), MaxFile: cfg.MaxFile(), ReadPDFs: cfg.ReadPDFs(),
+		FilesDir: cfg.FilesDir(), MaxFile: cfg.MaxFile(),
 		Actions: journal.NewStore(db, time.Now), Log: log,
 		Files: files.New(db, time.Now), Accesses: authority.All,
 		Audit:     audit.New(db, time.Now),

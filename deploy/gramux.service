@@ -1,12 +1,19 @@
-# Gramux as a system service. Install:
-#   install -m 0755 gramux /usr/local/bin/gramux
-#   install -m 0644 gramux.service /etc/systemd/system/gramux.service
-#   install -d -m 0700 /etc/gramux
-#   echo 'TELEGRAM_API_ID=12345' > /etc/gramux/env
-#   install -m 0600 /dev/stdin /etc/gramux/api_hash <<< 'the API hash'
-#   systemctl daemon-reload && systemctl enable --now gramux
-# The configuration is /var/lib/gramux/config.json; write the paths in it
-# under /var/lib/gramux, the only place the service can write.
+# Gramux as a system service: an example to adapt. As root:
+#
+# 1. The program, this file and the API credentials:
+#      install -m 0755 gramux /usr/local/bin/gramux
+#      install -m 0644 gramux.service /etc/systemd/system/gramux.service
+#      install -d -m 0700 /etc/gramux
+#      echo 'TELEGRAM_API_ID=12345' > /etc/gramux/env
+#      install -m 0600 /dev/stdin /etc/gramux/api_hash <<< 'the API hash'
+# 2. The configuration. Do not start Gramux from setup:
+#      export GRAMUX_CONFIG=/var/lib/gramux/config.json
+#      gramux setup
+# 3. Start it. systemd gives the folder to the service's own user:
+#      systemctl daemon-reload && systemctl enable --now gramux
+# 4. Sign in, with GRAMUX_CONFIG still set:
+#      gramux login --account main
+# /var/lib/gramux is the only place the service can write.
 [Unit]
 Description=Gramux, Telegram accounts for AI agents over MCP
 After=network-online.target
@@ -29,7 +36,6 @@ ExecStart=/bin/sh -c 'TELEGRAM_API_HASH="$$(cat %d/api_hash)" exec /usr/local/bi
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=5
-# The service and one PDF child at a time.
 MemoryMax=1G
 # serve gives approved writes up to 10 seconds to finish.
 TimeoutStopSec=20
