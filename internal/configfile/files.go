@@ -6,7 +6,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
+
+	"github.com/i-Naji/gramux/internal/private"
 )
 
 // WriteAtomic replaces path with data: it writes a temporary file in the
@@ -18,7 +21,7 @@ func WriteAtomic(path string, data []byte, perm fs.FileMode) error {
 		return err
 	}
 	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
+	tmp, err := temp(dir, "."+filepath.Base(path)+".", perm)
 	if err != nil {
 		return err
 	}
@@ -30,9 +33,6 @@ func WriteAtomic(path string, data []byte, perm fs.FileMode) error {
 			os.Remove(name)
 		}
 	}()
-	if err := tmp.Chmod(perm); err != nil {
-		return err
-	}
 	if _, err := tmp.Write(data); err != nil {
 		return err
 	}
@@ -42,12 +42,31 @@ func WriteAtomic(path string, data []byte, perm fs.FileMode) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(name, path); err != nil {
+	if err := private.Replace(name, path); err != nil {
 		return err
 	}
 	ok = true
 	syncDir(dir)
 	return nil
+}
+
+// temp is a new file with the permissions, private from its first moment if
+// nobody else may read it. Windows has no such permissions and reports every
+// file as open to all, so there it is always private.
+func temp(dir, prefix string, perm fs.FileMode) (*os.File, error) {
+	if perm&0o077 == 0 || runtime.GOOS == "windows" {
+		return private.Temp(dir, prefix, ".tmp")
+	}
+	f, err := os.CreateTemp(dir, prefix+"*.tmp")
+	if err != nil {
+		return nil, err
+	}
+	if err := f.Chmod(perm); err != nil {
+		_ = f.Close()
+		os.Remove(f.Name())
+		return nil, err
+	}
+	return f, nil
 }
 
 // refuseUnsafe accepts a missing path or a regular file.
@@ -92,7 +111,7 @@ func CopyAside(path, mark string, now time.Time) (string, error) {
 	base := path + "." + mark + now.Format("20060102-150405")
 	name := base
 	for i := 2; ; i++ {
-		f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		f, err := private.Create(name)
 		if errors.Is(err, fs.ErrExist) {
 			name = fmt.Sprintf("%s-%d", base, i)
 			continue
@@ -121,7 +140,7 @@ func PrivateDir(dir string) error {
 	fi, err := os.Lstat(dir)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return os.MkdirAll(dir, 0o700)
+		return private.MkdirAll(dir)
 	case err != nil:
 		return err
 	case fi.Mode()&fs.ModeSymlink != 0:

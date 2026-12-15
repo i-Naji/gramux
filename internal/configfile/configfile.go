@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/config"
+	"github.com/i-Naji/gramux/internal/private"
 )
 
 // EnvConfig names a configuration file in place of the default.
@@ -287,14 +288,13 @@ func ReadToken(path string) (string, error) {
 	if fi.Mode()&fs.ModeSymlink != 0 {
 		return "", fmt.Errorf("%s is a symbolic link; a token file must be a regular file", path)
 	}
-	if !fi.Mode().IsRegular() {
+	raw, err := private.Read(path)
+	switch {
+	case errors.Is(err, private.ErrNotRegular):
 		return "", fmt.Errorf("%s is not a regular file", path)
-	}
-	if fi.Mode().Perm()&0o077 != 0 {
-		return "", fmt.Errorf("%s can be read by others (mode %o); run chmod 600 on it", path, fi.Mode().Perm())
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
+	case errors.Is(err, private.ErrShared):
+		return "", fmt.Errorf("%s can be read by others; run %s", path, private.Advice(path))
+	case err != nil:
 		return "", err
 	}
 	token := strings.TrimSpace(string(raw))
@@ -395,7 +395,7 @@ func (c *Change) Commit() (res Result, err error) {
 	if err != nil || (bytes.Equal(raw, d.orig) && len(c.tokens) == 0) {
 		return Result{}, err
 	}
-	if err = os.MkdirAll(d.Dir(), 0700); err != nil {
+	if err = private.MkdirAll(d.Dir()); err != nil {
 		return Result{}, err
 	}
 	// Configurations in the same directory share the tokens/ namespace.

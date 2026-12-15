@@ -39,6 +39,7 @@ import (
 	"github.com/i-Naji/gramux/internal/oauth"
 	"github.com/i-Naji/gramux/internal/outbox"
 	"github.com/i-Naji/gramux/internal/policy"
+	"github.com/i-Naji/gramux/internal/private"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 	"github.com/i-Naji/gramux/internal/transport/httpapi"
 	"github.com/i-Naji/gramux/internal/transport/mcpapi"
@@ -99,7 +100,7 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 			return nil, errors.New("set TELEGRAM_API_ID (a number) and TELEGRAM_API_HASH in this terminal first; you get them at https://my.telegram.org/apps")
 		}
 		apiID = id
-		if err := os.MkdirAll(cfg.Sessions, 0o700); err != nil {
+		if err := private.MkdirAll(cfg.Sessions); err != nil {
 			return nil, err
 		}
 	}
@@ -292,7 +293,7 @@ func webhooks(cfg *config.Config) ([]webhook.Hook, error) {
 		case fileNotRegular:
 			return nil, fmt.Errorf("webhook %s: secret_file %s is not a file", w.Name, w.SecretFile)
 		case fileShared:
-			return nil, fmt.Errorf("webhook %s: secret_file %s can be read by others; run chmod 600 on it", w.Name, w.SecretFile)
+			return nil, fmt.Errorf("webhook %s: secret_file %s can be read by others; run %s", w.Name, w.SecretFile, private.Advice(w.SecretFile))
 		}
 		secret, err := os.ReadFile(w.SecretFile)
 		if err != nil {

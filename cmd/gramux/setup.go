@@ -334,7 +334,7 @@ func (c *cli) setupNewLiveAccount(s *setup, p *prompter, required bool) error {
 		}
 		fmt.Fprintln(c.out, "Using a session in place shares it with the app it came from; if both connect at once Telegram may end it.")
 	case 3:
-		fmt.Fprintln(c.out, "Save the token from @BotFather in a file readable only by you (chmod 600). Gramux reads it when it connects.")
+		fmt.Fprintln(c.out, "Save the token from @BotFather in a file that only you can read. Gramux reads it when it connects.")
 		if auth.botToken, err = p.askValid("Path of the bot token file", "", func(v string) error {
 			_, err := authFlags{botToken: v}.account(tenant, "check")
 			return err

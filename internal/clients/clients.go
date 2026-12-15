@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/configfile"
+	"github.com/i-Naji/gramux/internal/private"
 )
 
 // DefaultName is the registration's name: agents are asked for Telegram.
@@ -378,7 +379,7 @@ func (c *cursorClient) write(root *configfile.Object, perm fs.FileMode, existed 
 	if err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(filepath.Dir(c.path), 0o700); err != nil {
+	if err := private.MkdirAll(filepath.Dir(c.path)); err != nil {
 		return "", err
 	}
 	backup := ""

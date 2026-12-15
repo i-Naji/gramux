@@ -1,8 +1,9 @@
 package main
 
 import (
-	"os"
-	"runtime"
+	"errors"
+
+	"github.com/i-Naji/gramux/internal/private"
 )
 
 // fileState is what checkPrivateFile found.
@@ -15,14 +16,13 @@ const (
 )
 
 // checkPrivateFile says whether path is a regular file, not a link, that only
-// its owner can read. Windows has no such modes, so it only checks the kind.
+// its owner can read.
 func checkPrivateFile(path string) fileState {
-	fi, err := os.Lstat(path)
-	switch {
-	case err != nil || !fi.Mode().IsRegular():
-		return fileNotRegular
-	case runtime.GOOS != "windows" && fi.Mode().Perm()&0o077 != 0:
+	switch err := private.Check(path); {
+	case err == nil:
+		return fileFine
+	case errors.Is(err, private.ErrShared):
 		return fileShared
 	}
-	return fileFine
+	return fileNotRegular
 }

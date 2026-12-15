@@ -12,6 +12,7 @@ import (
 	"github.com/i-Naji/gramux/internal/access"
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/configfile"
+	"github.com/i-Naji/gramux/internal/private"
 )
 
 // authFlags choose how a new account is authorized.
@@ -32,7 +33,7 @@ func (f *authFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.passcode, "passcode-file", "", "file holding Telegram Desktop's local passcode, if it has one")
 	fs.StringVar(&f.sessionStr, "session-file", "", "file holding a Telethon, Pyrogram, GramJS or gogram session string, used in place")
 	fs.StringVar(&f.mode, "mode", "", "light or normal; default light for --tdata and --session-file, normal for --qr")
-	fs.StringVar(&f.botToken, "bot-token-file", "", "a bot account: file holding its token from @BotFather (chmod 600)")
+	fs.StringVar(&f.botToken, "bot-token-file", "", "a bot account: file that only you can read, with its token from @BotFather")
 	fs.StringVar(&f.allowUsers, "allow-users", "", "bot accounts: people besides the paired owner who may drive it, as user:123")
 }
 
@@ -74,7 +75,7 @@ func (f authFlags) account(tenant, id string) (config.Account, error) {
 		case fileNotRegular:
 			return a, fmt.Errorf("--bot-token-file %s is not a file", file)
 		case fileShared:
-			return a, fmt.Errorf("--bot-token-file %s can be read by others; run chmod 600 on it first", file)
+			return a, fmt.Errorf("--bot-token-file %s can be read by others; run %s first", file, private.Advice(file))
 		}
 		a.Kind, a.BotToken, a.Mode = config.KindBot, file, ""
 		for _, u := range access.SplitList(f.allowUsers) {

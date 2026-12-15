@@ -17,6 +17,7 @@ import (
 	"github.com/i-Naji/gramux/internal/configfile"
 	"github.com/i-Naji/gramux/internal/diag"
 	"github.com/i-Naji/gramux/internal/policy"
+	"github.com/i-Naji/gramux/internal/private"
 )
 
 func (c *cli) hookInstall(ctx context.Context, cmd string, args []string) error {
@@ -89,7 +90,7 @@ func (c *cli) hookInstall(ctx context.Context, cmd string, args []string) error 
 		if *dry {
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(ch.path), 0700); err != nil {
+		if err := private.MkdirAll(filepath.Dir(ch.path)); err != nil {
 			return err
 		}
 		now, err := os.ReadFile(ch.path)
