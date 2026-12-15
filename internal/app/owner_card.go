@@ -92,7 +92,7 @@ func prepareQuestion(p *format.Part, in OwnerMessage, caller string, hook bool) 
 		case in.buttonsOnly:
 			card.Body.Text += "\n\nPress a button to answer."
 		case len(in.Buttons) > 0:
-			card.Body.Text += "\n\nPress, or reply in your own words."
+			card.Body.Text += "\n\nTap a choice, or reply to this message in your own words."
 		default:
 			card.Body.Text += "\n\nReply to this message."
 		}
@@ -132,7 +132,7 @@ func (card ownerCard) ended(q botstore.Question) format.Part {
 	case "expired":
 		icon, title = "⌛", "Not answered"
 		if card.Client != "" {
-			suffix = ", " + card.Client + " asks in the terminal"
+			suffix = ". Look at " + card.Client + " in the terminal"
 		}
 	}
 	if card.Client == "" {
@@ -140,7 +140,7 @@ func (card ownerCard) ended(q botstore.Question) format.Part {
 	}
 	// How to answer is of no use any more. It is the end of the text, so no
 	// formatting moves.
-	for _, hint := range []string{"Press, or reply in your own words.", "Press a button to answer.", "Reply to this message."} {
+	for _, hint := range []string{"Tap a choice, or reply to this message in your own words.", "Press a button to answer.", "Reply to this message."} {
 		card.Body.Text = strings.TrimSuffix(card.Body.Text, "\n\n"+hint)
 	}
 	return headed(icon, title, suffix, card.Body)

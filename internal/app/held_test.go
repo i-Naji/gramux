@@ -340,7 +340,7 @@ func TestACardShowsAllOfARequest(t *testing.T) {
 	if _, err := w.svc.Admin(w.as(g), g, "U1", engine.AdminOp{Op: "promote", Chat: "chat:601", User: "user:778", Rank: "king", Title: strings.Repeat("🎈", 5000)}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(f.lastText, "rank: king") || !strings.Contains(f.lastText, "shortened: ") || len(f.lastText) > 4*4096 {
+	if !strings.Contains(f.lastText, "rank: king") || !strings.Contains(f.lastText, "shortened: ") || !strings.Contains(f.lastText, "You do not see all of it") || len(f.lastText) > 4*4096 {
 		t.Errorf("a long field: %q", f.lastText)
 	}
 	long := strings.Repeat("a", 9000) + "THE END"

@@ -38,7 +38,7 @@
 - `key_reused`: the same `idempotency_key` was used with different arguments. Use a new key for a new action.
 - `too_many_waiting`: too many of your requests, or too many files, wait for the owner's approval. Nothing was sent. Wait until some are decided.
 - `account_not_connected`: the account isn't logged in or connected. The owner has to run `gramux login`, or start or restart the service. Tell the user. You can't fix it with tools.
-- `partly_sent`: a long message stopped in the middle, for example because Telegram asked to wait. The error counts the messages that went out. Wait `retry_after_seconds`, then make the same request with the same `idempotency_key`: it sends only the rest. Never send the text under a new key.
+- `partly_sent`: a long message stopped in the middle, for example because Telegram asked to wait. The error counts the messages that went out. If the error has an `action`, follow it: wait `retry_after_seconds` if it is given, then make the same request with the same `idempotency_key`, which sends only the rest. Without an `action`, tell the user what went out. Never send the text under a new key.
 - `other_user`: someone else's Telegram login is under this account's name. Only the owner can settle that. Tell the user.
 - `invalid_request`: check the `field` the error names and fix the arguments.
 

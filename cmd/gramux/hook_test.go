@@ -314,7 +314,7 @@ func TestHookCards(t *testing.T) {
 	const command = "🔐 <b>Claude wants to run a command</b>" + folder
 	const edit = "🔐 <b>Claude wants to change a file</b>" + folder
 	const terminal = "🔐 <b>Claude needs you in the terminal</b>" + folder
-	const hint = "\n\nPress, or reply in your own words."
+	const hint = "\n\nTap a choice, or reply to this message in your own words."
 	for _, tc := range []struct{ tool, input, want string }{
 		{"Bash", `{"command":"echo سلام <hi>","timeout":100,"description":"Print & exit"}`, command + "<pre>echo سلام &lt;hi&gt;</pre>\ntimeout: 100\nIt says: Print &amp; exit"},
 		{"Edit", `{"file_path":"/src/project/a","old_string":"a\nb","new_string":"<c>","replace_all":false}`, edit + "a\n<pre>-a\n-b\n+&lt;c&gt;</pre>"},
@@ -327,8 +327,8 @@ func TestHookCards(t *testing.T) {
 		{"WebFetch", `{"url":"https://example.org/?a&b","prompt":"Read"}`, "🔐 <b>Claude wants to open a web page</b>" + folder + "https://example.org/?a&amp;b\nprompt: Read"},
 		{"mcp__docs__read", `{"where":{"page":42},"notes":"a\nb"}`, "🔐 <b>Claude wants to use read of docs</b>" + folder + "notes:\n<pre>a\nb</pre>\nwhere:\npage: 42"},
 		{"Other", `{"name":"<x>"}`, "🔐 <b>Claude wants to use Other</b>" + folder + "name: &lt;x&gt;"},
-		{"ExitPlanMode", `{"plan":"**Read** <file>"}`, "📋 <b>Claude has a plan</b>" + folder + "<b>Read</b> &lt;file&gt;\n\nIts commands still ask one by one."},
-		{"ExitPlanMode", `{"plan":"## Check 🙂\nRead [notes](https://example.org/a?b&c)"}`, "📋 <b>Claude has a plan</b>" + folder + "<b>Check 🙂</b>\nRead notes (https://example.org/a?b&amp;c)\n\nIts commands still ask one by one."},
+		{"ExitPlanMode", `{"plan":"**Read** <file>"}`, "📋 <b>Claude has a plan</b>" + folder + "<b>Read</b> &lt;file&gt;\n\nApprove lets Claude start the plan. Its own settings decide which commands ask again."},
+		{"ExitPlanMode", `{"plan":"## Check 🙂\nRead [notes](https://example.org/a?b&c)"}`, "📋 <b>Claude has a plan</b>" + folder + "<b>Check 🙂</b>\nRead notes (https://example.org/a?b&amp;c)\n\nApprove lets Claude start the plan. Its own settings decide which commands ask again."},
 		{"AskUserQuestion", `{"questions":[{"question":"چای یا قهوه؟","options":[{"label":"چای","description":"سبک"},{"label":"قهوه"}]},{"question":"When?","options":[{"label":"Now"}]}]}`, ask + " · 1 of 2" + folder + "<b>چای یا قهوه؟</b>\n1. چای: سبک\n2. قهوه" + hint + "|" + ask + " · 2 of 2" + folder + "<b>When?</b>\n1. Now" + hint},
 		{"Bash", `{"command":"` + strings.Repeat("🙂", 2048) + `"}`, terminal + "The request is too long for one message."},
 		{"Bash", `{"command":"echo \u202eabc"}`, terminal + "Some characters change how the request reads."},

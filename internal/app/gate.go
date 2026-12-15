@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf16"
@@ -468,6 +469,9 @@ func (s *Service) carryOut(ctx context.Context, asked policy.Grant, r approval.R
 const (
 	maxShown = 3000
 	maxField = 1000
+	// What stands where something is left out.
+	cutMark  = "[shortened: "
+	linkMark = "which are not shown here]"
 )
 
 // cut shortens a text for a person, and says so.
@@ -481,7 +485,17 @@ func cut(text string, most int) string {
 		n += max(1, utf16.RuneLen(runes[kept]))
 		kept++
 	}
-	return string(runes[:kept]) + fmt.Sprintf("…\n[shortened: %d of %d characters are not shown]", len(runes)-kept, len(runes))
+	return string(runes[:kept]) + "…\n" + fmt.Sprintf(cutMark+"%d of %d characters are not shown]", len(runes)-kept, len(runes))
+}
+
+// preview is what a person sees of a request before deciding, with a warning
+// when that is not all of it.
+func preview(text string) string {
+	text = cut(text, maxShown)
+	if strings.Contains(text, cutMark) || strings.Contains(text, linkMark) {
+		text += "\n\n⚠️ You do not see all of it here. Approving does all of it."
+	}
+	return text
 }
 
 func approvalBody(r approval.Request) format.Part {
@@ -495,7 +509,7 @@ func approvalBody(r approval.Request) format.Part {
 		head += "\nAction: " + r.Action
 	}
 	return format.Part{Text: fmt.Sprintf("%s\n\n%s\n\nUntil %s · id %s", head,
-		cut(h.OwnerContext+h.Shown, maxShown), r.Expires.Local().Format("15:04"), r.ID)}
+		preview(h.OwnerContext+h.Shown), r.Expires.Local().Format("15:04"), r.ID)}
 }
 
 // isChanged reports whether carrying a request out found something else than

@@ -82,7 +82,7 @@ func linkFacts(links []engine.TextLink, buttons [][]engine.Button) string {
 	out := ""
 	for i, f := range facts {
 		if i == maxLinks || i > 0 && units(out)+units(f) > maxLinkText {
-			return out + fmt.Sprintf("[%d more links or buttons, which are not shown here]\n", len(facts)-i)
+			return out + fmt.Sprintf("[%d more links or buttons, "+linkMark+"\n", len(facts)-i)
 		}
 		out += "[" + f + "]\n"
 	}

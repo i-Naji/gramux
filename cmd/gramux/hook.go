@@ -353,7 +353,7 @@ func (c *cli) tryHook(ctx context.Context, client string, ask hookAsk) error {
 	for _, example := range []struct{ client, tool, input, hint, yes, no string }{
 		{client, "Bash", `{"command":"echo 'Gramux hook test'"}`, "Press Allow once.", "The client would run the command once.", "The client would deny the command."},
 		{"claude", "AskUserQuestion", `{"questions":[{"question":"Tea or coffee?","options":[{"label":"Tea","description":"A calm, lighter pick."},{"label":"Coffee","description":"A stronger pick."}]}]}`, "Press Coffee or reply in your own words.", "Claude would use your answer", ""},
-		{"claude", "ExitPlanMode", `{"plan":"**Check the change**\n1. Read the file.\n2. Run the tests."}`, "Press Reject.", "Claude would start the plan. Commands still need permission.", "Claude would stay in plan mode."},
+		{"claude", "ExitPlanMode", `{"plan":"**Check the change**\n1. Read the file.\n2. Run the tests."}`, "Press Reject.", "Claude would start the plan. Its own settings decide which commands ask again.", "Claude would stay in plan mode."},
 	} {
 		fmt.Fprintln(c.out, example.hint)
 		e := hookEvent{Event: permissionEvent, CWD: dir, Tool: example.tool, Input: json.RawMessage(example.input)}

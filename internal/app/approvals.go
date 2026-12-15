@@ -682,7 +682,11 @@ func asked(ctx context.Context, g policy.Grant, r approval.Request) bool {
 
 // doneWhere says where an approved send went, for the card.
 func doneWhere(result any) string {
-	if res, ok := result.(ActionResult); ok && res.MessageID != 0 {
+	res, ok := result.(ActionResult)
+	if ok && !res.ScheduledFor.IsZero() {
+		return fmt.Sprintf("\nScheduled in %s for %s.", res.Chat, res.ScheduledFor.Local().Format("2 Jan 15:04"))
+	}
+	if ok && res.MessageID != 0 {
 		return fmt.Sprintf("\nSent to %s as message %d.", res.Chat, res.MessageID)
 	}
 	return ""
@@ -835,7 +839,7 @@ func (s *Service) ApprovalPrompt(ctx context.Context, g policy.Grant, id string)
 	if r.Chat != "" {
 		where = ", in " + r.Chat
 	}
-	return fmt.Sprintf("Gramux: %s wants this on account %s%s: %s\n\n%s\n\nApprove it?", r.Caller, r.Account, where, r.Action, cut(h.Shown, maxShown)), nil
+	return fmt.Sprintf("Gramux: %s wants this on account %s%s: %s\n\n%s\n\nApprove it?", r.Caller, r.Account, where, r.Action, preview(h.Shown)), nil
 }
 
 // clientTime is how long the client's call waits for what was approved in it.

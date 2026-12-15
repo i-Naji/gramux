@@ -106,7 +106,7 @@ func (e hookEvent) cards(client string) ([]hookCard, error) {
 				}
 				card.body += hookFields(o)
 			}
-			card.body += hookFields(q) + hookFields(fields) + hookClaim(claim) + "\n\nPress, or reply in your own words."
+			card.body += hookFields(q) + hookFields(fields) + hookClaim(claim) + "\n\nTap a choice, or reply to this message in your own words."
 			cards = append(cards, card)
 		}
 	case client == "claude" && e.Tool == "ExitPlanMode":
@@ -117,7 +117,7 @@ func (e hookEvent) cards(client string) ([]hookCard, error) {
 		if format.Units(plan) > 4096 {
 			return terminal("The plan is too long for one message.")
 		}
-		cards = []hookCard{{body: head("📋", "has a plan", "") + hookPlan(plan) + hookFields(fields) + hookClaim(claim) + "\n\nIts commands still ask one by one.", options: []string{app.HookApprove, app.HookReject}}}
+		cards = []hookCard{{body: head("📋", "has a plan", "") + hookPlan(plan) + hookFields(fields) + hookClaim(claim) + "\n\nApprove lets Claude start the plan. Its own settings decide which commands ask again.", options: []string{app.HookApprove, app.HookReject}}}
 	default:
 		action := "wants to use " + e.Tool
 		body := ""
