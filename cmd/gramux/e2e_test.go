@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -364,7 +365,9 @@ func TestHelpAndInvalidInput(t *testing.T) {
 	}
 	out := w.must("help", "mcp")
 	contains(t, out, "stdout carries only the protocol")
-	for _, args := range [][]string{{"frobnicate"}, {"help", "frobnicate"}, {"setup", "--bogus"}, {"mcp", "list"}, {"account"}, {"access", "add"}, {"skill", "install"}, {"mcp", "add", "vim", "--config", w.cfg}} {
+	contains(t, w.must("help", "backup"), "To restore")
+	contains(t, w.must("help"), "gramux backup FILE", "gramux migrate")
+	for _, args := range [][]string{{"frobnicate"}, {"help", "frobnicate"}, {"setup", "--bogus"}, {"mcp", "list"}, {"account"}, {"access", "add"}, {"skill", "install"}, {"mcp", "add", "vim", "--config", w.cfg}, {"backup", "--config", w.cfg}} {
 		if _, err := w.run(args...); err == nil {
 			t.Errorf("%v succeeded", args)
 		}
@@ -382,72 +385,6 @@ func TestHelpAndInvalidInput(t *testing.T) {
 	// No configuration: commands say how to make one.
 	if _, err := w.run("serve", "--config", w.cfg); err == nil || !strings.Contains(err.Error(), "gramux setup") {
 		t.Errorf("serve without config: %v", err)
-	}
-}
-
-func TestMeSendsToSavedMessagesAndNowhereElse(t *testing.T) {
-	w := newWorld(t)
-	out := w.must("setup", "--fixture", "--non-interactive", "--config", w.cfg, "--listen", freePort(t),
-		"--profile", "reply", "--chats", "me,user:501", "--send-to", "me")
-	contains(t, out, "sends to me (your Saved Messages")
-	if got := w.token("agent").SendTo; !slices.Equal(got, []string{"me"}) {
-		t.Fatalf("send_to %v", got)
-	}
-	w.daemon(t)
-	url := diag.BaseURL(w.load().Listen) + "/mcp"
-	answers, err := w.stdio(t, nil, append(mcpHello,
-		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"send","arguments":{"chat":"me","text":"note to self","idempotency_key":"self-1"}}}`,
-		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"send","arguments":{"chat":"user:501","text":"not allowed","idempotency_key":"self-2"}}}`,
-		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"read","arguments":{"chat":"me","limit":3}}}`,
-		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"read","arguments":{"chat":"user:501","limit":1}}}`,
-	), "--url", url, "--token-file", w.tokenFile("agent"), "--tools", "core", "--account", "U1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sent, _ := json.Marshal(answers[3])
-	if !strings.Contains(string(sent), `"state":"done"`) || !strings.Contains(string(sent), "user:500") {
-		t.Errorf("send to me: %s", sent)
-	}
-	denied, _ := json.Marshal(answers[4])
-	if !strings.Contains(string(denied), "forbidden") {
-		t.Errorf("send to someone else with only me allowed: %s", denied)
-	}
-	// The policy lets "me" through; the fixture keeps no history for it.
-	if r, _ := json.Marshal(answers[5]); strings.Contains(string(r), "forbidden") {
-		t.Errorf("read me: %s", r)
-	}
-	if r, _ := json.Marshal(answers[6]); strings.Contains(string(r), `"isError":true`) {
-		t.Errorf("read user:501: %s", r)
-	}
-	// The instructions tell agents about it.
-	init, _ := json.Marshal(answers[1])
-	if !strings.Contains(string(init), "me is the person's own Saved Messages") {
-		t.Errorf("instructions do not mention me: %s", init)
-	}
-}
-
-func TestUsernamesWorkInAccessAndCalls(t *testing.T) {
-	w := newWorld(t)
-	w.must("setup", "--fixture", "--non-interactive", "--config", w.cfg, "--listen", freePort(t),
-		"--profile", "reply", "--chats", "@alice", "--send-to", "@alice")
-	w.daemon(t)
-	url := diag.BaseURL(w.load().Listen) + "/mcp"
-	answers, err := w.stdio(t, nil, append(mcpHello,
-		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read","arguments":{"chat":"@alice","limit":2}}}`,
-		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"send","arguments":{"chat":"@Alice","text":"hi","idempotency_key":"u-1"}}}`,
-		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"send","arguments":{"chat":"@shop_bot","text":"no","idempotency_key":"u-2"}}}`,
-		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"read","arguments":{"chat":"user:501","limit":1}}}`,
-	), "--url", url, "--token-file", w.tokenFile("agent"), "--tools", "core", "--account", "U1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range []float64{3, 4, 6} {
-		if r, _ := json.Marshal(answers[id]); strings.Contains(string(r), `"isError":true`) {
-			t.Errorf("call %v: %s", id, r)
-		}
-	}
-	if r, _ := json.Marshal(answers[5]); !strings.Contains(string(r), "forbidden") {
-		t.Errorf("send to an unlisted username: %s", r)
 	}
 }
 
@@ -540,5 +477,43 @@ func TestTheAuditLogFromAgentAndOwner(t *testing.T) {
 	}
 	if out := w.must("audit", "--config", w.cfg, "--access", "nobody"); !strings.Contains(out, "No entries.") {
 		t.Errorf("another access: %s", out)
+	}
+}
+
+// The lists of an access may name the person's own Saved Messages and
+// usernames, and nothing else is let through.
+func TestAccessByNameReachesOnlyWhatItNames(t *testing.T) {
+	w := newWorld(t)
+	out := w.must("setup", "--fixture", "--non-interactive", "--config", w.cfg, "--listen", freePort(t),
+		"--profile", "reply", "--chats", "me,@alice", "--send-to", "me,@alice")
+	contains(t, out, "sends to me (your Saved Messages")
+	if got := w.token("agent").SendTo; !slices.Equal(got, []string{"me", "@alice"}) {
+		t.Fatalf("send_to %v", got)
+	}
+	w.daemon(t)
+	calls := []struct{ tool, args, has, hasNot string }{
+		{"send", `{"chat":"me","text":"note to self","idempotency_key":"1"}`, "user:500", `"isError":true`},
+		{"send", `{"chat":"@Alice","text":"hi","idempotency_key":"2"}`, `"state":"done"`, `"isError":true`},
+		{"send", `{"chat":"@shop_bot","text":"no","idempotency_key":"3"}`, "forbidden", `"state":"done"`},
+		{"send", `{"chat":"user:502","text":"no","idempotency_key":"4"}`, "forbidden", `"state":"done"`},
+		{"read", `{"chat":"me","limit":3}`, "", "forbidden"}, // the fixture keeps no history for it
+		{"read", `{"chat":"@alice","limit":2}`, "", `"isError":true`},
+		{"read", `{"chat":"user:501","limit":1}`, "", `"isError":true`},
+	}
+	in := slices.Clone(mcpHello)
+	for i, c := range calls {
+		in = append(in, fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, i+3, c.tool, c.args))
+	}
+	answers, err := w.stdio(t, nil, in, "--url", diag.BaseURL(w.load().Listen)+"/mcp", "--token-file", w.tokenFile("agent"), "--tools", "core", "--account", "U1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range calls {
+		if got, _ := json.Marshal(answers[float64(i+3)]); !strings.Contains(string(got), c.has) || strings.Contains(string(got), c.hasNot) {
+			t.Errorf("%s %s: %s", c.tool, c.args, got)
+		}
+	}
+	if init, _ := json.Marshal(answers[1]); !strings.Contains(string(init), "me is the person's own Saved Messages") {
+		t.Errorf("instructions do not mention me: %s", init)
 	}
 }

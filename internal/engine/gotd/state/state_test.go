@@ -103,11 +103,7 @@ func TestAPendingJoinRequestSurvivesReopenSoItIsNotSentTwice(t *testing.T) {
 	if _, found, _ := s.Peer(ctx, 2, "C"); found {
 		t.Fatal("user 2 sees user 1's source")
 	}
-}
-
-func TestAPeerIsFoundByChannelIDOnceItIsKnown(t *testing.T) {
-	s := open(t, filepath.Join(t.TempDir(), "s.db"))
-	_ = s.SavePeer(ctx, 1, Peer{Name: "C", Ref: "+c", Join: JoinRequested})
+	// After the approval it is found by the channel.
 	if err := s.SavePeer(ctx, 1, Peer{Name: "C", Ref: "+c", ChannelID: 1003, Join: JoinMember}); err != nil {
 		t.Fatal(err)
 	}

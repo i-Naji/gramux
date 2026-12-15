@@ -169,19 +169,6 @@ func TestMcpRemoveLooksTheAccessUpFirst(t *testing.T) {
 	}
 }
 
-func TestAnImportTakesNoLeftoverArguments(t *testing.T) {
-	path, file, count := replaced(t)
-	before, _ := os.ReadFile(file)
-	for _, args := range [][]string{{"--force", "session.txt"}, {"--force", "--", "--session-file", "x"}} {
-		if err := run(t.Context(), append([]string{"import", "--config", path, "--account", "U1"}, args...), &strings.Builder{}, func(string) string { return "" }); err == nil || !strings.Contains(err.Error(), "unexpected") {
-			t.Errorf("%v: %v", args, err)
-		}
-	}
-	if after, _ := os.ReadFile(file); string(after) != string(before) || count("job") != 1 {
-		t.Error("something changed")
-	}
-}
-
 func TestARepeatedForcedImportSetsTheSessionAsideOnce(t *testing.T) {
 	path, file, _ := replaced(t)
 	database := filepath.Join(filepath.Dir(path), "service.db")

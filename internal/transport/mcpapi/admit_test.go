@@ -228,6 +228,9 @@ func TestAFileOf5MBIsTakenAndNoLarger(t *testing.T) {
 			if status != http.StatusOK || !strings.Contains(strings.ReplaceAll(got, `\"`, `"`), want) {
 				t.Errorf("%s, 5 MB and %d bytes: %d %.300s", path, extra, status, got)
 			}
+			if n := len(w.Engine.LastFile.Data); extra == 0 && n != app.MaxFileData {
+				t.Errorf("%s: %d bytes arrived", path, n)
+			}
 		}
 	}
 }

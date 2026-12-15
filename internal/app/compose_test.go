@@ -178,19 +178,6 @@ func TestCardsAndInlineResultsAreSentOnce(t *testing.T) {
 	}
 }
 
-func TestPollsAreClosedAndUnpinnedAll(t *testing.T) {
-	w := extrasWorld(t)
-	if res, err := w.svc.PollClose(ctx, writer, "U1", "user:502", 20); err != nil || res.Done != "closed" || w.eng.LastAsk != "close user:502 20" {
-		t.Errorf("close: %+v %v, asked %q", res, err, w.eng.LastAsk)
-	}
-	if page, err := w.svc.PollVoters(ctx, writer, "U1", "user:501", 20, app.VotersQuery{Cursor: "x"}); err != nil || len(page.Ballots) != 1 || w.eng.LastAsk != `voters user:501 20 "x" 50` {
-		t.Errorf("voters: %+v %v, asked %q", page, err, w.eng.LastAsk)
-	}
-	if res, err := w.svc.UnpinAll(ctx, writer, "U1", "user:502"); err != nil || res.Done != "unpinned" || w.eng.LastAsk != "unpin all user:502 " {
-		t.Errorf("unpin all: %+v %v, asked %q", res, err, w.eng.LastAsk)
-	}
-}
-
 func TestLinksAndLanguages(t *testing.T) {
 	w := extrasWorld(t)
 	if p, err := w.svc.LinkPreview(ctx, writer, "U1", app.LinkQuery{URL: "https://example.org/a"}); err != nil || p.Title != "A title" {

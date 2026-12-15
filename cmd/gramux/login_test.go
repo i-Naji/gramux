@@ -86,60 +86,60 @@ func (r *loginRig) waitFor(t *testing.T, text string) {
 	t.Fatalf("the command never printed %q:\n%s", text, r.out.String())
 }
 
-func TestTheLoginCommandShowsACodeAndEndsWhenItIsScanned(t *testing.T) {
-	r := startLogin(t, nil)
-	r.waitFor(t, "Link Desktop Device")
-	if out := r.out.String(); !strings.Contains(out, "█") && !strings.Contains(out, "▀") {
-		t.Fatalf("no QR code in the output:\n%s", out)
-	}
-	r.inst.fixture.Scan(fixtureAccount)
-	if err := <-r.done; err != nil {
-		t.Fatalf("login: %v\n%s", err, r.out.String())
-	}
-	out := r.out.String()
-	if !strings.Contains(out, "U1 is connected") {
-		t.Errorf("no confirmation:\n%s", out)
-	}
-	// The link is a credential while it is valid: it is drawn, not printed.
-	if strings.Contains(out, "tg://login") {
-		t.Errorf("the login link was printed as text")
-	}
-}
-
-func TestTheLoginCommandAsksForTheTwoStepPassword(t *testing.T) {
-	asked := 0
-	r := startLogin(t, func(r *loginRig) {
-		r.inst.fixture.Passwords = map[engine.Account]string{fixtureAccount: "correct horse"}
-		r.opts.Password = func() (string, error) {
-			asked++
-			if asked == 1 {
-				return "wrong", nil
-			}
-			return "correct horse", nil
+func TestTheLoginCommand(t *testing.T) {
+	t.Run("by a scan", func(t *testing.T) {
+		r := startLogin(t, nil)
+		r.waitFor(t, "Link Desktop Device")
+		if out := r.out.String(); !strings.Contains(out, "█") && !strings.Contains(out, "▀") {
+			t.Fatalf("no QR code in the output:\n%s", out)
+		}
+		r.inst.fixture.Scan(fixtureAccount)
+		if err := <-r.done; err != nil {
+			t.Fatalf("login: %v\n%s", err, r.out.String())
+		}
+		out := r.out.String()
+		if !strings.Contains(out, "U1 is connected") {
+			t.Errorf("no confirmation:\n%s", out)
+		}
+		// The link is a credential while it is valid: it is drawn, not printed.
+		if strings.Contains(out, "tg://login") {
+			t.Errorf("the login link was printed as text")
 		}
 	})
-	r.waitFor(t, "Link Desktop Device")
-	r.inst.fixture.Scan(fixtureAccount)
-	if err := <-r.done; err != nil {
-		t.Fatalf("login: %v\n%s", err, r.out.String())
-	}
-	out := r.out.String()
-	if asked != 2 || !strings.Contains(out, "not the right password") || !strings.Contains(out, "U1 is connected") {
-		t.Errorf("asked %d times:\n%s", asked, out)
-	}
-	if strings.Contains(out, "correct horse") {
-		t.Error("the password was printed")
-	}
-}
-
-func TestTheLoginCommandSaysWhenTheAccountIsAlreadyConnected(t *testing.T) {
-	r := startLogin(t, func(r *loginRig) { r.inst.fixture.Connect(fixtureAccount) })
-	if err := <-r.done; err != nil {
-		t.Fatal(err)
-	}
-	if out := r.out.String(); !strings.Contains(out, "U1 is connected") || strings.Contains(out, "Link Desktop Device") {
-		t.Errorf("output:\n%s", out)
-	}
+	t.Run("with a password", func(t *testing.T) {
+		asked := 0
+		r := startLogin(t, func(r *loginRig) {
+			r.inst.fixture.Passwords = map[engine.Account]string{fixtureAccount: "correct horse"}
+			r.opts.Password = func() (string, error) {
+				asked++
+				if asked == 1 {
+					return "wrong", nil
+				}
+				return "correct horse", nil
+			}
+		})
+		r.waitFor(t, "Link Desktop Device")
+		r.inst.fixture.Scan(fixtureAccount)
+		if err := <-r.done; err != nil {
+			t.Fatalf("login: %v\n%s", err, r.out.String())
+		}
+		out := r.out.String()
+		if asked != 2 || !strings.Contains(out, "not the right password") || !strings.Contains(out, "U1 is connected") {
+			t.Errorf("asked %d times:\n%s", asked, out)
+		}
+		if strings.Contains(out, "correct horse") {
+			t.Error("the password was printed")
+		}
+	})
+	t.Run("already connected", func(t *testing.T) {
+		r := startLogin(t, func(r *loginRig) { r.inst.fixture.Connect(fixtureAccount) })
+		if err := <-r.done; err != nil {
+			t.Fatal(err)
+		}
+		if out := r.out.String(); !strings.Contains(out, "U1 is connected") || strings.Contains(out, "Link Desktop Device") {
+			t.Errorf("output:\n%s", out)
+		}
+	})
 }
 
 func TestTheLoginCommandReportsARefusedToken(t *testing.T) {

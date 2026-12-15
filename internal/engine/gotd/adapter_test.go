@@ -69,7 +69,7 @@ func TestAnUnconfiguredLabelIsNeverSentToTelegram(t *testing.T) {
 	}
 }
 
-func TestOnlyAClientErrorAnswerMeansTheSendWasNotApplied(t *testing.T) {
+func TestWhatARefusedSendMeans(t *testing.T) {
 	l := lane(t, filepath.Join(t.TempDir(), "svc.db"))
 	l.Servers[t1].RejectNextSend(400, "MESSAGE_TOO_LONG")
 	if _, err := l.Engine.Send(ctx, t1, 1, "x"); !errors.Is(err, engine.ErrRejected) {
@@ -80,6 +80,11 @@ func TestOnlyAClientErrorAnswerMeansTheSendWasNotApplied(t *testing.T) {
 	l.Servers[t1].RejectNextSend(500, "INTERNAL")
 	if _, err := l.Engine.Send(ctx, t1, 2, "x"); err == nil || errors.Is(err, engine.ErrRejected) || !errors.Is(err, engine.ErrUnavailable) {
 		t.Errorf("a 500 answer: %v, want an unknown outcome", err)
+	}
+	// The authorization was revoked: not connected, not a failed request.
+	l.Servers[t1].RejectNextSend(401, "AUTH_KEY_UNREGISTERED")
+	if _, err := l.Engine.Send(ctx, t1, 3, "x"); !errors.Is(err, engine.ErrNotAuthorized) {
+		t.Errorf("401 answer: %v, want ErrNotAuthorized", err)
 	}
 }
 
@@ -204,16 +209,6 @@ func TestAnAccountWithoutALiveClientIsNotAuthorized(t *testing.T) {
 	l.Engine.Add(c)
 	if _, err := l.Engine.Resolve(ctx, t1, "A"); err != nil {
 		t.Errorf("after the client came back: %v", err)
-	}
-}
-
-// Telegram answers 401 when an authorization was revoked. That is "not
-// connected", not a failure of the request.
-func TestARevokedAuthorizationIsNotAuthorized(t *testing.T) {
-	l := lane(t, filepath.Join(t.TempDir(), "svc.db"))
-	l.Servers[t1].RejectNextSend(401, "AUTH_KEY_UNREGISTERED")
-	if _, err := l.Engine.Send(ctx, t1, 1, "x"); !errors.Is(err, engine.ErrNotAuthorized) {
-		t.Errorf("401 answer: %v, want ErrNotAuthorized", err)
 	}
 }
 

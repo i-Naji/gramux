@@ -141,6 +141,8 @@ func TestAKeyBelongsToItsCallerAndAccount(t *testing.T) {
 	} {
 		if b, again := begin(t, s, n); again || b.ID == a.ID {
 			t.Errorf("%s with the same key: %+v again=%v, want its own action", name, b, again)
+		} else if c, again := begin(t, s, n); !again || c.ID != b.ID {
+			t.Errorf("%s repeating its key: %+v again=%v, want action %s", name, c, again, b.ID)
 		}
 	}
 }
@@ -160,24 +162,6 @@ func TestOldActionsAreForgotten(t *testing.T) {
 	}
 	if a, again := begin(t, s, press("recent")); !again || a.ID != recent.ID {
 		t.Errorf("an action from 2 days ago was forgotten: %+v again=%v", a, again)
-	}
-}
-
-// Two callers may pick the same key for different requests. Each gets its
-// own action back, whichever came first.
-func TestARepeatedKeyReturnsItsOwnCallersAction(t *testing.T) {
-	s, _ := newStore(t)
-	mine, theirs := press("go"), press("go")
-	theirs.Caller, theirs.Request = "agent", []byte(`{"msg":2}`)
-	b, _ := begin(t, s, theirs)
-	a, _ := begin(t, s, mine)
-	for _, c := range []struct {
-		n    journal.New
-		want string
-	}{{mine, a.ID}, {theirs, b.ID}} {
-		if got, again := begin(t, s, c.n); !again || got.ID != c.want {
-			t.Errorf("%s repeating its key: %+v again=%v, want action %s", c.n.Caller, got, again, c.want)
-		}
 	}
 }
 

@@ -111,10 +111,16 @@ func TestParseWhen(t *testing.T) {
 			t.Errorf("%q: %v %v", in, got, err)
 		}
 	}
-	for _, bad := range []string{"yesterday", "48", "-2h", "3y", "2026-13-01"} {
+	for _, bad := range []string{"yesterday", "48", "-2h", "3y", "2026-13-01", "99999w"} {
 		if _, err := app.ParseWhen("since", bad, now); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
+	}
+	if at, err := app.ParseUntil("until", "7d", now); err != nil || !at.Equal(now.Add(7*24*time.Hour)) {
+		t.Errorf("until 7d: %v %v", at, err)
+	}
+	if _, err := app.ParseUntil("until", "2020-01-01", now); app.Code(err) != "invalid_request" {
+		t.Errorf("a past end: %v", err)
 	}
 }
 
@@ -176,18 +182,5 @@ func TestMessagesThatCannotBeShownDoNotEndAChat(t *testing.T) {
 	}
 	if seen != want {
 		t.Errorf("page by page: %d of %d", seen, want)
-	}
-}
-
-func TestSpansAndEndsAreChecked(t *testing.T) {
-	now := time.Now()
-	if _, err := app.ParseWhen("since", "99999w", now); app.Code(err) != "invalid_request" {
-		t.Errorf("99999w: %v", err)
-	}
-	if at, err := app.ParseUntil("until", "7d", now); err != nil || at.Before(now.Add(6*24*time.Hour)) {
-		t.Errorf("7d: %v %v", at, err)
-	}
-	if _, err := app.ParseUntil("until", "2020-01-01", now); app.Code(err) != "invalid_request" {
-		t.Errorf("a past end: %v", err)
 	}
 }

@@ -82,3 +82,23 @@ func TestViewRefusesWhatItCouldNotShow(t *testing.T) {
 		t.Errorf("within it: %v", err)
 	}
 }
+
+// A file may be as large as Telegram allows the account, and no larger
+// than the instance's own cap when one is set.
+func TestDownloadsFollowTheAccountsLimit(t *testing.T) {
+	w := fileWorld(t)
+	w.svc.Chats = w.eng
+	w.svc.MaxFile = 0
+	if _, err := w.svc.DownloadFile(ctx, fetcher, "U1", "user:501", 9); err != nil {
+		t.Fatalf("a 3000-byte photo with no cap of our own: %v", err)
+	}
+	w.eng.Limits.Download = 2000
+	if _, err := w.svc.DownloadFile(ctx, fetcher, "U1", "user:501", 9); app.Code(err) != "file_too_large" {
+		t.Errorf("over the account's limit: %v", err)
+	}
+	w.eng.Limits.Download = engine.MaxDownload
+	w.svc.MaxFile = 1000
+	if _, err := w.svc.DownloadFile(ctx, fetcher, "U1", "user:501", 9); app.Code(err) != "file_too_large" {
+		t.Errorf("over the instance's cap: %v", err)
+	}
+}

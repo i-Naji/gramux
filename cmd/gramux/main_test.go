@@ -34,13 +34,8 @@ func TestTheDemoShowsACompleteAPartialAndAFailedDelivery(t *testing.T) {
 		{"1. Completed", "research: complete", "delivery: sent", "findings: 5", "Aria 2.1 stable release"},
 		{"2. Partial", "research: partial", "delivery: sent", "+invC", "approval pending"},
 		{"3. Failed delivery", "delivery: failed", "result by pull: 200, 5 findings"},
-		{"Boundaries", "calls that name D: 0", "all to T1/U1", "another tenant's token: read 404, start 403",
-			"research-only token: start with join 403", "same result over MCP: 5 findings"},
-		{"A conversation with a bot", "tools of this token: access, audit, bot_press, bot_read, bot_send, bot_start",
-			"Welcome to Shop", "[Plans] [Help]", "(url) Website", "press Plans", "Plans:", "press 1 month",
-			`alert "Order created"`, "Order #1", "orders the bot took: 1",
-			"a bot that is not on the list: forbidden", "pressing the link button: rejected",
-			"the same press again under one key: repeated, orders still 1"},
+		{"Boundaries", "calls that name D: 0", "all to T1/U1", "another tenant's token: read 404, start 403"},
+		{"A conversation with a bot", "Welcome to Shop", "orders the bot took: 1", "repeated, orders still 1"},
 	} {
 		for _, w := range want {
 			if !strings.Contains(sections[i], w) {

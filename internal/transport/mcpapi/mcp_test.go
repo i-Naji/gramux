@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -80,12 +81,20 @@ func TestTheToolListFollowsTheCallersScopes(t *testing.T) {
 	if want := "access album_send audit catch_up changes channel_join chat_export chat_info chat_mark chat_organize chats common_chats contact_send contacts_list dice_send download draft_clear draft_save drafts_list file_send find format_preview inbox link_preview location_send message_context message_delete message_edit message_forward message_pin message_react message_reactions message_readers messages_translate pending_replies pinned_list poll_close poll_send poll_vote poll_voters posts_search profile_photo_save profile_photos read research_cancel research_result research_start research_status saved_chats saved_read scheduled_change scheduled_list search search_global send show_typing table_send thread_read topics_list unpin_all unseen_list usage username_resolve view voice_transcribe wait wait_all"; strings.Join(names, " ") != want {
 		t.Errorf("tools = %v, want %s", names, want)
 	}
-	if got := strings.Join(toolNames(t, w, AgentToken), " "); got != "access audit research_cancel research_result research_start research_status" {
-		t.Errorf("tools of a research-only caller: %s", got)
+	for token, want := range map[string]string{
+		AgentToken:  "access audit research_cancel research_result research_start research_status",
+		TalkerToken: "access audit bot_press bot_read bot_send bot_start",
+	} {
+		if got := strings.Join(toolNames(t, w, token), " "); got != want {
+			t.Errorf("tools of %s: %s, want %s", token, got, want)
+		}
+	}
+	if got := toolNames(t, w, ChatsToken); slices.Contains(got, "contacts_list") || !slices.Contains(got, "find") {
+		t.Errorf("tools of a caller with the chats scope only: %v", got)
 	}
 }
 
-func TestAnAgentRunsAJobThroughTheTools(t *testing.T) {
+func TestAJobBelongsToTheCallerWhoStartedIt(t *testing.T) {
 	w := New(t)
 	s := connect(t, w, OwnerToken)
 	started, res := call(t, s, "research_start", w.Request())
@@ -106,14 +115,6 @@ func TestAnAgentRunsAJobThroughTheTools(t *testing.T) {
 	if n := len(w.Engine.Delivered()); n != 1 {
 		t.Errorf("deliveries = %d, want 1", n)
 	}
-}
-
-func TestAToolCallIsBoundToTheCallersGrant(t *testing.T) {
-	w := New(t)
-	owner := connect(t, w, OwnerToken)
-	started, _ := call(t, owner, "research_start", w.Request())
-	id, _ := started["id"].(string)
-	w.Drain()
 
 	other := connect(t, w, OtherToken)
 	for _, tool := range []string{"research_status", "research_result", "research_cancel"} {
@@ -130,11 +131,11 @@ func TestAToolCallIsBoundToTheCallersGrant(t *testing.T) {
 	if _, res := call(t, agent, "research_start", w.Request()); !res.IsError {
 		t.Errorf("an agent without the join scope started a joining job")
 	}
-	result, res := call(t, agent, "research_result", map[string]any{"job_id": id})
+	result, res = call(t, agent, "research_result", map[string]any{"job_id": id})
 	if res.IsError || strings.Contains(text(res), "Aria 2.1") {
 		t.Errorf("result for the agent: error=%v %s", res.IsError, text(res))
 	}
-	if found, _ := result["findings"].([]any); len(found) != 5 {
+	if found, _ = result["findings"].([]any); len(found) != 5 {
 		t.Errorf("the agent sees %d findings, want the 5 links", len(found))
 	}
 }

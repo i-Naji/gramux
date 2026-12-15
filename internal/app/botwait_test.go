@@ -422,80 +422,6 @@ func TestJoiningNeedsTheScopeTheAccountAndTheSource(t *testing.T) {
 	}
 }
 
-// With the account's updates to go by, a wait ends soon after the bot acts
-// and the chat is read when something happened, not every second.
-func TestAWaitForABotGoesByItsChanges(t *testing.T) {
-	w, _ := botWorld(t)
-	w.svc.Pause = nil // real time
-	first, err := w.svc.BotSend(ctx, talker, "U1", shop, app.BotSend{Start: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	a := engine.Account{Tenant: "T1", User: "U1"}
-	go func() {
-		time.Sleep(1500 * time.Millisecond)
-		w.eng.BotChat(a).Send(424242, "hello") // the bot answers this one
-		w.eng.BotChanged()
-	}()
-	reads := w.eng.Calls["bot_messages:"+shop]
-	began := time.Now()
-	view, err := w.svc.BotRead(ctx, talker, "U1", shop, app.BotReadOptions{AfterID: first.LastID, WaitSeconds: 8})
-	if err != nil || len(view.Messages) == 0 {
-		t.Fatalf("wait: %+v %v", view, err)
-	}
-	if took := time.Since(began); took < 1500*time.Millisecond || took > 3*time.Second {
-		t.Errorf("the wait took %s, the bot acted after 1.5 s", took)
-	}
-	if n := w.eng.Calls["bot_messages:"+shop] - reads; n != 2 {
-		t.Errorf("the chat was read %d times, want before the wait and after the change", n)
-	}
-}
-
-// A wait with no change ends on time, with a last look.
-func TestAWaitForAQuietBotEndsOnTime(t *testing.T) {
-	w, _ := botWorld(t)
-	w.svc.Pause = nil
-	first, err := w.svc.BotSend(ctx, talker, "U1", shop, app.BotSend{Start: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	reads := w.eng.Calls["bot_messages:"+shop]
-	began := time.Now()
-	view, err := w.svc.BotRead(ctx, talker, "U1", shop, app.BotReadOptions{AfterID: first.LastID, WaitSeconds: 1})
-	if took := time.Since(began); err != nil || len(view.Messages) != 0 || took < time.Second || took > 2*time.Second {
-		t.Errorf("a quiet wait: %+v %v after %s", view, err, took)
-	}
-	if n := w.eng.Calls["bot_messages:"+shop] - reads; n != 2 {
-		t.Errorf("the chat was read %d times, want 2", n)
-	}
-}
-
-// A bot often edits one message and then sends another. The chat is read a
-// moment after the first sign, so the caller gets both.
-func TestAWaitLetsTheBotFinish(t *testing.T) {
-	w, _ := botWorld(t)
-	w.svc.Pause = nil
-	first, err := w.svc.BotSend(ctx, talker, "U1", shop, app.BotSend{Start: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	a := engine.Account{Tenant: "T1", User: "U1"}
-	go func() {
-		time.Sleep(100 * time.Millisecond)
-		w.eng.BotChanged() // the edit; what follows brings no news of its own
-		time.Sleep(50 * time.Millisecond)
-		w.eng.BotChat(a).Send(424243, "hello")
-	}()
-	began := time.Now()
-	view, err := w.svc.BotRead(ctx, talker, "U1", shop, app.BotReadOptions{AfterID: first.LastID, WaitSeconds: 6})
-	if err != nil || len(view.Messages) == 0 {
-		t.Fatalf("wait: %+v %v", view, err)
-	}
-	if took := time.Since(began); took > 3*time.Second {
-		t.Errorf("the message that came right after the change was seen only after %s", took)
-	}
-}
-
 // Telegram's word on a press ends the wait for it at once, also when the
 // chat shows no change.
 func TestAPressGoesOnWhenTelegramAnswers(t *testing.T) {
@@ -545,5 +471,52 @@ func TestAPressThatPanicsIsAnUnknownOutcome(t *testing.T) {
 	})
 	if !strings.Contains(log.String(), "private words") || !strings.Contains(log.String(), "botwait_test.go") {
 		t.Errorf("the log has no panic with its stack:\n%s", log.String())
+	}
+}
+
+// With the account's updates to go by, a wait ends soon after the bot acts,
+// and the chat is read when something happened, not every second.
+func TestAWaitForABotGoesByItsChanges(t *testing.T) {
+	a := engine.Account{Tenant: "T1", User: "U1"}
+	for name, c := range map[string]struct {
+		act         func(*world)
+		wait        int
+		answered    bool
+		least, most time.Duration
+	}{
+		"an answer": {func(w *world) {
+			time.Sleep(1500 * time.Millisecond)
+			w.eng.BotChat(a).Send(424242, "hello") // the bot answers this one
+			w.eng.BotChanged()
+		}, 8, true, 1500 * time.Millisecond, 3 * time.Second},
+		// A bot often edits one message and then sends another: the chat is
+		// read a moment after the first sign, so the caller gets both.
+		"an edit, then an answer": {func(w *world) {
+			time.Sleep(100 * time.Millisecond)
+			w.eng.BotChanged() // what follows brings no news of its own
+			time.Sleep(50 * time.Millisecond)
+			w.eng.BotChat(a).Send(424243, "hello")
+		}, 6, true, 0, 3 * time.Second},
+		"nothing": {func(*world) {}, 1, false, time.Second, 2 * time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w, _ := botWorld(t)
+			w.svc.Pause = nil // real time
+			first, err := w.svc.BotSend(ctx, talker, "U1", shop, app.BotSend{Start: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			reads := w.eng.CallCounts()["bot_messages:"+shop]
+			began := time.Now()
+			go c.act(w)
+			view, err := w.svc.BotRead(ctx, talker, "U1", shop, app.BotReadOptions{AfterID: first.LastID, WaitSeconds: c.wait})
+			if took := time.Since(began); err != nil || len(view.Messages) > 0 != c.answered || took < c.least || took > c.most {
+				t.Errorf("%+v %v after %s", view, err, took)
+			}
+			if n := w.eng.CallCounts()["bot_messages:"+shop] - reads; n != 2 {
+				t.Errorf("the chat was read %d times, want before and after the wait", n)
+			}
+		})
 	}
 }

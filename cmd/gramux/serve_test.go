@@ -404,8 +404,8 @@ func TestAStartThatFailsLetsGoOfTheDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.Webhooks = []config.Webhook{{Name: "h", URL: "https://example.org", SecretFile: "/nowhere", Account: "U1"}}
-	if _, err := build(t.Context(), cfg, func(string) string { return "" }, nil); err == nil {
-		t.Fatal("it started")
+	if _, err := build(t.Context(), cfg, func(string) string { return "" }, nil); err == nil || !strings.Contains(err.Error(), "secret_file") {
+		t.Fatalf("a webhook without its secret: %v", err)
 	}
 	cfg.Webhooks = nil
 	inst, err := build(t.Context(), cfg, func(string) string { return "" }, nil)

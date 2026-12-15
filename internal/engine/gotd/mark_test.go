@@ -19,26 +19,17 @@ func chatOf(t *testing.T, page engine.ChatPage, id string) engine.Chat {
 	return engine.Chat{}
 }
 
-// The list says where the account stopped reading each chat.
-func TestTheListSaysWhereReadingStopped(t *testing.T) {
-	l := lane(t, filepath.Join(t.TempDir(), "svc.db"))
-	page, err := l.Engine.Chats(ctx, t1, engine.ChatQuery{Archived: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	alice := chatOf(t, page, "user:501")
-	if alice.Unread != 2 || alice.LastReadID != alice.LastMessageID-2 {
-		t.Errorf("Alice: unread %d, last read %d, last message %d", alice.Unread, alice.LastReadID, alice.LastMessageID)
-	}
-}
-
 // Marking as read goes to Telegram and shows in the list at once; marking
 // part of a chat as read has the chat's count read again.
 func TestAChatIsMarkedAsRead(t *testing.T) {
 	l := lane(t, filepath.Join(t.TempDir(), "svc.db"))
 	srv := l.Servers[t1]
-	if _, err := l.Engine.Chats(ctx, t1, engine.ChatQuery{}); err != nil {
+	page, err := l.Engine.Chats(ctx, t1, engine.ChatQuery{Archived: true})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if alice := chatOf(t, page, "user:501"); alice.Unread != 2 || alice.LastReadID != alice.LastMessageID-2 {
+		t.Errorf("the list before: %+v", alice)
 	}
 	loads := srv.Calls()["dialogs"]
 	if err := l.Engine.MarkRead(ctx, t1, "user:501", 0); err != nil {
@@ -47,7 +38,7 @@ func TestAChatIsMarkedAsRead(t *testing.T) {
 	if n := srv.Unread("user:501"); n != 0 {
 		t.Errorf("Telegram still counts %d unread for Alice", n)
 	}
-	page, err := l.Engine.Chats(ctx, t1, engine.ChatQuery{Archived: true})
+	page, err = l.Engine.Chats(ctx, t1, engine.ChatQuery{Archived: true})
 	if err != nil {
 		t.Fatal(err)
 	}

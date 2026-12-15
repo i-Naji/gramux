@@ -44,7 +44,7 @@ func create(t *testing.T, s *jobs.Store, n jobs.New) jobs.Job {
 	return j
 }
 
-func TestTheSameKeyAndRequestReturnTheSameJob(t *testing.T) {
+func TestAKeyStandsForOneRequestOfItsAccount(t *testing.T) {
 	s, _, _ := open(t)
 	first, created, err := s.Create(ctx, newJob("T1", "U1", "k1", `{"q":1}`))
 	if err != nil || !created || first.ID == "" || first.State != jobs.Queued {
@@ -54,22 +54,11 @@ func TestTheSameKeyAndRequestReturnTheSameJob(t *testing.T) {
 	if err != nil || created || again.ID != first.ID {
 		t.Fatalf("again: %+v created=%v err=%v, want job %s", again, created, err, first.ID)
 	}
-}
-
-func TestAKeyReusedForADifferentRequestIsRefused(t *testing.T) {
-	s, _, _ := open(t)
-	create(t, s, newJob("T1", "U1", "k1", `{"q":1}`))
 	if _, _, err := s.Create(ctx, newJob("T1", "U1", "k1", `{"q":2}`)); !errors.Is(err, jobs.ErrKeyReused) {
-		t.Fatalf("err = %v, want ErrKeyReused", err)
+		t.Errorf("the key with another request: %v, want ErrKeyReused", err)
 	}
-}
-
-func TestAKeyIsScopedToItsAccount(t *testing.T) {
-	s, _, _ := open(t)
-	a := create(t, s, newJob("T1", "U1", "k1", `{"q":1}`))
-	b := create(t, s, newJob("T2", "U2", "k1", `{"q":1}`))
-	if a.ID == b.ID {
-		t.Fatal("two tenants were given the same job")
+	if other := create(t, s, newJob("T2", "U2", "k1", `{"q":1}`)); other.ID == first.ID {
+		t.Error("two tenants were given the same job")
 	}
 }
 
@@ -87,22 +76,16 @@ func TestAJobIsInvisibleToAnotherTenant(t *testing.T) {
 	}
 }
 
-func TestAClaimedJobIsNotClaimedTwice(t *testing.T) {
-	s, _, _ := open(t)
-	j := create(t, s, newJob("T1", "U1", "k1", `{}`))
-	c, err := s.Claim(ctx, "w1", time.Minute)
-	if err != nil || c == nil || c.Job.ID != j.ID || c.Job.State != jobs.Running {
-		t.Fatalf("claim: %+v %v", c, err)
-	}
-	if again, err := s.Claim(ctx, "w2", time.Minute); err != nil || again != nil {
-		t.Fatalf("second claim: %+v %v", again, err)
-	}
-}
-
 func TestAnExpiredLeaseIsTakenOverAndTheOldHolderIsFencedOut(t *testing.T) {
 	s, clk, _ := open(t)
 	create(t, s, newJob("T1", "U1", "k1", `{}`))
-	old, _ := s.Claim(ctx, "w1", time.Minute)
+	old, err := s.Claim(ctx, "w1", time.Minute)
+	if err != nil || old == nil || old.Job.State != jobs.Running {
+		t.Fatalf("claim: %+v %v", old, err)
+	}
+	if again, err := s.Claim(ctx, "w2", time.Minute); err != nil || again != nil {
+		t.Fatalf("a second claim: %+v %v", again, err)
+	}
 	clk.Add(2 * time.Minute)
 	fresh, err := s.Claim(ctx, "w2", time.Minute)
 	if err != nil || fresh == nil {

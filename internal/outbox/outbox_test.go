@@ -109,21 +109,14 @@ func TestALostAcknowledgementIsRetriedWithTheSameIdentifierAfterRestart(t *testi
 	if s.calls != 2 {
 		t.Fatalf("a settled part was sent again: %d calls", s.calls)
 	}
-}
 
-func TestAStoredIdentifierAloneIsNotProofOfDelivery(t *testing.T) {
-	o, path, c := open(t)
-	s := &sink{applied: map[int64]int{}, drop: true}
-	if out := deliver(t, o, s, t1, "job-1/part-1"); out.State != Uncertain {
-		t.Fatalf("dropped request reported as %+v", out)
+	// An identifier on disk is no proof of delivery: when the request itself
+	// was lost, asking again delivers it.
+	s = &sink{applied: map[int64]int{}, drop: true}
+	if out := deliver(t, o, s, t1, "job-2/part-1"); out.State != Uncertain || len(s.applied) != 0 {
+		t.Fatalf("a dropped request: %+v, sink %d", out, len(s.applied))
 	}
-	if len(s.applied) != 0 {
-		t.Fatal("precondition: the request should not have been applied")
-	}
-	// The identifier is on disk and nothing was delivered. Only asking the
-	// server again settles it.
-	out := deliver(t, reopen(t, path, c), s, t1, "job-1/part-1")
-	if out.State != Sent || len(s.applied) != 1 {
+	if out := deliver(t, reopen(t, path, c), s, t1, "job-2/part-1"); out.State != Sent || len(s.applied) != 1 {
 		t.Fatalf("after retry: %+v, sink %d", out, len(s.applied))
 	}
 }

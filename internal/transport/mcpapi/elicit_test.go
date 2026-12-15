@@ -61,18 +61,6 @@ func TestThePersonApprovesInTheirOwnClient(t *testing.T) {
 	}
 }
 
-func TestWithoutElicitTheClientIsNotAsked(t *testing.T) {
-	w := gatedWorld(t, false)
-	asked := 0
-	s := sessionClient(t, w, func() *mcp.ElicitResult {
-		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"approve": true}}
-	}, &asked)
-	got, _ := call(t, s, "send", map[string]any{"chat": "user:502", "text": "see you at six"})
-	if asked != 0 || got["state"] != "pending_approval" {
-		t.Errorf("asked %d: %v", asked, got)
-	}
-}
-
 // Who may approve in the client can change while the service runs.
 func TestAnAccessThatMayApproveNowIsAskedInItsNextSession(t *testing.T) {
 	w := gatedWorld(t, false)
@@ -80,8 +68,8 @@ func TestAnAccessThatMayApproveNowIsAskedInItsNextSession(t *testing.T) {
 	yes := func() *mcp.ElicitResult {
 		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"approve": true}}
 	}
-	if got, _ := call(t, sessionClient(t, w, yes, &asked), "send", map[string]any{"chat": "user:502", "text": "see you at six"}); got["state"] != "pending_approval" {
-		t.Fatalf("before: %v", got)
+	if got, _ := call(t, sessionClient(t, w, yes, &asked), "send", map[string]any{"chat": "user:502", "text": "see you at six"}); got["state"] != "pending_approval" || asked != 0 {
+		t.Fatalf("before: asked %d, %v", asked, got)
 	}
 	w.Service.ApprovalsByClient = func(policy.Principal) bool { return true }
 	if got, _ := call(t, sessionClient(t, w, yes, &asked), "send", map[string]any{"chat": "user:502", "text": "see you at six, again"}); got["state"] != "done" || asked != 1 {

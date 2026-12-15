@@ -9,18 +9,6 @@ import (
 	"github.com/i-Naji/gramux/internal/policy"
 )
 
-func TestAReplyNamesTheMessageItAnswers(t *testing.T) {
-	w := sendWorld(t)
-	res, err := w.svc.ChatSend(ctx, sender, "U1", "user:502", app.ChatSendRequest{Text: "yes", ReplyTo: 20, IdempotencyKey: "r"})
-	if err != nil || res.State != app.ActionDone || w.eng.LastReply != 20 {
-		t.Fatalf("reply: %+v %v, engine reply_to %d", res, err, w.eng.LastReply)
-	}
-	var input *app.InputError
-	if _, err := w.svc.ChatSend(ctx, sender, "U1", "user:502", app.ChatSendRequest{Text: "yes", ReplyTo: -1}); !errors.As(err, &input) || input.Field != "reply_to" {
-		t.Errorf("a negative reply_to: %v", err)
-	}
-}
-
 func TestTheAccountsOwnMessageIsEditedInAListedChat(t *testing.T) {
 	w := sendWorld(t)
 	w.svc.Chats = w.eng

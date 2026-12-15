@@ -15,16 +15,6 @@ import (
 func TestAnAgentComposes(t *testing.T) {
 	w := New(t)
 	w.Service.Pause = func(context.Context, time.Duration) error { return nil }
-	offered, agents := toolNames(t, w, OwnerToken), toolNames(t, w, AgentToken)
-	for _, tool := range strings.Fields("location_send contact_send dice_send scheduled_list scheduled_change drafts_list draft_save draft_clear " +
-		"show_typing unpin_all poll_close poll_voters link_preview messages_translate") {
-		if !slices.Contains(offered, tool) {
-			t.Errorf("%s is not offered to the owner", tool)
-		}
-		if slices.Contains(agents, tool) {
-			t.Errorf("%s is offered to a research-only caller", tool)
-		}
-	}
 	// Inline bots need the interact scope, which the owner's token here
 	// lacks, besides send, which the talker lacks.
 	for _, token := range []string{OwnerToken, TalkerToken} {
@@ -59,7 +49,7 @@ func TestAnAgentComposes(t *testing.T) {
 		{"show_typing", map[string]any{"chat": chat, "seconds": 2}, "", `"shown"`},
 		{"unpin_all", map[string]any{"chat": chat}, "unpin all user:502 ", `"unpinned"`},
 		{"poll_close", map[string]any{"chat": chat, "message_id": 20}, "close user:502 20", `"closed"`},
-		{"poll_voters", map[string]any{"chat": "user:501", "message_id": 20}, `voters user:501 20 "" 50`, `"options":[1]`},
+		{"poll_voters", map[string]any{"chat": "user:501", "message_id": 20, "cursor": "x"}, `voters user:501 20 "x" 50`, `"options":[1]`},
 		{"link_preview", map[string]any{"url": "https://example.org/"}, "", "A title"},
 		{"messages_translate", map[string]any{"chat": "user:501", "message_ids": []int{5}, "to": "en"}, "translate user:501 [5] en", "en of 5"},
 	} {

@@ -56,25 +56,16 @@ func TestSetupFixtureNonInteractiveWritesAPrivateReadOnlyInstance(t *testing.T) 
 			t.Errorf("token %s leaked", name)
 		}
 	}
-}
 
-func TestSetupRerunReusesWithoutRewriting(t *testing.T) {
-	w := newWorld(t)
-	w.must("setup", "--listen", "127.0.0.1:0", "--fixture", "--non-interactive", "--config", w.cfg)
-	before := fileText(t, w.cfg)
+	// The same again changes nothing.
 	tok := fileText(t, w.tokenFile("agent"))
 	fi, _ := os.Stat(w.cfg)
-
-	out := w.must("setup", "--fixture", "--non-interactive", "--config", w.cfg)
-	contains(t, out, "agent (unchanged)", "is already as planned")
-	if fileText(t, w.cfg) != before || fileText(t, w.tokenFile("agent")) != tok {
-		t.Error("a no-op rerun changed files")
+	contains(t, w.must("setup", "--fixture", "--non-interactive", "--config", w.cfg), "agent (unchanged)", "is already as planned")
+	if fileText(t, w.cfg) != raw || fileText(t, w.tokenFile("agent")) != tok {
+		t.Error("a second setup changed files")
 	}
-	if fi2, _ := os.Stat(w.cfg); !fi2.ModTime().Equal(fi.ModTime()) {
-		t.Error("a no-op rerun rewrote the configuration")
-	}
-	if b := backups(t, w.cfg); len(b) != 0 {
-		t.Errorf("backups after a no-op: %v", b)
+	if fi2, _ := os.Stat(w.cfg); !fi2.ModTime().Equal(fi.ModTime()) || len(backups(t, w.cfg)) != 0 {
+		t.Error("a second setup rewrote the configuration")
 	}
 }
 

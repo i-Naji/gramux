@@ -213,3 +213,19 @@ func TestAnUploadThatPanicsSendsNothing(t *testing.T) {
 		t.Errorf("send: %v", err)
 	}
 }
+
+func TestUploadsFollowTheAccountsLimit(t *testing.T) {
+	w, folder := fileSendWorld(t)
+	w.svc.Chats = w.eng
+	if err := os.WriteFile(filepath.Join(folder, "four.bin"), []byte("1234"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.eng.Limits.Upload = 3
+	if _, err := w.svc.ChatSendFile(ctx, filer, "U1", "user:502", app.FileSendRequest{Path: "owner/four.bin"}); app.Code(err) != "file_too_large" {
+		t.Errorf("over the account's limit: %v", err)
+	}
+	w.eng.Limits.Upload = 4
+	if _, err := w.svc.ChatSendFile(ctx, filer, "U1", "user:502", app.FileSendRequest{Path: "owner/four.bin"}); err != nil {
+		t.Errorf("at the account's limit: %v", err)
+	}
+}

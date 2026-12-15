@@ -145,16 +145,6 @@ func TestOnlyTheListedChatsWaitAndCardsCannotBeForged(t *testing.T) {
 	}
 }
 
-func TestAnAgentCannotSendApprovalButtons(t *testing.T) {
-	w, _ := botWriterWorld(t)
-	_, err := w.svc.ChatSend(ctx, botAgent, "U1", "user:42", app.ChatSendRequest{Text: "x", IdempotencyKey: "f1",
-		Buttons: [][]engine.OutButton{{{Text: "✅ Approve", Data: "apv:y:abc:def"}}}})
-	var input *app.InputError
-	if !errors.As(err, &input) {
-		t.Errorf("a forged approval button: %v", err)
-	}
-}
-
 func TestAFloodWaitAfterApprovalFailsCleanlyAndAStuckApprovalIsClosed(t *testing.T) {
 	w, f, g := approvalWorld(t)
 	res, _ := w.svc.ChatSend(w.as(g), g, "U1", "user:502", app.ChatSendRequest{Text: "busy", IdempotencyKey: "fl1"})

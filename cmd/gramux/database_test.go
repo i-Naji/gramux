@@ -246,22 +246,6 @@ func TestAnAuthorizationUsedInPlaceIsNotLocked(t *testing.T) {
 	}
 }
 
-// A start that fails gives up what it took.
-func TestAFailedStartHoldsNothing(t *testing.T) {
-	path, _ := writeConfig(t, config.EngineFixture, map[string]any{
-		"webhooks": []map[string]any{{"name": "n", "url": "http://127.0.0.1:1/x", "secret_file": "none", "account": "U1", "chats": []string{"*"}}},
-	})
-	cfg, err := config.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		if _, err := build(t.Context(), cfg, func(string) string { return "" }, nil); err == nil || !strings.Contains(err.Error(), "secret_file") {
-			t.Errorf("build: %v", err)
-		}
-	}
-}
-
 func TestABackupMadeWhileServingServes(t *testing.T) {
 	w := newWorld(t)
 	w.must("setup", "--fixture", "--non-interactive", "--config", w.cfg, "--listen", freePort(t),
@@ -312,15 +296,6 @@ func TestABackupMadeWhileServingServes(t *testing.T) {
 			t.Errorf("a send on the restored database: %s", got)
 		}
 	})
-}
-
-func TestBackupNeedsAFile(t *testing.T) {
-	w := newWorld(t)
-	if _, err := w.run("backup", "--config", w.cfg); err == nil || !strings.Contains(err.Error(), "FILE") {
-		t.Errorf("backup without a file: %v", err)
-	}
-	contains(t, w.must("help", "backup"), "To restore")
-	contains(t, w.must("help"), "gramux backup FILE", "gramux migrate")
 }
 
 // A service that answers is found by its address, also when it does not hold

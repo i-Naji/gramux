@@ -23,16 +23,19 @@ func TestGotdAdapterSatisfiesTheEngineContract(t *testing.T) {
 		t.Cleanup(lane.Close)
 		return lane.Engine
 	})
-}
-
-func TestGotdAdapterTalksToTheScriptedBot(t *testing.T) {
-	l := lane(t, filepath.Join(t.TempDir(), "svc.db"))
-	t2 := engine.Account{Tenant: "T2", User: "U2"}
-	enginetest.RunBotChat(t, l.Engine, t1, t2)
-	// Telegram limits how often a name may be resolved: once is enough.
-	if n := l.Servers[t1].Calls()["resolve_bot"]; n != 1 {
-		t.Errorf("the bot's name was resolved %d times, want 1", n)
-	}
+	t.Run("pages of a chat", func(t *testing.T) {
+		l, srv := listedLane(t)
+		srv.GiveHistory(501, 8)
+		enginetest.RunHistory(t, l.Engine, t1, "user:501")
+	})
+	t.Run("a bot", func(t *testing.T) {
+		l := lane(t, filepath.Join(t.TempDir(), "svc.db"))
+		enginetest.RunBotChat(t, l.Engine, t1, engine.Account{Tenant: "T2", User: "U2"})
+		// Telegram limits how often a name may be resolved: once is enough.
+		if n := l.Servers[t1].Calls()["resolve_bot"]; n != 1 {
+			t.Errorf("the bot's name was resolved %d times, want 1", n)
+		}
+	})
 }
 
 // A press reaches the bot even when the bot does not answer in time. That is
@@ -163,10 +166,4 @@ func TestAButtonOfAnApprovalCardIsNotPressed(t *testing.T) {
 	if n := srv.Calls()["bot_callback"]; n != 0 {
 		t.Errorf("%d presses reached the bot", n)
 	}
-}
-
-func TestHistoryConformance(t *testing.T) {
-	l, srv := listedLane(t)
-	srv.GiveHistory(501, 8)
-	enginetest.RunHistory(t, l.Engine, t1, "user:501")
 }

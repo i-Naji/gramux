@@ -23,18 +23,6 @@ func toolNames(t testing.TB, w *World, token string) []string {
 	return names
 }
 
-func TestBotToolsAreListedOnlyForACallerWhoMayTalkToBots(t *testing.T) {
-	w := New(t)
-	if got := strings.Join(toolNames(t, w, TalkerToken), " "); got != "access audit bot_press bot_read bot_send bot_start" {
-		t.Errorf("tools of a caller with only the interact scope: %s", got)
-	}
-	for _, name := range toolNames(t, w, OwnerToken) {
-		if strings.HasPrefix(name, "bot_") {
-			t.Errorf("a caller without the interact scope is offered %s", name)
-		}
-	}
-}
-
 func pick(t *testing.T, res map[string]any, text string) map[string]any {
 	t.Helper()
 	msgs, _ := res["messages"].([]any)

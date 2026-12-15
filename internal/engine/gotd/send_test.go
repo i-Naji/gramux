@@ -36,26 +36,14 @@ func TestAMessageIsSentToAChatOfTheListOnce(t *testing.T) {
 	if _, err := l.Engine.SendTo(ctx, t1, "chat:601", 78, "hello family", engine.SendOptions{}); err != nil || srv.LastText(601) != "hello family" {
 		t.Errorf("a group: %v", err)
 	}
+	asked := srv.Say(502, "dinner?")
+	if id, err := l.Engine.SendTo(ctx, t1, "user:502", 81, "yes", engine.SendOptions{ReplyTo: asked}); err != nil || srv.ReplyOf(id) != asked {
+		t.Errorf("a reply: %v, answers message %d, want %d", err, srv.ReplyOf(id), asked)
+	}
 	for _, id := range []string{"user:999", "chat:999"} {
 		if _, err := l.Engine.SendTo(ctx, t1, id, 79, "who are you", engine.SendOptions{}); !errors.Is(err, engine.ErrNotFound) {
 			t.Errorf("%s, not in the list: %v", id, err)
 		}
-	}
-}
-
-func TestAReplyNamesTheMessageItAnswers(t *testing.T) {
-	l := lane(t, filepath.Join(t.TempDir(), "svc.db"))
-	srv := l.Servers[t1]
-	if _, err := l.Engine.Chats(ctx, t1, engine.ChatQuery{}); err != nil {
-		t.Fatal(err)
-	}
-	asked := srv.Say(502, "dinner?")
-	id, err := l.Engine.SendTo(ctx, t1, "user:502", 81, "yes", engine.SendOptions{ReplyTo: asked})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := srv.ReplyOf(id); got != asked {
-		t.Errorf("the reply answers message %d, want %d", got, asked)
 	}
 }
 

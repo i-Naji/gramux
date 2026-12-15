@@ -212,32 +212,6 @@ func TestLoginIsOnlyForAccountsThisInstanceRuns(t *testing.T) {
 	}
 }
 
-// When the owner ends the session from another device, Telegram answers 401
-// from then on. The connection must end, so the account reads as not
-// connected and a new code can be asked for.
-func TestARevokedSessionEndsTheConnection(t *testing.T) {
-	r := serve(t, true)
-	testkit.Eventually(t, "the account became usable", r.usable)
-	r.conn.mu.Lock()
-	r.conn.revoked = true
-	r.conn.mu.Unlock()
-	if _, err := r.live.Engine.History(ctx, t1, "@a_channel", ""); !errors.Is(err, engine.ErrNotAuthorized) {
-		t.Fatalf("a call on a revoked session: %v, want ErrNotAuthorized", err)
-	}
-	select {
-	case err := <-r.done:
-		if !errors.Is(err, engine.ErrNotAuthorized) {
-			t.Errorf("the connection ended with %v", err)
-		}
-		r.done <- nil
-	case <-time.After(5 * time.Second):
-		t.Fatal("the connection stayed up on a revoked session")
-	}
-	if st, _ := r.live.LoginStatus(ctx, t1); st.State == engine.LoginDone {
-		t.Errorf("login status after the session was revoked: %+v", st)
-	}
-}
-
 // The live connection's calls pass the account's guard: a long flood wait is
 // said at once and Telegram is not asked again while it lasts.
 func TestALiveConnectionPacesItsCalls(t *testing.T) {
@@ -256,22 +230,40 @@ func TestALiveConnectionPacesItsCalls(t *testing.T) {
 	}
 }
 
-// A session Telegram ended for another reason than a 401 ends the
-// connection too: the same key used from two places.
-func TestADuplicatedKeyEndsTheConnection(t *testing.T) {
-	r := serve(t, true)
-	testkit.Eventually(t, "the account became usable", r.usable)
-	r.lane.Servers[t1].Fault(tg.MessagesGetHistoryRequestTypeID, tgerr.New(406, "AUTH_KEY_DUPLICATED"), 1)
-	if _, err := r.live.Engine.History(ctx, t1, "@a_channel", ""); !errors.Is(err, engine.ErrNotAuthorized) {
-		t.Fatalf("a call with a duplicated key: %v", err)
-	}
-	select {
-	case err := <-r.done:
-		if !errors.Is(err, engine.ErrNotAuthorized) {
-			t.Errorf("the connection ended with %v", err)
-		}
-		r.done <- nil
-	case <-time.After(5 * time.Second):
-		t.Fatal("the connection stayed up")
+// Telegram ends a session with a 401 when the owner does it from another
+// device, and with a 406 when one key is used from two places. The connection
+// must end, so that the account reads as not connected and a new code can be
+// asked for.
+func TestASessionThatTelegramEndedEndsTheConnection(t *testing.T) {
+	for name, end := range map[string]func(*liveRig){
+		"revoked": func(r *liveRig) {
+			r.conn.mu.Lock()
+			defer r.conn.mu.Unlock()
+			r.conn.revoked = true
+		},
+		"used twice": func(r *liveRig) {
+			r.lane.Servers[t1].Fault(tg.MessagesGetHistoryRequestTypeID, tgerr.New(406, "AUTH_KEY_DUPLICATED"), 1)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := serve(t, true)
+			testkit.Eventually(t, "the account became usable", r.usable)
+			end(r)
+			if _, err := r.live.Engine.History(ctx, t1, "@a_channel", ""); !errors.Is(err, engine.ErrNotAuthorized) {
+				t.Fatalf("a call: %v, want ErrNotAuthorized", err)
+			}
+			select {
+			case err := <-r.done:
+				if !errors.Is(err, engine.ErrNotAuthorized) {
+					t.Errorf("the connection ended with %v", err)
+				}
+				r.done <- nil
+			case <-time.After(5 * time.Second):
+				t.Fatal("the connection stayed up")
+			}
+			if st, _ := r.live.LoginStatus(ctx, t1); st.State == engine.LoginDone {
+				t.Errorf("login status afterwards: %+v", st)
+			}
+		})
 	}
 }

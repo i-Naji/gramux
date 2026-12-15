@@ -110,14 +110,6 @@ func TestHookDecisions(t *testing.T) {
 	}
 }
 
-func TestHookSecrets(t *testing.T) {
-	for _, value := range []string{"--password abc", "--token=abc", "MY_KEY=abc", "TOKEN=abc", "SECRET_VALUE=abc", "DB_PASSWORD=abc", "Authorization: Bearer abc", "-----BEGIN RSA PRIVATE KEY-----", "gmx_abc", "sk-abc", "ghp_abc", "github_pat_abc", "AKIAEXAMPLE", "xoxb-abc"} {
-		if !hookSecret.MatchString(value) {
-			t.Errorf("missed %q", value)
-		}
-	}
-}
-
 func hookWorld(t *testing.T) *world {
 	w := newWorld(t)
 	w.env[configfile.EnvConfig] = w.cfg
@@ -393,6 +385,28 @@ func TestSetupOffersHook(t *testing.T) {
 			contains(t, data, "exec '"+w.exe+"' hook codex --config '"+w.cfg+"'")
 		} else if !strings.Contains(c.hookSummary(w.cfg), "no clients") {
 			t.Fatal(c.hookSummary(w.cfg))
+		}
+	}
+}
+
+// The filter holds back values, and lets through code and commands that only
+// speak of keys and tokens.
+func TestWhatLooksLikeASecretIsHeldBack(t *testing.T) {
+	for _, s := range []string{
+		`curl --token abc123 x`, `tool --api-key=abc`, `API_KEY=abc123 make`, `export DB_PASSWORD="hunter22"`, `password: "hunter22"`,
+		`{"token":"abcdef123"}`, `{\"token\": \"abcdef123\"}`, `apiKey = 'abcdef123'`, `password: correcthorse`, `curl -H "Authorization: Bearer x"`,
+		`psql postgres://me:hunter2@db/x`, "-----BEGIN RSA PRIVATE KEY-----", "gmx_abc", "tgs_abc", "sk-abcdefgh", "ghp_abc", "github_pat_abc", "--password abc", "SECRET_VALUE=abc", "AKIAABCDEFGHIJKL", "xoxb-1",
+	} {
+		if !hookSecret.MatchString(s) {
+			t.Errorf("shown: %s", s)
+		}
+	}
+	for _, s := range []string{
+		`key := value`, `for key := range m {`, `token := next()`, `func token(key string) string {`, `TOKEN=$TOKEN make`, `git log --oneline`, `map[key]: value`,
+		`token: string`, `if token == "" {`, `key: val`, `the monkey: banana bread`, `grep -rn "password" docs`, `https://example.org:8080/a`, `go test -run TestToken ./...`,
+	} {
+		if hookSecret.MatchString(s) {
+			t.Errorf("held back: %s", s)
 		}
 	}
 }

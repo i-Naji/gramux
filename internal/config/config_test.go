@@ -114,7 +114,7 @@ func TestListeningBeyondThisHostMustBeAskedFor(t *testing.T) {
 
 func TestANewTokenMatchesItsHash(t *testing.T) {
 	token, hash, err := config.NewToken()
-	if err != nil || len(token) < 40 || hash != config.Hash(token) {
+	if err != nil || len(token) < 40 || !strings.HasPrefix(token, "gmx_") || hash != config.Hash(token) {
 		t.Fatalf("token %q hash %q err %v", token, hash, err)
 	}
 	other, _, _ := config.NewToken()

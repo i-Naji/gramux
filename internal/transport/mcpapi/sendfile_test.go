@@ -1,28 +1,12 @@
 package mcpapi_test
 
 import (
-	"encoding/base64"
-	"slices"
 	"testing"
 
 	"github.com/i-Naji/gramux/internal/app"
 	. "github.com/i-Naji/gramux/internal/transport/transporttest"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
-
-func TestAnAgentSendsAFile(t *testing.T) {
-	w := New(t)
-	if slices.Contains(toolNames(t, w, AgentToken), "file_send") {
-		t.Error("file_send is offered without the send scope")
-	}
-	s := connect(t, w, OwnerToken)
-	data := make([]byte, 1<<20) // larger than a plain tool call
-	out, res := call(t, s, "file_send", map[string]any{"account": "U1", "chat": "user:502",
-		"data": base64.StdEncoding.EncodeToString(data), "name": "a.bin", "idempotency_key": "a"})
-	if res.IsError || out["state"] != "done" || len(w.Engine.LastFile.Data) != len(data) {
-		t.Fatalf("file_send: %.300s", text(res))
-	}
-}
 
 func images(res *mcp.CallToolResult) []*mcp.ImageContent {
 	var out []*mcp.ImageContent

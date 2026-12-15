@@ -2,6 +2,7 @@ package config_test
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -68,28 +69,6 @@ func TestAnAccountMayUseAnAuthorizationInPlace(t *testing.T) {
 	}
 }
 
-func TestATokenThatReadsChatsListsThem(t *testing.T) {
-	body := strings.Replace(valid, `"scopes": ["research"], "sources": ["@a_channel"]}`,
-		`"scopes": ["research", "read"], "sources": ["@a_channel"], "read_chats": ["user:501", "chat:7"]}`, 1)
-	c, err := config.Load(write(t, body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if g, _ := config.GrantOf(c, "agent-secret"); len(g.ReadChats) != 2 || g.ReadChats[0] != "user:501" {
-		t.Errorf("read_chats: %+v", g.ReadChats)
-	}
-	for name, token := range map[string]string{
-		"read without a list": `"scopes": ["research", "read"], "sources": ["@a_channel"]}`,
-		"a list without read": `"scopes": ["research"], "sources": ["@a_channel"], "read_chats": ["user:1"]}`,
-		"an id that is no id": `"scopes": ["research", "read"], "sources": ["@a_channel"], "read_chats": ["alice"]}`,
-	} {
-		bad := strings.Replace(valid, `"scopes": ["research"], "sources": ["@a_channel"]}`, token, 1)
-		if _, err := config.Load(write(t, bad)); err == nil {
-			t.Errorf("%s: accepted", name)
-		}
-	}
-}
-
 // Without max_file_mb a file may be as large as Telegram allows the account.
 func TestDownloadsHaveAFolderAndAnOptionalSizeLimit(t *testing.T) {
 	path := write(t, valid)
@@ -108,61 +87,6 @@ func TestDownloadsHaveAFolderAndAnOptionalSizeLimit(t *testing.T) {
 	noList := strings.Replace(valid, `"scopes": ["research"], "sources": ["@a_channel"]}`, `"scopes": ["research", "files"], "sources": ["@a_channel"]}`, 1)
 	if _, err := config.Load(write(t, noList)); err == nil {
 		t.Error("the files scope without a read_chats list was accepted")
-	}
-}
-
-func TestATokenThatSendsListsItsChats(t *testing.T) {
-	ok := strings.Replace(valid, `"scopes": ["research"], "sources": ["@a_channel"]}`, `"scopes": ["research", "send"], "sources": ["@a_channel"], "send_to": ["user:5"]}`, 1)
-	c, err := config.Load(write(t, ok))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if g, _ := config.GrantOf(c, "agent-secret"); len(g.SendTo) != 1 || g.SendTo[0] != "user:5" {
-		t.Errorf("send_to: %+v", g.SendTo)
-	}
-	for name, token := range map[string]string{
-		"send without a list": `"scopes": ["research", "send"], "sources": ["@a_channel"]}`,
-		"a list without send": `"scopes": ["research"], "sources": ["@a_channel"], "send_to": ["user:5"]}`,
-		"any chat":            `"scopes": ["research", "send"], "sources": ["@a_channel"], "send_to": ["*"]}`,
-		"an id that is no id": `"scopes": ["research", "send"], "sources": ["@a_channel"], "send_to": ["bob"]}`,
-	} {
-		bad := strings.Replace(valid, `"scopes": ["research"], "sources": ["@a_channel"]}`, token, 1)
-		if _, err := config.Load(write(t, bad)); err == nil {
-			t.Errorf("%s: accepted", name)
-		}
-	}
-}
-
-// Each scope that acts on chats needs the list it acts on.
-func TestChatScopesNeedTheirLists(t *testing.T) {
-	for _, c := range []struct {
-		scope, list string
-	}{
-		{"mark", `"read_chats": ["user:5"]`},
-		{"delete", `"send_to": ["user:5"]`},
-		{"organize", `"read_chats": ["user:5"]`},
-	} {
-		with := strings.Replace(valid, `"scopes": ["research"], "sources": ["@a_channel"]}`,
-			`"scopes": ["research", "read", "send", "`+c.scope+`"], "sources": ["@a_channel"], "read_chats": ["user:5"], "send_to": ["user:5"]}`, 1)
-		if _, err := config.Load(write(t, with)); err != nil {
-			t.Errorf("%s with its list: %v", c.scope, err)
-		}
-		without := strings.Replace(valid, `"scopes": ["research"], "sources": ["@a_channel"]}`,
-			`"scopes": ["research", "`+c.scope+`"], "sources": ["@a_channel"]}`, 1)
-		if _, err := config.Load(write(t, without)); err == nil {
-			t.Errorf("%s without %s was accepted", c.scope, c.list)
-		}
-	}
-}
-
-func TestTheContactsScopeNeedsNoList(t *testing.T) {
-	with := strings.Replace(valid, `"scopes": ["research"], "sources": ["@a_channel"]}`, `"scopes": ["research", "contacts"], "sources": ["@a_channel"]}`, 1)
-	c, err := config.Load(write(t, with))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if g, _ := config.GrantOf(c, "agent-secret"); !g.Can("contacts") {
-		t.Errorf("the grant: %+v", g)
 	}
 }
 
@@ -188,6 +112,40 @@ func TestMetricsListenMustBeALoopbackAddress(t *testing.T) {
 		doc := strings.Replace(valid, `"engine": "gotd",`, `"engine": "gotd", "metrics_listen": "`+addr+`",`, 1)
 		if _, err := config.Load(write(t, doc)); (err == nil) != ok {
 			t.Errorf("metrics_listen %q: error %v, want accepted %v", addr, err, ok)
+		}
+	}
+}
+
+// A scope over chats needs the list of those chats, and a list needs its
+// scope.
+func TestChatScopesAndTheirListsGoTogether(t *testing.T) {
+	load := func(scopes, lists string) (*config.Config, error) {
+		token := `"scopes": ["research"` + scopes + `], "sources": ["@a_channel"]` + lists + `}`
+		return config.Load(write(t, strings.Replace(valid, `"scopes": ["research"], "sources": ["@a_channel"]}`, token, 1)))
+	}
+	const read, send = `, "read_chats": ["user:501", "chat:7"]`, `, "send_to": ["user:5"]`
+	for _, scopes := range []string{`, "read", "send"`, `, "read", "send", "mark"`, `, "read", "send", "delete"`, `, "read", "send", "organize"`} {
+		c, err := load(scopes, read+send)
+		if err != nil {
+			t.Errorf("%s with both lists: %v", scopes, err)
+			continue
+		}
+		if g, _ := config.GrantOf(c, "agent-secret"); !slices.Equal(g.ReadChats, []string{"user:501", "chat:7"}) || !slices.Equal(g.SendTo, []string{"user:5"}) {
+			t.Errorf("%s: %+v", scopes, g)
+		}
+	}
+	if c, err := load(`, "contacts"`, ""); err != nil {
+		t.Errorf("contacts, which needs no list: %v", err)
+	} else if g, _ := config.GrantOf(c, "agent-secret"); !g.Can("contacts") {
+		t.Errorf("contacts: %+v", g)
+	}
+	for _, bad := range [][2]string{
+		{`, "read"`, ""}, {`, "send"`, ""}, {`, "mark"`, ""}, {`, "delete"`, ""}, {`, "organize"`, ""},
+		{"", read}, {"", send},
+		{`, "read"`, `, "read_chats": ["alice"]`}, {`, "send"`, `, "send_to": ["bob"]`}, {`, "send"`, `, "send_to": ["*"]`},
+	} {
+		if _, err := load(bad[0], bad[1]); err == nil {
+			t.Errorf("accepted: scopes%s lists%s", bad[0], bad[1])
 		}
 	}
 }

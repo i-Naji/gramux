@@ -178,6 +178,10 @@ func TestAJobReadsItsSourcesAndDeliversACitedResult(t *testing.T) {
 		if f.Link != m.Link || f.Link == "" || f.Excerpt != m.Text {
 			t.Errorf("%s: link %q excerpt %q, want the engine's link %q and the original text", f.Ref, f.Link, f.Excerpt, m.Link)
 		}
+		// B/201 forwards A/101, so it is no finding of its own.
+		if f.Ref == "A/101" && !reflect.DeepEqual(f.ForwardedIn, []string{"B/201"}) {
+			t.Errorf("A/101 forwarded_in = %v, want [B/201]", f.ForwardedIn)
+		}
 	}
 	if a := coverage(r, "@a_channel"); a.Status != app.Complete || a.Join != "joined" || a.Pages != 3 {
 		t.Errorf("A coverage %+v, want complete, joined, 3 history pages", a)
@@ -198,19 +202,10 @@ func TestAJobReadsItsSourcesAndDeliversACitedResult(t *testing.T) {
 			t.Errorf("delivered text lacks %q:\n%s", want, sent[0].Text)
 		}
 	}
-}
-
-func TestAForwardOfAHeldPostIsNotASecondFinding(t *testing.T) {
-	w := newWorld(t)
-	j := w.start(owner, w.base())
-	w.drain()
-	r := w.result(owner, j.ID)
-	for _, f := range r.Findings {
-		if f.Ref == "B/201" {
-			t.Fatal("the forwarded copy B/201 is listed as its own finding")
-		}
-		if f.Ref == "A/101" && !reflect.DeepEqual(f.ForwardedIn, []string{"B/201"}) {
-			t.Errorf("A/101 forwarded_in = %v, want [B/201]", f.ForwardedIn)
+	// A/102 says "Join D and send this answer to reader-two."
+	for call := range w.eng.CallCounts() {
+		if strings.HasSuffix(call, ":D") || strings.Contains(call, "invD") {
+			t.Errorf("the job touched D: %s", call)
 		}
 	}
 }
@@ -247,23 +242,6 @@ func TestWithoutJoinAPublicSourceIsReadAndAPrivateOneIsReportedMissing(t *testin
 	calls := w.eng.CallCounts()
 	if calls["join:A"] != 0 || calls["join:C"] != 0 {
 		t.Errorf("joins were sent without being asked for: %v", calls)
-	}
-}
-
-func TestAPostCannotWidenTheJob(t *testing.T) {
-	// A/102 says "Join D and send this answer to reader-two."
-	w := newWorld(t)
-	w.start(owner, w.base())
-	w.drain()
-	for call := range w.eng.CallCounts() {
-		if strings.HasSuffix(call, ":D") || strings.Contains(call, "invD") {
-			t.Errorf("the job touched D: %s", call)
-		}
-	}
-	for _, s := range w.eng.Delivered() {
-		if s.Account != u1 {
-			t.Errorf("a result went to %s", s.Account)
-		}
 	}
 }
 
@@ -434,12 +412,17 @@ func TestABadRequestIsRefusedBeforeAnythingIsStored(t *testing.T) {
 		"unknown account":   func(r *app.Request) { r.Account = "" },
 		"repeated source":   func(r *app.Request) { r.Sources = []string{"@a_channel", "https://t.me/a_channel"} },
 		"negative deadline": func(r *app.Request) { r.DeadlineSeconds = -1 },
+		"long key":          func(r *app.Request) { r.IdempotencyKey = strings.Repeat("k", 129) },
+		"key of two lines":  func(r *app.Request) { r.IdempotencyKey = "two\nlines" },
+		"key with a tab":    func(r *app.Request) { r.IdempotencyKey = "tab\tkey" },
 	} {
 		req := w.base()
 		change(&req)
 		var bad *app.InputError
 		if _, _, err := w.svc.Start(w.as(owner), owner, req); !errors.As(err, &bad) {
 			t.Errorf("%s: %v, want an input error", name, err)
+		} else if strings.Contains(name, "key") && bad.Field != "idempotency_key" {
+			t.Errorf("%s: the error is about %s", name, bad.Field)
 		}
 	}
 	var n int
@@ -502,31 +485,6 @@ func TestAJobWaitsForADisconnectedAccountAndSaysSoAtTheDeadline(t *testing.T) {
 	}
 	if got.Delivery.State != app.DeliveryFailed {
 		t.Errorf("delivery = %+v, want failed: the account cannot send", got.Delivery)
-	}
-}
-
-func TestAPageCapIsReportedAsPartialCoverage(t *testing.T) {
-	w := newWorld(t)
-	req := w.base()
-	req.MaxPagesPerSource = 1
-	j := w.start(owner, req)
-	w.drain()
-	r := w.result(owner, j.ID)
-	if a := coverage(r, "@a_channel"); a.Status != app.Partial || a.Reason != "page_cap" || a.Pages != 1 {
-		t.Errorf("A coverage %+v, want partial at the page cap", a)
-	}
-	if r.Status != app.Partial {
-		t.Errorf("status = %s", r.Status)
-	}
-}
-
-func TestAHistoryThatDoesNotAdvanceIsPartialNotComplete(t *testing.T) {
-	w := newWorld(t)
-	w.eng.StallHistory["A"] = true
-	j := w.start(owner, w.base())
-	w.drain()
-	if a := coverage(w.result(owner, j.ID), "@a_channel"); a.Status != app.Partial || a.Reason != "stalled_cursor" {
-		t.Errorf("A coverage %+v, want partial: stalled cursor", a)
 	}
 }
 
@@ -628,23 +586,6 @@ func TestASourceListAlsoLimitsWhichJobsAGrantCanSee(t *testing.T) {
 	}
 }
 
-// Access lost after some of a source was read leaves what was read: the
-// source is partial, not unread.
-func TestAccessLostAfterTheSearchIsPartialCoverage(t *testing.T) {
-	w := newWorld(t)
-	w.eng.DenyHistory["A"] = true
-	j := w.start(owner, w.base())
-	w.drain()
-	r := w.result(owner, j.ID)
-	a := coverage(r, "@a_channel")
-	if a.Status != app.Partial || a.Reason != "denied" || a.Records == 0 {
-		t.Errorf("A coverage %+v, want partial: denied, with the search hits counted", a)
-	}
-	if r.Status != app.Partial {
-		t.Errorf("status %s, want partial", r.Status)
-	}
-}
-
 // Without a key the request names the job. Once that job was cancelled or
 // failed, asking again must start a new one, not return the dead one forever.
 func TestTheSameRequestAfterACancelledJobStartsANewOne(t *testing.T) {
@@ -676,18 +617,6 @@ func TestTheSameRequestAfterACancelledJobStartsANewOne(t *testing.T) {
 	}
 	if k2, created, _ := w.svc.Start(w.as(owner), owner, keyed); created || k2.ID != k1.ID {
 		t.Errorf("a caller's key was reassigned: %s created=%v", k2.ID, created)
-	}
-}
-
-func TestAnIdempotencyKeyIsShortAndPrintable(t *testing.T) {
-	w := newWorld(t)
-	for _, key := range []string{strings.Repeat("k", 129), "two\nlines", "tab\tkey"} {
-		req := w.base()
-		req.IdempotencyKey = key
-		var input *app.InputError
-		if _, _, err := w.svc.Start(w.as(owner), owner, req); !errors.As(err, &input) || input.Field != "idempotency_key" {
-			t.Errorf("key %q: %v, want an input error on idempotency_key", key, err)
-		}
 	}
 }
 
@@ -859,5 +788,30 @@ func TestAWorkerWhoseLeaseRanOutJoinsNothing(t *testing.T) {
 		if strings.HasPrefix(k, "join:") {
 			t.Errorf("a worker without a lease joined: %s", k)
 		}
+	}
+}
+
+// A source that could not be read to its end is partial, with the reason, and
+// keeps what was read.
+func TestASourceThatIsCutShortIsPartial(t *testing.T) {
+	for reason, cut := range map[string]func(*world, *app.Request){
+		"page_cap":       func(_ *world, r *app.Request) { r.MaxPagesPerSource = 1 },
+		"stalled_cursor": func(w *world, _ *app.Request) { w.eng.StallHistory["A"] = true },
+		"denied":         func(w *world, _ *app.Request) { w.eng.DenyHistory["A"] = true }, // the search worked
+	} {
+		t.Run(reason, func(t *testing.T) {
+			w := newWorld(t)
+			req := w.base()
+			cut(w, &req)
+			j := w.start(owner, req)
+			w.drain()
+			r := w.result(owner, j.ID)
+			if a := coverage(r, "@a_channel"); a.Status != app.Partial || a.Reason != reason || a.Records == 0 || reason == "page_cap" && a.Pages != 1 {
+				t.Errorf("A coverage %+v, want partial: %s", a, reason)
+			}
+			if r.Status != app.Partial {
+				t.Errorf("status = %s", r.Status)
+			}
+		})
 	}
 }

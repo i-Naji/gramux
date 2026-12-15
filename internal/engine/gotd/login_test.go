@@ -98,53 +98,47 @@ func TestStartingALoginGivesACodeToScan(t *testing.T) {
 	if again.URL != st.URL || r.srv.exports != 1 {
 		t.Errorf("a second start asked Telegram again: %d exports, url changed=%v", r.srv.exports, again.URL != st.URL)
 	}
-}
-
-func TestAnExpiredCodeIsReplacedOnTheNextStart(t *testing.T) {
-	r := newLogin(t)
-	first, _ := r.login.Start(ctx)
 	r.now = r.now.Add(31 * time.Second)
 	if st := r.login.Status(); st.State != engine.LoginNone || st.Reason != "code_expired" || st.URL != "" {
 		t.Errorf("status after expiry: %+v", st)
 	}
-	second, err := r.login.Start(ctx)
-	if err != nil || second.State != engine.LoginScan || second.URL == first.URL {
+	if second, err := r.login.Start(ctx); err != nil || second.State != engine.LoginScan || second.URL == st.URL {
 		t.Errorf("start after expiry: %+v %v", second, err)
 	}
 }
 
 func TestAScannedCodeConnectsTheAccount(t *testing.T) {
-	r := newLogin(t)
-	r.login.Start(ctx)
-	r.srv.accepted = true
-	if err := r.login.Accepted(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if st := r.login.Status(); st.State != engine.LoginDone || st.URL != "" {
-		t.Fatalf("after the scan: %+v", st)
-	}
-	if len(r.users) != 1 || r.users[0] != 7001 {
-		t.Errorf("authorized users reported: %v", r.users)
-	}
-	if st, _ := r.login.Start(ctx); st.State != engine.LoginDone {
-		t.Errorf("start on a connected account: %+v", st)
-	}
-	if len(r.users) != 1 {
-		t.Errorf("the account was reported connected %d times", len(r.users))
-	}
-}
-
-// The update that says "scanned" can be missed. Asking for a code again
-// then returns the authorization itself.
-func TestAScanWhoseUpdateWasMissedIsFoundOnTheNextStart(t *testing.T) {
-	r := newLogin(t)
-	r.login.Start(ctx)
-	r.srv.accepted = true
-	r.now = r.now.Add(31 * time.Second)
-	st, err := r.login.Start(ctx)
-	if err != nil || st.State != engine.LoginDone || len(r.users) != 1 {
-		t.Fatalf("start after a missed update: %+v %v users %v", st, err, r.users)
-	}
+	t.Run("with the update", func(t *testing.T) {
+		r := newLogin(t)
+		r.login.Start(ctx)
+		r.srv.accepted = true
+		if err := r.login.Accepted(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if st := r.login.Status(); st.State != engine.LoginDone || st.URL != "" {
+			t.Fatalf("after the scan: %+v", st)
+		}
+		if len(r.users) != 1 || r.users[0] != 7001 {
+			t.Errorf("authorized users reported: %v", r.users)
+		}
+		if st, _ := r.login.Start(ctx); st.State != engine.LoginDone {
+			t.Errorf("start on a connected account: %+v", st)
+		}
+		if len(r.users) != 1 {
+			t.Errorf("the account was reported connected %d times", len(r.users))
+		}
+	})
+	t.Run("without the update that says so", func(t *testing.T) {
+		// The next start returns the authorization itself.
+		r := newLogin(t)
+		r.login.Start(ctx)
+		r.srv.accepted = true
+		r.now = r.now.Add(31 * time.Second)
+		st, err := r.login.Start(ctx)
+		if err != nil || st.State != engine.LoginDone || len(r.users) != 1 {
+			t.Fatalf("start after a missed update: %+v %v users %v", st, err, r.users)
+		}
+	})
 }
 
 func TestTwoStepVerificationNeedsThePassword(t *testing.T) {

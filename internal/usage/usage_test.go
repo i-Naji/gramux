@@ -35,11 +35,6 @@ func (r *rig) left(when string, want time.Duration) {
 	}
 }
 
-func TestAnAccountNobodyUsedIsNotKept(t *testing.T) {
-	r := newRig(t)
-	r.left("never used", 0)
-}
-
 // A connection is never cut while a call is running, however long it takes.
 func TestARunningCallKeepsTheConnection(t *testing.T) {
 	r := newRig(t)
@@ -65,6 +60,7 @@ func TestARunningCallKeepsTheConnection(t *testing.T) {
 // Work that is no call of anyone's, a job's step, counts as a plain use.
 func TestWorkOutsideACallCounts(t *testing.T) {
 	r := newRig(t)
+	r.left("never used", 0)
 	r.book.Use(ctx, acct)
 	r.left("after a step", time.Minute)
 }

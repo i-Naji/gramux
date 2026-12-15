@@ -134,6 +134,9 @@ func Run(t *testing.T, fixturePath string, open Opener) {
 		if join("C") != engine.Requested || member("C") != engine.Pending {
 			t.Error("C: want requested, then pending")
 		}
+		if join("B") != engine.AlreadyMember {
+			t.Error("B: want already a member")
+		}
 		if join("C") != engine.Requested {
 			t.Error("C: a second join must report the request still pending")
 		}
@@ -144,6 +147,10 @@ func Run(t *testing.T, fixturePath string, open Opener) {
 		hits, err := e.Search(ctx, t1, "A", "stable")
 		if err != nil || !reflect.DeepEqual(ids(hits), []int{103, 101}) {
 			t.Errorf("A stable = %v %v", ids(hits), err)
+		}
+		hits, err = e.Search(ctx, t1, "B", "beta")
+		if err != nil || !reflect.DeepEqual(ids(hits), []int{202}) {
+			t.Errorf("B beta = %v %v", ids(hits), err)
 		}
 		hits, err = e.Search(ctx, t1, "B", "پایدار")
 		if err != nil || len(hits) != 0 {

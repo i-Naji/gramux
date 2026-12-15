@@ -125,44 +125,29 @@ func TestABadImportIsRefusedAndWritesNothing(t *testing.T) {
 	}
 }
 
-func TestAnAccountThatStaysConnectedIsAskedForToo(t *testing.T) {
-	path, _ := writeConfig(t, config.EngineGotd, map[string]any{"connection": map[string]any{"idle_minutes": 0}})
-	cfg, err := config.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	env := map[string]string{"TELEGRAM_API_ID": "1", "TELEGRAM_API_HASH": "h"}
-	inst, err := build(t.Context(), cfg, func(k string) string { return env[k] }, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer inst.close()
-	if inst.live.Engine.Demand == nil {
-		t.Error("tools cannot learn why it is not connected")
-	}
-}
-
 func TestTheLiveConnectorTakesTheConnectionSettings(t *testing.T) {
-	path, _ := writeConfig(t, config.EngineGotd, map[string]any{
-		"connection": map[string]any{"idle_minutes": 5},
-		"accounts":   []map[string]any{{"tenant": "T1", "id": "U1", "session": map[string]any{"string_file": "s.txt"}}},
-	})
-	cfg, err := config.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	env := map[string]string{"TELEGRAM_API_ID": "1", "TELEGRAM_API_HASH": "h"}
-	inst, err := build(t.Context(), cfg, func(k string) string { return env[k] }, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer inst.close()
-	if inst.live.Idle != 5*time.Minute || inst.live.Engine.Demand == nil {
-		t.Errorf("idle %v, demand set %v", inst.live.Idle, inst.live.Engine.Demand != nil)
-	}
-	src, ok := inst.live.Sources[engine.Account{Tenant: "T1", User: "U1"}]
-	if !ok || src.StringFile != filepath.Join(filepath.Dir(path), "s.txt") {
-		t.Errorf("sources: %+v", inst.live.Sources)
+	for _, minutes := range []int{5, 0} { // 0 stays connected, and can be asked for too
+		path, _ := writeConfig(t, config.EngineGotd, map[string]any{
+			"connection": map[string]any{"idle_minutes": minutes},
+			"accounts":   []map[string]any{{"tenant": "T1", "id": "U1", "session": map[string]any{"string_file": "s.txt"}}},
+		})
+		cfg, err := config.Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env := map[string]string{"TELEGRAM_API_ID": "1", "TELEGRAM_API_HASH": "h"}
+		inst, err := build(t.Context(), cfg, func(k string) string { return env[k] }, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = inst.close() })
+		if minutes > 0 && inst.live.Idle != 5*time.Minute || inst.live.Engine.Demand == nil {
+			t.Errorf("idle_minutes %d: idle %v, demand set %v", minutes, inst.live.Idle, inst.live.Engine.Demand != nil)
+		}
+		src, ok := inst.live.Sources[engine.Account{Tenant: "T1", User: "U1"}]
+		if !ok || src.StringFile != filepath.Join(filepath.Dir(path), "s.txt") {
+			t.Errorf("sources: %+v", inst.live.Sources)
+		}
 	}
 }
 
@@ -299,10 +284,11 @@ func TestAForcedImportWithAHalfSourceIsRefused(t *testing.T) {
 	for _, extra := range [][]string{
 		{"--session-file", ""}, {"--tdata", ""}, {"--session-file", "", "--tdata", ""},
 		{"--tdata-account", "1"}, {"--tdata-account", "0"}, {"--passcode-file", "p"}, {"--passcode-file", ""},
+		{"session.txt"}, {"--", "--session-file", "x"},
 	} {
 		for _, force := range [][]string{{"--force"}, nil} {
 			args := append(append([]string{"import", "--config", path, "--account", "U1"}, force...), extra...)
-			if err := run(context.Background(), args, &bytes.Buffer{}, func(string) string { return "" }); err == nil || !strings.Contains(err.Error(), "--") {
+			if err := run(context.Background(), args, &bytes.Buffer{}, func(string) string { return "" }); err == nil || !strings.Contains(err.Error(), "--") && !strings.Contains(err.Error(), "unexpected") {
 				t.Errorf("%q %v: %v", extra, force, err)
 			}
 		}

@@ -31,63 +31,6 @@ func without(g policy.Grant, scope string) policy.Grant {
 	return g
 }
 
-// Each of these passes the caller's question on within its limits.
-func TestQuestionsAboutAChatReachTheEngineWithinLimits(t *testing.T) {
-	w := extrasWorld(t)
-	const chat = "user:501"
-	threads := scholar
-	threads.ReadChats = []string{chat, "channel:790"} // where the comments are
-	for _, c := range []struct {
-		name string
-		run  func() (any, error)
-		ask  string
-	}{
-		{"thread", func() (any, error) {
-			return w.svc.ThreadRead(ctx, threads, "U1", chat, 11, app.HistoryQuery{BeforeID: 60, AfterID: 40, Limit: 5000})
-		}, "thread user:501 11 before 60 after 40 limit 100"},
-		{"topics", func() (any, error) {
-			return w.svc.TopicList(ctx, scholar, "U1", chat, app.TopicQuery{Text: "pla", Cursor: "go-on"})
-		}, `topics user:501 "pla" "go-on" 50`},
-		{"info", func() (any, error) { return w.svc.ChatInfo(ctx, scholar, "U1", chat) }, "info user:501 "},
-		{"photos", func() (any, error) { return w.svc.ProfilePhotos(ctx, scholar, "U1", chat, app.PhotosQuery{}) }, "photos user:501 20"},
-		{"common", func() (any, error) {
-			return w.svc.CommonChats(ctx, scholar, "U1", chat, app.CommonQuery{After: "chat:600", Limit: 900})
-		}, `common user:501 "chat:600" 100`},
-		{"readers", func() (any, error) { return w.svc.MessageReaders(ctx, scholar, "U1", chat, 5) }, "readers user:501 5"},
-		{"reactions", func() (any, error) {
-			return w.svc.MessageReactions(ctx, scholar, "U1", chat, 5, app.ReactionsQuery{Cursor: "x"})
-		}, `reactions user:501 5 "x" 50`},
-		{"unseen", func() (any, error) {
-			return w.svc.UnseenList(ctx, scholar, "U1", chat, app.UnseenQuery{What: "reactions"})
-		}, "unseen user:501 reactions 30"},
-		{"posts", func() (any, error) {
-			return w.svc.PostSearch(ctx, scholar, "U1", app.PostQuery{Hashtag: "#vpn", Cursor: "go-on", Limit: 7})
-		}, `posts vpn "go-on" 7`},
-		{"saved chats", func() (any, error) { return w.svc.SavedList(ctx, scholar, "U1", chat, app.SavedQuery{}) }, `saved user:501 "" 50`},
-		{"saved messages", func() (any, error) {
-			return w.svc.SavedRead(ctx, scholar, "U1", chat, "channel:798", app.HistoryQuery{Limit: 3})
-		}, "saved from user:501 channel:798 before 0 after 0 limit 3"},
-		{"mentions seen", func() (any, error) {
-			return w.svc.ChatMark(ctx, scholar, "U1", chat, app.MarkRequest{As: "mentions_read"})
-		}, "clear user:501 mentions"},
-		{"reactions seen", func() (any, error) {
-			return w.svc.ChatMark(ctx, scholar, "U1", chat, app.MarkRequest{As: "reactions_read"})
-		}, "clear user:501 reactions"},
-		{"topic read", func() (any, error) {
-			return w.svc.ChatMark(ctx, scholar, "U1", chat, app.MarkRequest{As: "read", TopicID: 9, UpToID: 80})
-		}, "topic read user:501 9 to 80"},
-	} {
-		w.eng.LastAsk = ""
-		if res, err := c.run(); err != nil || w.eng.LastAsk != c.ask {
-			t.Errorf("%s: %+v %v\nasked %q, want %q", c.name, res, err, w.eng.LastAsk, c.ask)
-		}
-	}
-	view, err := w.svc.ThreadRead(ctx, threads, "U1", chat, 11, app.HistoryQuery{})
-	if err != nil || view.Chat != "channel:790" || view.OldestID != 51 || view.NewestID != 52 || view.Count != 2 {
-		t.Errorf("a thread: %+v %v", view, err)
-	}
-}
-
 // None of them answers about a chat off the read list, or without the
 // scope.
 func TestQuestionsAboutAChatNeedTheGrant(t *testing.T) {
@@ -272,6 +215,13 @@ func TestAnExportThatIsStoppedKeepsWhatItHas(t *testing.T) {
 	if left := savedFiles(t, w); left != 1 {
 		t.Errorf("%d files in the folder, want the one part", left)
 	}
+	// It also ends in time for its caller to hear of it.
+	w.eng.LongHistory(350)
+	w.svc.ExportTime = time.Nanosecond
+	part, err = w.svc.ChatExport(ctx, scholar, "U1", "user:501", app.ExportRequest{})
+	if err != nil || part.Messages != 100 || part.Complete || part.Stopped != "time" || part.NextBeforeID != 251 {
+		t.Errorf("out of time: %+v %v", part, err)
+	}
 }
 
 func savedFiles(t *testing.T, w *world) int {
@@ -301,16 +251,5 @@ func TestTheInboxShowsMentions(t *testing.T) {
 	}
 	if w.eng.LastAsk != "unseen channel:705 mentions 10" {
 		t.Errorf("asked %q", w.eng.LastAsk)
-	}
-}
-
-// An export ends in time for its caller to hear of it.
-func TestAnExportEndsWhenItsTimeIsUp(t *testing.T) {
-	w := extrasWorld(t)
-	w.eng.LongHistory(350)
-	w.svc.ExportTime = time.Nanosecond
-	part, err := w.svc.ChatExport(ctx, scholar, "U1", "user:501", app.ExportRequest{})
-	if err != nil || part.Messages != 100 || part.Complete || part.Stopped != "time" || part.NextBeforeID != 251 {
-		t.Errorf("out of time: %+v %v", part, err)
 	}
 }

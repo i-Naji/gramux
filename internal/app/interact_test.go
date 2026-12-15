@@ -370,19 +370,15 @@ func TestASendWhoseAnswerWasLostIsSettledByItsIdentifier(t *testing.T) {
 	if len(res.Messages) == 0 || res.Messages[len(res.Messages)-1].Text != "You said: hello" {
 		t.Errorf("the bot's reply: %+v", res.Messages)
 	}
-}
 
-func TestASendThatStaysUnknownIsUncertainUntilItsKeyIsUsedAgain(t *testing.T) {
-	w, _ := botWorld(t)
-	lossy := &losing{inner: w.eng, lose: 2}
-	w.svc.Chats = lossy
+	// Without an answer to the second request either, its key settles it.
+	w, _ = botWorld(t)
+	w.svc.Chats = &losing{inner: w.eng, lose: 2}
 	hello := app.BotSend{Text: "hello", IdempotencyKey: "greet"}
-	res, err := w.svc.BotSend(ctx, talker, "U1", shop, hello)
-	if err != nil || res.State != app.ActionUncertain {
+	if res, err = w.svc.BotSend(ctx, talker, "U1", shop, hello); err != nil || res.State != app.ActionUncertain {
 		t.Fatalf("a send with no answer twice: %+v %v, want uncertain", res, err)
 	}
-	res, err = w.svc.BotSend(ctx, talker, "U1", shop, hello)
-	if err != nil || res.State != app.ActionDone || outgoing(w) != 1 {
+	if res, err = w.svc.BotSend(ctx, talker, "U1", shop, hello); err != nil || res.State != app.ActionDone || outgoing(w) != 1 {
 		t.Fatalf("the same send again: %+v %v, %d messages", res, err, outgoing(w))
 	}
 }

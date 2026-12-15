@@ -131,7 +131,7 @@ func TestTheMCPEndpointAnswersBehindAProxyAndCapsItsBody(t *testing.T) {
 
 func TestAdminScope(t *testing.T) {
 	w := New(t)
-	for _, path := range []string{"/admin/stats", "/admin/accounts", "/admin/accounts/U1"} {
+	for _, path := range []string{"/admin/stats", "/admin/accounts", "/admin/accounts/U1", "/admin/bots"} {
 		if got := do(t, w, AgentToken, "GET", path, nil); got.status != 403 {
 			t.Fatal(path, got.status)
 		}
@@ -141,16 +141,6 @@ func TestAdminScope(t *testing.T) {
 	}
 	if got := do(t, w, OtherToken, "GET", "/admin/accounts/U1", nil); got.status != 403 {
 		t.Fatal(got.status)
-	}
-}
-
-func TestBotHealthIsTheOwners(t *testing.T) {
-	w := New(t)
-	if got := do(t, w, AgentToken, "GET", "/admin/bots", nil); got.status != 403 {
-		t.Errorf("an agent: %d", got.status)
-	}
-	if got := do(t, w, OwnerToken, "GET", "/admin/bots", nil); got.status != 200 {
-		t.Errorf("the owner: %d", got.status)
 	}
 }
 

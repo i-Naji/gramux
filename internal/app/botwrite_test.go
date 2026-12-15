@@ -115,6 +115,7 @@ func TestABotSendsThroughTheJournalWithButtons(t *testing.T) {
 		"long data": {{{Text: "a", Data: string(make([]byte, 65))}}},
 		"bad url":   {{{Text: "a", URL: "javascript:alert(1)"}}},
 		"empty row": {{}},
+		"approval":  {{{Text: "✅ Approve", Data: "apv:y:abc:def"}}}, // only Gramux makes those
 	} {
 		if _, err := w.svc.ChatSend(ctx, botAgent, "U1", "user:42", app.ChatSendRequest{Text: "x", IdempotencyKey: "k-" + name, Buttons: b}); !errors.As(err, &input) {
 			t.Errorf("%s: %v", name, err)
