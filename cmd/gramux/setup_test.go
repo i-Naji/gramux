@@ -65,7 +65,7 @@ func TestSetupRerunReusesWithoutRewriting(t *testing.T) {
 	tok := fileText(t, w.tokenFile("agent"))
 	fi, _ := os.Stat(w.cfg)
 
-	out := w.must("setup", "--listen", "127.0.0.1:0", "--fixture", "--non-interactive", "--config", w.cfg)
+	out := w.must("setup", "--fixture", "--non-interactive", "--config", w.cfg)
 	contains(t, out, "agent (unchanged)", "is already as planned")
 	if fileText(t, w.cfg) != before || fileText(t, w.tokenFile("agent")) != tok {
 		t.Error("a no-op rerun changed files")
@@ -92,7 +92,7 @@ func TestSetupNeverBroadensOrRotatesWithoutBeingAsked(t *testing.T) {
 		t.Fatal("refused change wrote the configuration")
 	}
 
-	out = w.must("setup", "--listen", "127.0.0.1:0", "--non-interactive", "--config", w.cfg, "--chats", "user:501,user:502", "--replace-access")
+	out = w.must("setup", "--non-interactive", "--config", w.cfg, "--chats", "user:501,user:502", "--replace-access")
 	contains(t, out, "agent (updated)")
 	if got := w.token("agent").ReadChats; !slices.Equal(got, []string{"user:501", "user:502"}) {
 		t.Errorf("read chats %v", got)
@@ -111,7 +111,7 @@ func TestSetupNeverBroadensOrRotatesWithoutBeingAsked(t *testing.T) {
 		t.Fatalf("missing token without --rotate: %v", err)
 	}
 	old := w.token("agent").SHA256
-	w.must("setup", "--listen", "127.0.0.1:0", "--non-interactive", "--config", w.cfg, "--chats", "user:501,user:502", "--rotate")
+	w.must("setup", "--non-interactive", "--config", w.cfg, "--chats", "user:501,user:502", "--rotate")
 	if w.token("agent").SHA256 == old {
 		t.Error("rotate kept the hash")
 	}
@@ -160,7 +160,7 @@ func TestSetupLiveAccountsAndAccessAreExplicit(t *testing.T) {
 	tdata := filepath.Join(w.home, "Telegram Desktop", "tdata")
 	os.MkdirAll(tdata, 0o700)
 
-	out := w.must("setup", "--non-interactive", "--live", "--config", w.cfg, "--listen", freePort(t), "--account", "main", "--qr", "--chats", "user:777")
+	out := w.must("setup", "--non-interactive", "--live", "--config", w.cfg, "--listen", "127.0.0.1:0", "--account", "main", "--qr", "--chats", "user:777")
 	contains(t, out, "TELEGRAM_API_ID", "gramux login --account main", "managed login")
 	cfg := w.load()
 	if cfg.Engine != "gotd" || cfg.AccountList[0].Tenant != "home" || cfg.AccountList[0].Session != nil {
@@ -239,7 +239,7 @@ func TestSetupInteractiveCancelAndInvalidAnswersWriteNothing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			w := newWorld(t)
 			c, out := w.cli(input, true)
-			err := c.run(context.Background(), []string{"setup", "--listen", "127.0.0.1:0", "--config", w.cfg})
+			err := c.run(context.Background(), []string{"setup", "--config", w.cfg})
 			if err == nil {
 				t.Fatalf("setup succeeded:\n%s", out)
 			}
@@ -303,7 +303,7 @@ func TestSetupRegistersClientsAndSkill(t *testing.T) {
 
 	// A rerun changes nothing and calls no add or remove.
 	before := len(calls(t, codex))
-	out = w.must("setup", "--listen", "127.0.0.1:0", "--fixture", "--non-interactive", "--config", w.cfg, "--client", "codex,claude,cursor", "--skill")
+	out = w.must("setup", "--fixture", "--non-interactive", "--config", w.cfg, "--client", "codex,claude,cursor", "--skill")
 	contains(t, out, "codex already has telegram registered as it should be", "cursor already has telegram")
 	for _, call := range calls(t, codex)[before:] {
 		if !strings.HasPrefix(call, "mcp get") {
@@ -317,10 +317,11 @@ func TestFirstRunWithNoKnownChatIDs(t *testing.T) {
 	state := w.fakeClient("codex")
 	// Telegram, main, QR, read only, chat list, no skill, save, no start.
 	c, out := w.cli("\n\n\n\n\nn\ny\nn\n", true)
-	if err := c.run(t.Context(), []string{"setup", "--client", "codex", "--config", w.cfg, "--listen", freePort(t)}); err != nil {
+	if err := c.run(t.Context(), []string{"setup", "--client", "codex", "--config", w.cfg, "--listen", "127.0.0.1:0"}); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	contains(t, out.String(), "QR code", "chat list and public lookup (no messages)", "gramux login --account main", "include their IDs")
+	contains(t, out.String(), "QR code", "chat list and public lookup (no messages)", "gramux login --account main", "include their IDs",
+		"An owner bot lets you answer agent questions and permission prompts in Telegram.")
 	if strings.Contains(out.String(), "Tenant (") || strings.Contains(out.String(), "Accounts the agent may use") {
 		t.Fatal("redundant account prompt")
 	}

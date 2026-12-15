@@ -73,7 +73,7 @@ func (c *cli) mcpAdd(ctx context.Context, args []string) error {
 		if err == nil {
 			err = errors.New("missing or not matching")
 		}
-		return fmt.Errorf("the token file of access %s is not usable (%v); rotate it with gramux access add %s --rotate …", name, err, name)
+		return fmt.Errorf("the token file of access %s is not usable (%v). Repeat gramux access add %s%s with the same permissions and --rotate", name, err, name, diag.ConfigArg(file, c.getenv))
 	}
 	reg, err := c.registration(file, cfg.Listen, t, *f.name, *tools, *account)
 	if err != nil {

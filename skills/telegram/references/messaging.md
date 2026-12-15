@@ -4,9 +4,9 @@
 
 - Run `find` with a name, or `username_resolve` for a public `@username`. `chats` lists the user's own chats with `kind` and `unread` filters.
 - Ids look like `user:N`, `chat:N` and `channel:N`, and they belong to the account. Don't reuse an id across accounts.
-- A public `@username` works wherever an id does, for people, bots, groups and channels.
+- Use a public `@username` where a chat alias is accepted. Prefer a verified ID because handles can change hands.
 - `me` is the user's own Saved Messages on the account in use. On a bot account (`access` shows `kind: bot`), `me` is the owner's chat with the bot, and reads show only what the bot received since `kept.since`. Use it when they say "send it to me" or "save this". The token must list `me` (or that account's own id) to read or send there.
-- `in_list` in `find` results says whether the other chat tools can reach that chat.
+- Check the chat’s `access` flags for read and send permissions. A match in `find` alone grants neither.
 
 ## Read without side effects
 
@@ -41,3 +41,13 @@
 - `partly_sent`: a long message stopped in the middle, for example because Telegram asked to wait. The error counts the messages that went out. Wait `retry_after_seconds`, then make the same request with the same `idempotency_key`: it sends only the rest. Never send the text under a new key.
 - `other_user`: someone else's Telegram login is under this account's name. Only the owner can settle that. Tell the user.
 - `invalid_request`: check the `field` the error names and fix the arguments.
+
+## Monitoring and approvals
+
+- Use `wait` with the last `newest_id` as `after_id`. For `changes`, start without a cursor and pass back each returned cursor. After a reset or gap, read affected chats again.
+- `pending_replies` finds likely unanswered conversations. `catch_up` with `from_mark: true` advances the saved position. Report `not_read` and partial coverage.
+- Use `draft_save` only if asked to save a Telegram draft. It can replace an existing draft.
+- Use `view` for an authorized image, text file or supported PDF. It saves the attachment on the service host.
+- `approval_status` may return `pending`, `approved` or `carrying_out` before the result. Only `done` confirms completion. Stop on `denied` or `expired`. For `failed`, check the reason. If the source changed, review it again. If access ended, tell the user.
+- For `partly_done`, check `steps_done` and `note` before considering the remaining steps. A failed kick can leave someone banned. For `partly_sent`, an identical retry with the same key can require another approval.
+- On `cap_reached`, check `usage` and respect `retry_after_seconds`.

@@ -341,7 +341,7 @@ func (c *cli) setupNewLiveAccount(s *setup, p *prompter, required bool) error {
 		}); err != nil {
 			return err
 		}
-		fmt.Fprintln(c.out, "After serve starts, pair the bot with your own Telegram account: gramux login --account "+id)
+		fmt.Fprintln(c.out, "After starting the service, pair the bot with gramux login --account "+id+diag.ConfigArg(s.file, c.getenv))
 	}
 	a, err := auth.account(tenant, id)
 	if err != nil {
@@ -602,11 +602,11 @@ func (c *cli) nextSteps(ctx context.Context, s *setup, changed, running bool) {
 	if len(s.regs) == 0 {
 		step("connect Codex (or substitute claude, cursor or manual)\n     gramux mcp add codex --access %s%s", agent, cfgArg)
 	} else {
-		step("%s", s.firstPrompt())
+		step("%s", s.firstPrompt(cfgArg))
 	}
 	if running && !changed {
 		fmt.Fprintln(c.out, "\nThe service is running; checking it now:")
-		checks := diag.Doctor(ctx, diag.Options{ConfigPath: s.file, Access: agent})
+		checks := diag.Doctor(ctx, diag.Options{ConfigPath: s.file, Access: agent, Getenv: c.getenv})
 		diag.Write(c.out, checks)
 	}
 }
@@ -620,9 +620,9 @@ func sessionSaved(s *setup, a config.Account) bool {
 	return err == nil
 }
 
-func (s *setup) firstPrompt() string {
+func (s *setup) firstPrompt(configArg string) string {
 	if len(s.regs) == 0 {
-		return "In a second terminal, print your MCP settings with gramux mcp add manual --access " + s.outcomes[0].Token.Name + " --config " + configfile.Quote(s.file)
+		return "In a second terminal, print your MCP settings with gramux mcp add manual --access " + s.outcomes[0].Token.Name + configArg
 	}
 	prefix := "Open a new agent session and ask "
 	switch {
@@ -643,7 +643,7 @@ func (c *cli) finishSetup(ctx context.Context, s *setup, p *prompter, changed bo
 	running := c.running(s.doc.Listen())
 	live := s.doc.Engine() == config.EngineGotd
 	start := s.f.start
-	qr := live && s.newAccount != nil && s.newAccount.Session == nil && s.ownerState != "elsewhere" && s.newAccount.Mode != "light" && s.newAccount.Tenant == s.tenant
+	qr := live && s.newAccount != nil && s.newAccount.Session == nil && !s.newAccount.IsBot() && s.ownerState != "elsewhere" && s.newAccount.Mode != "light" && s.newAccount.Tenant == s.tenant
 	if !running && !start && p != nil {
 		question := "Start Gramux in this terminal now"
 		if qr {
@@ -653,7 +653,7 @@ func (c *cli) finishSetup(ctx context.Context, s *setup, p *prompter, changed bo
 	}
 	if running || !start || (live && p == nil) {
 		c.nextSteps(ctx, s, changed, running)
-		return nil
+		return c.offerHook(ctx, s, p, diag.BaseURL(s.doc.Listen()))
 	}
 	cfg, err := config.Load(s.file)
 	if err != nil {
@@ -667,8 +667,8 @@ func (c *cli) finishSetup(ctx context.Context, s *setup, p *prompter, changed bo
 			}
 		}
 		fmt.Fprintln(c.out, "Gramux is running. Press Ctrl-C here to stop it. Closing the terminal does not stop it.")
-		fmt.Fprintln(c.out, s.firstPrompt())
-		return nil
+		fmt.Fprintln(c.out, s.firstPrompt(diag.ConfigArg(s.file, c.getenv)))
+		return c.offerHook(ctx, s, p, base)
 	})
 }
 
@@ -696,4 +696,59 @@ func (c *cli) setupLogin(ctx context.Context, s *setup, cfg *config.Config, base
 		return login(loginCtx, loginOptions{URL: base, Account: a.ID, Token: token, Poll: 2 * time.Second, Out: c.out, Password: askPassword(c.out)})
 	}
 	return errors.New("no matching owner token for QR login")
+}
+
+func (c *cli) offerHook(ctx context.Context, s *setup, p *prompter, base string) error {
+	cfg, err := s.doc.Check()
+	if err != nil {
+		return err
+	}
+	bot, ok := cfg.OwnerBot(s.tenant)
+	if !ok {
+		fmt.Fprintln(c.out, "An owner bot lets you answer agent questions and permission prompts in Telegram.")
+		return nil
+	}
+	arg := diag.ConfigArg(s.file, c.getenv)
+	_, token := diag.OwnerToken(s.file, cfg.Tokens, func(t config.Token) bool { return t.Tenant == s.tenant && slices.Contains(t.Accounts, bot.User) })
+	for _, b := range diag.Bots(ctx, base, token, 2*time.Second) {
+		if b.Account != bot.User {
+			continue
+		}
+		if !b.Paired {
+			fmt.Fprintf(c.out, "Pair the owner bot with gramux login --account %s%s before installing the hook.\n", bot.User, arg)
+			return nil
+		}
+		return c.offerPairedHook(ctx, s, p)
+	}
+	fmt.Fprintf(c.out, "Once the owner bot is paired, run gramux hook install%s.\n", arg)
+	return nil
+}
+
+func (c *cli) offerPairedHook(ctx context.Context, s *setup, p *prompter) error {
+	arg := diag.ConfigArg(s.file, c.getenv)
+	if p == nil {
+		fmt.Fprintf(c.out, "To answer permission prompts in Telegram, run gramux hook install%s.\n", arg)
+		return nil
+	}
+	var clients []string
+	for _, r := range s.regs {
+		if r.id == "codex" || r.id == "claude" {
+			clients = append(clients, r.id)
+		}
+	}
+	if len(clients) == 0 {
+		clients = []string{"claude", "codex"}
+	}
+	names := strings.Join(clients, ",")
+	ok, _ := p.yes("Install the permission hook for "+names+"? This can send commands and tool inputs to Telegram", false)
+	if !ok {
+		return nil
+	}
+	if err := c.hookInstall(ctx, "install", []string{"--client", names, "--config", s.file}); err != nil {
+		return err
+	}
+	if on, _ := p.yes("Turn it on now with gramux hook on"+arg, false); on {
+		return c.hookCmd(ctx, []string{"on", "--config", s.file})
+	}
+	return nil
 }

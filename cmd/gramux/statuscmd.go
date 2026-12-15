@@ -18,10 +18,11 @@ func (c *cli) statusCmd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	lines, failed := diag.Summary(ctx, file, 2*time.Second)
+	lines, failed := diag.Summary(ctx, file, 2*time.Second, c.getenv)
 	for _, l := range lines {
 		fmt.Fprintln(c.out, l)
 	}
+	fmt.Fprintln(c.out, "hook      ", c.hookSummary(file))
 	if failed {
 		return errQuiet
 	}

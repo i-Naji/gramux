@@ -21,11 +21,12 @@ import (
 
 // loginOptions is what the login command needs to reach a running service.
 type loginOptions struct {
-	URL     string // base URL of the service
-	Account string
-	Token   string // a token with the accounts scope
-	Poll    time.Duration
-	Out     io.Writer
+	URL       string // base URL of the service
+	Account   string
+	ConfigArg string // for the next command printed after pairing
+	Token     string // a token with the accounts scope
+	Poll      time.Duration
+	Out       io.Writer
 	// Password asks the owner for the two-step verification password.
 	Password func() (string, error)
 	// Repair forgets a bot's paired owner first, to pair someone else.
@@ -131,7 +132,7 @@ func login(ctx context.Context, o loginOptions) error {
 		switch st.State {
 		case engine.LoginDone:
 			if strings.HasPrefix(st.Reason, "paired with ") {
-				p("%s is %s. To pair someone else: gramux login --account %s --repair", o.Account, st.Reason, o.Account)
+				p("%s is %s. To pair someone else, run gramux login --account %s --repair%s", o.Account, st.Reason, o.Account, o.ConfigArg)
 				return nil
 			}
 			p("%s is connected.", o.Account)
@@ -228,9 +229,11 @@ func (c *cli) loginCmd(ctx context.Context, args []string) error {
 		return err
 	}
 	base := *url
+	var configArg string
 	// The configuration supplies what was not given.
 	if file, err := c.configPath(*path); err == nil {
 		if cfg, err := config.Load(file); err == nil {
+			configArg = diag.ConfigArg(file, c.getenv)
 			if base == "" {
 				base = diag.BaseURL(cfg.Listen)
 			}
@@ -250,6 +253,6 @@ func (c *cli) loginCmd(ctx context.Context, args []string) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	return login(ctx, loginOptions{
-		URL: base, Account: *account, Token: token, Poll: 2 * time.Second, Out: c.out, Password: askPassword(c.out), Repair: *repair,
+		URL: base, Account: *account, ConfigArg: configArg, Token: token, Poll: 2 * time.Second, Out: c.out, Password: askPassword(c.out), Repair: *repair,
 	})
 }

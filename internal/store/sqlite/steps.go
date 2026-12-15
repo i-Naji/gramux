@@ -563,3 +563,5 @@ CREATE TABLE owner_question (
 );
 CREATE INDEX question_end ON owner_question (edited, state, expires);
 `
+
+const questionCard = "ALTER TABLE owner_question ADD COLUMN card TEXT NOT NULL DEFAULT '';"

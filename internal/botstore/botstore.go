@@ -32,7 +32,8 @@ type Store struct {
 	db  *sqlite.DB
 	now func() time.Time
 	// Hub wakes what waits for a chat's news; see Key.
-	Hub *notify.Hub
+	Hub           *notify.Hub
+	QuestionEnded chan struct{}
 }
 
 // Key is what a wait on a chat of a bot account listens to. An empty chat is
@@ -41,7 +42,7 @@ func Key(a engine.Account, chat string) string { return a.String() + "/" + chat 
 
 // New returns a store.
 func New(db *sqlite.DB, now func() time.Time) *Store {
-	return &Store{db: db, now: now, Hub: &notify.Hub{}}
+	return &Store{db: db, now: now, Hub: &notify.Hub{}, QuestionEnded: make(chan struct{}, 1)}
 }
 
 // Item is one thing that an update brought. One of its fields is set.
@@ -74,12 +75,15 @@ func (s *Store) Apply(ctx context.Context, a engine.Account, batch []Item) error
 	}
 	defer tx.Rollback()
 	var keys []string
+	var answered bool
 	for _, x := range batch {
 		switch {
 		case x.Message != nil:
 			m := x.Message
 			if !m.Msg.Out && m.Msg.Edited.IsZero() && m.Chat == m.Msg.FromID && strings.TrimSpace(m.Msg.Text) != "" {
-				err = s.reply(ctx, tx, a, *m)
+				var matched bool
+				matched, err = s.reply(ctx, tx, a, *m)
+				answered = answered || matched
 			}
 			if err == nil {
 				err = s.message(ctx, tx, a, *m)
@@ -91,6 +95,7 @@ func (s *Store) Apply(ctx context.Context, a engine.Account, batch []Item) error
 		case x.Press != nil:
 			if strings.HasPrefix(x.Press.Data, QuestionPrefix) {
 				err = s.choose(ctx, tx, a, x.Press)
+				answered = answered || !x.Press.Closed
 			} else {
 				err = s.press(ctx, tx, "bot_press", a, *x.Press)
 			}
@@ -107,6 +112,9 @@ func (s *Store) Apply(ctx context.Context, a engine.Account, batch []Item) error
 	}
 	if err := tx.Commit(); err != nil {
 		return err
+	}
+	if answered {
+		s.wakeQuestions()
 	}
 	for _, k := range keys {
 		s.Hub.Notify(k)

@@ -3,10 +3,10 @@ package app
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -56,6 +56,7 @@ type OwnerMessage struct {
 	IdempotencyKey string               `json:"idempotency_key"`
 	Buttons        [][]engine.OutButton `json:"-"`
 	buttonsOnly    bool
+	card           *string
 }
 
 // sendOwner sends a journaled message to the owner and returns the id of
@@ -70,6 +71,14 @@ func (s *Service) sendOwner(ctx context.Context, c *call, owner string, kind str
 	parts, err := formatted(in.Text, in.Format)
 	if err != nil {
 		return ActionResult{}, err
+	}
+	if in.card != nil {
+		// Keep the buttons and the question together, including after an edit.
+		last := &parts[len(parts)-1]
+		*in.card = prepareQuestion(last, in, c.g.Name, c.g.AskOnly())
+		if last.Length > QuestionLimit || len(last.Entities) > 100 {
+			return ActionResult{}, bad("question", "leave room for the choices in one message")
+		}
 	}
 	fields := struct {
 		Text, Format string
@@ -136,7 +145,11 @@ func (s *Service) askCard(ctx context.Context, c *call, owner string, in Ask, bu
 		in.ExpiresSeconds = 3600
 	}
 	q.Expires = s.now().Add(time.Duration(in.ExpiresSeconds) * time.Second)
-	res, err := s.sendOwner(ctx, c, owner, "owner ask", OwnerMessage{Text: in.Question, Format: in.Format, IdempotencyKey: q.Key, Buttons: buttons, buttonsOnly: in.ButtonsOnly})
+	var card *string
+	if !in.ButtonsOnly || len(in.Options) > 0 {
+		card = &q.Card
+	}
+	res, err := s.sendOwner(ctx, c, owner, "owner ask", OwnerMessage{card: card, Text: in.Question, Format: in.Format, IdempotencyKey: q.Key, Buttons: buttons, buttonsOnly: in.ButtonsOnly})
 	if err != nil {
 		return q, err
 	}
@@ -177,12 +190,9 @@ func (s *Service) AskOwner(ctx context.Context, g policy.Grant, in Ask) (view As
 	case in.WaitSeconds < 0 || in.WaitSeconds > MaxChatWait:
 		return AskView{}, bad("wait_seconds", "is 0 to %d", MaxChatWait)
 	}
-	var buttons [][]engine.OutButton
-	for i, o := range in.Options {
-		if strings.TrimSpace(o) == "" || len([]rune(o)) > maxButtonText {
-			return AskView{}, bad("options", "each is 1 to %d characters", maxButtonText)
-		}
-		buttons = append(buttons, []engine.OutButton{{Text: o, Data: botstore.QuestionPrefix + strconv.Itoa(i)}})
+	buttons, err := questionButtons(in.Options)
+	if err != nil {
+		return AskView{}, err
 	}
 	q, err := s.askCard(ctx, c, owner, in, buttons)
 	if err != nil {
@@ -262,19 +272,15 @@ func (s *Service) SweepQuestions(ctx context.Context) {
 		return
 	}
 	for _, q := range ended {
-		text := "Over, nothing was done here."
-		if q.State == "answered" {
-			text = "Answered by reply."
-			if q.Choice != "" {
-				text = "Selected: " + q.Choice
+		var card ownerCard
+		if json.Unmarshal([]byte(q.Card), &card) != nil {
+			// Cards sent before version 17 have only their plain chat history.
+			if page, err := s.BotStore.ChatHistory(ctx, q.Bot, q.Owner, engine.HistoryQuery{AfterID: q.Message - 1, Limit: 1}); err == nil && len(page.Messages) == 1 && page.Messages[0].ID == q.Message {
+				card.Body.Text = cut(page.Messages[0].Text, 3800)
 			}
 		}
-		// What was asked stays above the answer.
-		if page, err := s.BotStore.ChatHistory(ctx, q.Bot, q.Owner, engine.HistoryQuery{AfterID: q.Message - 1, Limit: 1}); err == nil &&
-			len(page.Messages) == 1 && page.Messages[0].ID == q.Message && page.Messages[0].Text != "" {
-			text = cut(page.Messages[0].Text, 3900) + "\n\n☑️ " + text
-		}
-		err := s.BotWriter.BotEdit(ctx, q.Bot, q.Owner, q.Message, text, nil, nil)
+		done := card.ended(q)
+		err := s.BotWriter.BotEdit(ctx, q.Bot, q.Owner, q.Message, done.Text, done.Entities, nil)
 		if err != nil && !errors.Is(err, engine.ErrNotFound) && !strings.Contains(err.Error(), "MESSAGE_NOT_MODIFIED") {
 			s.logWarn("closing owner question", "err", err)
 			continue

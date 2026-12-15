@@ -28,11 +28,29 @@ const PendingApproval = "pending_approval"
 // cardTime bounds posting a card, the wait for its turn included.
 const cardTime = 20 * time.Second
 
+var approvalActions = map[string]string{
+	"chat send": "send a message", "chat edit": "edit a message",
+	"chat delete": "delete messages", "chat forward": "forward messages",
+	"chat send file": "send a file", "album send": "send an album",
+	"poll send": "send a poll", "table send": "send a table",
+	"inline send": "send an inline result", "bot start": "start a bot",
+	"scheduled send now": "send scheduled messages now", "scheduled delete": "delete scheduled messages",
+	"message pin": "change a pinned message", "unpin all": "unpin all messages",
+	"poll close": "close a poll", "poll vote": "change a vote",
+	"chat react": "change a reaction", "bot press": "press a bot button",
+	"join": "join a channel", "join decide": "answer a join request", "chat leave": "leave a chat",
+}
+
 // postCard sends a request's card to the owner and puts on record where it is.
 // Until that is done nobody knows the card, so in Saved Messages no agent's
 // write gets in between. A card that cannot be put on record is taken back,
 // and its request ends: the owner is never asked about it.
-func (s *Service) postCard(ctx context.Context, r approval.Request, card engine.Account, owner, text string) (err error) {
+func (s *Service) postCard(ctx context.Context, r approval.Request, card engine.Account, owner string) (err error) {
+	title := r.Caller + " asks for approval"
+	if action := approvalActions[r.Action]; action != "" {
+		title = r.Caller + " wants to " + action
+	}
+	pending := headed("🔐", title, "", approvalBody(r))
 	// A caller that goes away does not leave a card that nobody knows.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cardTime)
 	defer cancel()
@@ -66,12 +84,12 @@ func (s *Service) postCard(ctx context.Context, r approval.Request, card engine.
 	}
 	defer release()
 	if card == s.ApprovalBots[r.Tenant] {
-		msgID, err = s.BotWriter.SendTo(ctx, card, owner, cardRandomID(r.ID), text, engine.SendOptions{Buttons: [][]engine.OutButton{{
+		msgID, err = s.BotWriter.SendTo(ctx, card, owner, cardRandomID(r.ID), pending.Text, engine.SendOptions{Entities: pending.Entities, Buttons: [][]engine.OutButton{{
 			{Text: "✅ Approve", Data: engine.ApprovalPrefix + "y:" + r.ID + ":" + r.Nonce},
 			{Text: "❌ Deny", Data: engine.ApprovalPrefix + "n:" + r.ID + ":" + r.Nonce},
 		}}})
 	} else {
-		msgID, err = s.Chats.SendTo(ctx, card, owner, cardRandomID(r.ID), text+"\n\nReply to this message with ok to approve or no to deny.", engine.SendOptions{})
+		msgID, err = s.Chats.SendTo(ctx, card, owner, cardRandomID(r.ID), pending.Text+"\n\nReply to this message with ok to approve or no to deny.", engine.SendOptions{Entities: pending.Entities})
 	}
 	if err != nil {
 		return err
@@ -203,7 +221,7 @@ func (s *Service) decide(ctx context.Context, r approval.Request, yes bool, at t
 		}
 		s.audit("approval denied", g, a, policy.ErrForbidden, "chat", r.Chat, "action", r.ID)
 		s.unstage(r.ID)
-		s.editCard(ctx, r, "❌ Denied. Nothing was done.")
+		s.editCard(ctx, r, "❌ Denied\nNothing was done.")
 		return nothing, nil
 	}
 	// The sweep leaves it alone from here on.
@@ -325,37 +343,37 @@ func (s *Service) outcome(ctx context.Context, r approval.Request, at *run, resu
 	case part != nil:
 		return partlyEnding(result, part)
 	case errors.Is(err, policy.ErrAccessEnded):
-		return ending{approval.Failed, approval.AccessEnded, nil, "🚫 Nothing was done: " + whyEnded(r.Credential) + ".", err}
+		return ending{approval.Failed, approval.AccessEnded, nil, "🚫 Nothing was done\n" + whyEnded(r.Credential) + ".", err}
 	case isChanged(err):
-		return ending{approval.Failed, approval.Changed, nil, "🚫 Nothing was done: what was approved is not what would be done now. The agent can ask again.", err}
+		return ending{approval.Failed, approval.Changed, nil, "🚫 Nothing was done\nThe request changed after approval. The agent can ask again.", err}
 	case errors.Is(err, errUnchecked):
-		return ending{approval.Failed, Code(err), nil, "⚠️ Approved, but nothing was sent: whether the access still stands could not be checked. The agent can ask again.", err}
+		return ending{approval.Failed, Code(err), nil, "⚠️ Approved, but nothing was sent\nAccess could not be checked. The agent can ask again.", err}
 	case err != nil:
 		p := Explain(err)
-		card := "⚠️ Approved, but it failed: " + p.Code + ". Nothing was done."
+		card := "⚠️ Approved, but it failed\n" + p.Code + ". Nothing was done."
 		if p.RetryAfter > 0 {
-			card = fmt.Sprintf("⚠️ Approved, but Telegram asked to wait %d s before sending. Nothing was sent; the agent can ask again later.", p.RetryAfter)
+			card = fmt.Sprintf("⚠️ Nothing was sent\nYou approved it, but Telegram asked to wait %d s. The agent can ask again later.", p.RetryAfter)
 		}
 		return ending{approval.Failed, p.Code, nil, card, nil}
 	case isUncertain(result):
 		return uncertainEnding(result)
 	}
 	if res, ok := result.(AdminResult); ok && res.State == AdminPartly {
-		return ending{approval.PartlyDone, AdminPartly, res, "⚠️ Approved, but only partly done: " + res.Note + ".", nil}
+		return ending{approval.PartlyDone, AdminPartly, res, "⚠️ Approved, but only partly done\n" + res.Note + ".", nil}
 	}
-	return ending{approval.Done, "", result, "✅ Approved and done." + doneWhere(result), nil}
+	return ending{approval.Done, "", result, "✅ Approved and done" + doneWhere(result), nil}
 }
 
 func uncertainEnding(result any) ending {
-	card := "⚠️ Approved, but uncertain: Telegram did not say whether it was done. Look before it is asked for again."
+	card := "⚠️ Approved, but uncertain\nTelegram did not say whether it was done. Look before it is asked for again."
 	if res, ok := result.(ActionResult); ok && len(res.MessageIDs) > 0 && res.Parts > 0 {
-		card = fmt.Sprintf("⚠️ Approved, but uncertain: %d of %d messages were sent, and Telegram did not say whether the next one was. Look in the chat before it is asked for again.", len(res.MessageIDs), res.Parts)
+		card = fmt.Sprintf("⚠️ Approved, but uncertain\n%d of %d messages were sent, and Telegram did not say whether the next one was. Look in the chat before it is asked for again.", len(res.MessageIDs), res.Parts)
 	}
 	return ending{approval.Uncertain, ActionUncertain, result, card, nil}
 }
 
 func partlyEnding(result any, part *PartlySent) ending {
-	return ending{approval.PartlySent, Code(part.Err), result, "⚠️ Approved, but only partly sent: " + part.count() + ", because " + part.why() + ". The agent can ask for the rest with the same request.", part}
+	return ending{approval.PartlySent, Code(part.Err), result, "⚠️ Approved, but only partly sent\n" + part.count() + ", because " + part.why() + ". The agent can ask for the rest with the same request.", part}
 }
 
 // settled is how the journal's action of a request stands, for a request that
@@ -376,7 +394,7 @@ func (s *Service) settled(ctx context.Context, action string) (e ending, some bo
 	case act.State == journal.Refused || act.Attempted.IsZero():
 		return ending{}, false
 	case act.State == journal.Done:
-		return ending{approval.Done, "", res, "✅ Approved and done." + doneWhere(res), nil}, true
+		return ending{approval.Done, "", res, "✅ Approved and done" + doneWhere(res), nil}, true
 	}
 	res.tell(parts)
 	if act.State == journal.Reserved && !slices.ContainsFunc(parts, func(p journal.Part) bool { return p.State == journal.Attempted }) {
@@ -434,7 +452,7 @@ func (s *Service) resume(ctx context.Context, r approval.Request) {
 			s.note("approval: reading its action", err, "approval", r.ID)
 			return // the next sweep looks again
 		case act.State == journal.Refused:
-			s.conclude(ctx, g, a, r, ending{approval.Failed, "interrupted", nil, "⚠️ Approved, but it was refused, and the service stopped before it could say why. Nothing was done; the agent can ask again.", nil})
+			s.conclude(ctx, g, a, r, ending{approval.Failed, "interrupted", nil, "⚠️ Approved, but refused\nThe service stopped before it could say why. Nothing was done. The agent can ask again.", nil})
 			return
 		case act.State != journal.Reserved || act.Kind == "press" && !act.Attempted.IsZero():
 			e, _ := s.settled(ctx, at.action)
@@ -444,7 +462,7 @@ func (s *Service) resume(ctx context.Context, r approval.Request) {
 		at.begun = slices.ContainsFunc(parts, func(p journal.Part) bool { return p.State != journal.Planned })
 	}
 	if !at.begun && !s.Now().Before(r.Expires) {
-		s.conclude(ctx, g, a, r, ending{approval.Expired, "not begun in time", nil, "⌛ Expired. You approved it, but the service stopped before it began. Nothing was done.", nil})
+		s.conclude(ctx, g, a, r, ending{approval.Expired, "not begun in time", nil, "⌛ Expired\nYou approved it, but the service stopped before it began. Nothing was done.", nil})
 		return
 	}
 	s.carryOutApproved(ctx, g, a, r, at)
@@ -488,13 +506,21 @@ func (s *Service) editCard(ctx context.Context, r approval.Request, outcome stri
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	text := fmt.Sprintf("%s\nAccess: %s · account %s · %s %s · id %s", outcome, r.Caller, r.Account, r.Action, r.Chat, r.ID)
+	line, detail, _ := strings.Cut(outcome, "\n")
+	icon, title, _ := strings.Cut(line, " ")
+	body := approvalBody(r)
+	if detail != "" {
+		body.Text = detail + "\n\n" + body.Text
+	}
+	done := headed(icon, title, " "+s.now().Local().Format("15:04"), body)
 	card := engine.Account{Tenant: r.Tenant, User: r.CardAccount}
 	var err error
 	if s.botCard(r) {
-		err = s.BotWriter.BotEdit(ctx, card, r.CardChat, r.CardMessage, text, nil, nil)
+		err = s.BotWriter.BotEdit(ctx, card, r.CardChat, r.CardMessage, done.Text, done.Entities, nil)
+	} else if editor, ok := s.Chats.(formattedEditor); ok {
+		err = editor.EditFormatted(ctx, card, r.CardChat, r.CardMessage, done.Text, done.Entities)
 	} else {
-		err = s.Chats.EditMessage(ctx, card, r.CardChat, r.CardMessage, text)
+		err = s.Chats.EditMessage(ctx, card, r.CardChat, r.CardMessage, done.Text)
 	}
 	if err != nil {
 		s.logWarn("approval card not updated", "approval", r.ID, "err", err)
@@ -535,13 +561,13 @@ func (s *Service) closeUnanswered(ctx context.Context, r approval.Request) {
 func cardOf(r approval.Request) string {
 	switch {
 	case r.State == approval.Expired:
-		return "⌛ Expired. Nothing was done."
+		return "⌛ Expired\nNothing was done."
 	case r.Reason == approval.AccessEnded:
-		return "🚫 Nothing was done: the access that asked was revoked or changed. If it asks again, that request has a card of its own."
+		return "🚫 Nothing was done\nThe access that asked was revoked or changed. If it asks again, that request has a card of its own."
 	case r.Reason == approval.AskedAgain:
-		return "🚫 Nothing was done: the same was asked for again. The newest request has a card of its own."
+		return "🚫 Nothing was done\nThe same was asked for again. The newest request has a card of its own."
 	}
-	return "🚫 Nothing was done: this request is not waiting any more."
+	return "🚫 Nothing was done\nThis request is not waiting any more."
 }
 
 // carryOutTime bounds carrying out an approved write without files.
@@ -657,7 +683,7 @@ func asked(ctx context.Context, g policy.Grant, r approval.Request) bool {
 // doneWhere says where an approved send went, for the card.
 func doneWhere(result any) string {
 	if res, ok := result.(ActionResult); ok && res.MessageID != 0 {
-		return fmt.Sprintf(" Sent to %s as message %d.", res.Chat, res.MessageID)
+		return fmt.Sprintf("\nSent to %s as message %d.", res.Chat, res.MessageID)
 	}
 	return ""
 }

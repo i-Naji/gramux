@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -24,6 +25,7 @@ import (
 	"github.com/i-Naji/gramux/internal/access"
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/configfile"
+	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/version"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -335,6 +337,10 @@ func accountChecks(ctx context.Context, o Options, cfg *config.Config, base stri
 	}
 	if code, err := getJSON(ctx, base+"/admin/status", token, o.Timeout, &status); err == nil && code == http.StatusOK {
 		for _, a := range status.Accounts {
+			// Bot connections are tracked by the bot reader, not the user connection meter.
+			if slices.ContainsFunc(cfg.AccountList, func(b config.Account) bool { return b.Tenant == tenant && b.ID == a.Account && b.IsBot() }) {
+				continue
+			}
 			c := Check{Name: "status " + a.Account, Status: OK, Detail: "connected"}
 			if !a.Connected {
 				c.Status, c.Detail = Warn, "not connected now (an idle account connects when used)"
@@ -351,7 +357,7 @@ func accountChecks(ctx context.Context, o Options, cfg *config.Config, base stri
 			out = append(out, c)
 		}
 	}
-	out = append(out, botChecks(ctx, o, base, token)...)
+	out = append(out, botChecks(o, Bots(ctx, base, token, o.Timeout))...)
 	if !o.LoginState {
 		return append(out, Check{Name: "login state", Status: Skipped, Detail: "pass --login-state to ask (it may connect idle accounts)"})
 	}
@@ -507,13 +513,13 @@ func mcpCheck(ctx context.Context, base, token, tools, account string, timeout t
 }
 
 // Summary is the compact state of an instance for status.
-func Summary(ctx context.Context, path string, timeout time.Duration) (lines []string, failed bool) {
+func Summary(ctx context.Context, path string, timeout time.Duration, getenv func(string) string) (lines []string, failed bool) {
 	add := func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
 	cfg, err := config.Load(path)
 	if err != nil {
 		add("config     %s: %v", path, err)
 		if errors.Is(err, fs.ErrNotExist) {
-			add("next       gramux setup")
+			add("next       gramux setup%s", ConfigArg(path, getenv))
 		}
 		return lines, true
 	}
@@ -568,11 +574,25 @@ func Summary(ctx context.Context, path string, timeout time.Duration) (lines []s
 	h := Probe(ctx, base, "/healthz", timeout)
 	if h.Status != OK {
 		add("service    %s: %s", base, h.Detail)
-		add("next       gramux serve%s", ConfigArg(path, nil))
+		add("next       gramux serve%s", ConfigArg(path, getenv))
 		return lines, false
 	}
 	r := Probe(ctx, base, "/readyz", timeout)
 	add("service    %s: running, storage %s", base, r.Detail)
+	seen := map[string]bool{}
+	for _, a := range cfg.AccountList {
+		if !a.IsBot() || seen[a.Tenant] {
+			continue
+		}
+		_, token := OwnerToken(path, cfg.Tokens, func(t config.Token) bool { return t.Tenant == a.Tenant && slices.Contains(t.Accounts, a.ID) })
+		if token == "" {
+			continue
+		}
+		seen[a.Tenant] = true
+		for _, check := range botChecks(Options{ConfigPath: path, Getenv: getenv}, Bots(ctx, base, token, timeout)) {
+			add("%-10s %s/%s · %s", "bot", a.Tenant, strings.TrimPrefix(check.Name, "bot "), check.Detail)
+		}
+	}
 	return lines, false
 }
 
@@ -581,25 +601,28 @@ func accountKey(a config.Account) (k struct{ Tenant, User string }) {
 	return k
 }
 
-// botChecks says how each bot account's connection is doing: connected,
-// paired with its owner, and hearing updates.
-func botChecks(ctx context.Context, o Options, base, token string) []Check {
-	var got struct {
-		Bots []struct {
-			Account    string    `json:"account"`
-			Connected  bool      `json:"connected"`
-			Username   string    `json:"username"`
-			Since      time.Time `json:"connected_since"`
-			LastUpdate time.Time `json:"last_update"`
-			Paired     bool      `json:"paired"`
-		} `json:"bots"`
+type BotStatus struct {
+	engine.BotHealth
+	Account string
+	Paired  bool
+}
+
+// Bots reads the status of the bots visible to this owner.
+func Bots(ctx context.Context, base, token string, timeout time.Duration) []BotStatus {
+	var got struct{ Bots []BotStatus }
+	if token == "" {
+		return nil
 	}
-	code, err := getJSON(ctx, base+"/admin/bots", token, o.Timeout, &got)
+	code, err := getJSON(ctx, base+"/admin/bots", token, timeout, &got)
 	if err != nil || code != http.StatusOK {
-		return nil // an older service: nothing to say
+		return nil
 	}
+	return got.Bots
+}
+
+func botChecks(o Options, bots []BotStatus) []Check {
 	var out []Check
-	for _, b := range got.Bots {
+	for _, b := range bots {
 		c := Check{Name: "bot " + b.Account}
 		switch {
 		case !b.Connected:

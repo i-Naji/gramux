@@ -1,19 +1,14 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
-	"path/filepath"
 	"regexp"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/i-Naji/gramux/internal/app"
-	"github.com/i-Naji/gramux/internal/format"
 )
 
 type hookEvent struct {
@@ -21,13 +16,6 @@ type hookEvent struct {
 	CWD   string          `json:"cwd"`
 	Tool  string          `json:"tool_name"`
 	Input json.RawMessage `json:"tool_input"`
-}
-
-type hookQuestion struct {
-	Question    string
-	Header      string
-	Options     []struct{ Label, Description string }
-	MultiSelect bool
 }
 
 type hookCard struct {
@@ -38,104 +26,23 @@ type hookCard struct {
 
 const permissionEvent = "PermissionRequest"
 
-// A match withholds the entire payload, including option labels. Quoting a
-// value or embedding it in a tool's JSON must not expose it in the fallback.
-var hookSecret = regexp.MustCompile(`(?i)--[\w-]*(password|token|secret|api[-_]?key)(\s|=|")|[\w-]*(key|token|secret|password)[\w-]*"?\s*[:=]|authorization"?\s*:|-----BEGIN [^-]*PRIVATE KEY-----|gmx_|\bsk-|ghp_|github_pat_|AKIA[A-Z0-9]+|xox[a-z]-`)
-
-func (e hookEvent) cards(client string) ([]hookCard, error) {
-	esc := html.EscapeString
-	dir := filepath.Clean(e.CWD)
-	project := filepath.Join(filepath.Base(filepath.Dir(dir)), filepath.Base(dir))
-	head := "🖥 " + client + " · " + esc(project) + " · <b>" + esc(e.Tool) + "</b>\n"
-	var cards []hookCard
-	var fields map[string]json.RawMessage
-	_ = json.Unmarshal(e.Input, &fields)
-	var text string
-	switch {
-	case client == "claude" && e.Tool == "AskUserQuestion":
-		var qs []hookQuestion
-		if json.Unmarshal(fields["questions"], &qs) != nil || len(qs) == 0 || len(qs) > 4 {
-			return nil, errors.New("invalid questions")
-		}
-		seen := map[string]bool{}
-		for _, q := range qs {
-			if q.MultiSelect {
-				return nil, errors.New("choose multiple answers in the terminal")
-			}
-			if q.Question == "" || seen[q.Question] || len(q.Options) == 0 || len(q.Options) > 8 {
-				return nil, errors.New("invalid question or options")
-			}
-			seen[q.Question] = true
-			card := hookCard{body: head + esc(q.Header) + "\n" + esc(q.Question), question: q.Question}
-			for _, o := range q.Options {
-				if utf8.RuneCountInString(o.Label) > 64 {
-					return []hookCard{{body: "🖥 " + client + " · Choice too long for a button. Answer in the terminal."}}, nil
-				}
-				if strings.TrimSpace(o.Label) == "" {
-					return nil, errors.New("invalid option")
-				}
-				card.options = append(card.options, o.Label)
-				card.body += "\n<b>" + esc(o.Label) + "</b> — " + esc(o.Description)
-			}
-			card.body += "\n\nChoose a button or reply with your own words."
-			cards = append(cards, card)
-		}
-	case client == "claude" && e.Tool == "ExitPlanMode":
-		if json.Unmarshal(fields["plan"], &text) != nil || strings.TrimSpace(text) == "" {
-			return nil, errors.New("missing plan")
-		}
-		cards = []hookCard{{body: head + esc(text) + "\n\nApprove this plan?", options: []string{"Approve", "Reject"}}}
-	default:
-		var body string
-		if e.Tool == "Bash" || client == "codex" && e.Tool == "apply_patch" {
-			if json.Unmarshal(fields["command"], &text) != nil || strings.TrimSpace(text) == "" {
-				return nil, errors.New("missing command or patch")
-			}
-			body = "<pre>" + esc(text) + "</pre>\n"
-			delete(fields, "command")
-		}
-		if body == "" || len(fields) > 0 {
-			var input any
-			decoder := json.NewDecoder(bytes.NewReader(e.Input))
-			decoder.UseNumber()
-			if err := decoder.Decode(&input); err != nil {
-				return nil, errors.New("missing tool input")
-			}
-			if body != "" {
-				input = fields
-			}
-			var raw bytes.Buffer
-			encoder := json.NewEncoder(&raw)
-			encoder.SetEscapeHTML(false)
-			encoder.SetIndent("", "  ")
-			if err := encoder.Encode(input); err != nil {
-				return nil, err
-			}
-			body += "<pre>" + esc(strings.TrimSuffix(raw.String(), "\n")) + "</pre>\n"
-		}
-		cards = []hookCard{{body: head + body + "\nAllow this once?", options: []string{"Allow once", "Deny"}}}
-	}
-	// Check all questions before exposing the first one.
-	for _, card := range cards {
-		plain, _, err := format.Parse(format.HTML, card.body)
-		if err != nil {
-			return nil, errors.New("cannot format question")
-		}
-		reason := ""
-		switch {
-		case hookSecret.MatchString(plain) || hookSecret.Match(e.Input):
-			reason = "Possible secret hidden."
-		case hookDisguise.MatchString(plain) || hookDisguise.Match(e.Input):
-			reason = "It has hidden characters that change how it reads."
-		case format.Units(plain) > 4096:
-			reason = "Too long for one message."
-		}
-		if reason != "" {
-			return []hookCard{{body: "🖥 " + client + " · " + reason + " Answer in the terminal."}}, nil
-		}
-	}
-	return cards, nil
-}
+// hookSecret finds what looks like a secret. A match withholds the entire
+// payload, since quoting or nesting could expose the value in a part of it. It
+// asks for a value, and not only for a name: "key := x" in a change is code.
+var hookSecret = regexp.MustCompile(strings.Join([]string{
+	// --token VALUE
+	`(?i:--[\w-]*(?:password|passwd|token|secret|api[-_]?key)[\w-]*(?:\s+|=|\\?"))`,
+	// NAME=value, but not NAME=$OTHER
+	`\b[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD)[A-Z0-9_]*=\\?["']?[^\s"'$\\]`,
+	// password: "value"
+	`(?i:(?:password|passwd|secret|token|(?:api|access|private|auth)[-_]?key)\w*\\?["']?\s*(?:=|:=?|=>)\s*\\?["'][^\s"'$\\]{6,})`,
+	// password: value
+	`(?i:\b(?:password|passwd|secret|token|(?:api|access|private|auth)[-_]?key)\\?["']?\s*[:=]\s*[^\s"'=:$(){}\[\]<>,;\\]{8,})`,
+	`(?i:authorization\\?["']?\s*:)`,
+	// https://user:password@host
+	`(?i:://[^/\s:@"']+:[^/\s@"'$]+@)`,
+	`-----BEGIN [^-]*PRIVATE KEY-----`, `gmx_`, `tgs_`, `\bsk-\w`, `gh[pousr]_`, `github_pat_`, `AKIA[A-Z0-9]+`, `xox[a-z]-`,
+}, "|"))
 
 // hookDisguise are characters that make a text read in another order than it
 // runs.
@@ -182,7 +89,7 @@ func decideHook(ctx context.Context, client string, e hookEvent, ask hookAsk) ([
 			answers[card.question] = v.Choice
 			continue
 		}
-		granted = i == 0 && (v.Choice == "Allow once" || v.Choice == "Approve")
+		granted = i == 0 && (v.Choice == app.HookAllow || v.Choice == app.HookApprove)
 	}
 	// Only an explicit approval or a completed interactive answer can reach allow.
 	decision := map[string]any{"behavior": "deny", "message": "The owner denied this on Telegram."}

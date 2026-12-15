@@ -76,7 +76,7 @@ func (c *cli) accessAdd(ctx context.Context, args []string) error {
 		return err
 	}
 	if !doc.Exists {
-		return fmt.Errorf("no configuration at %s; run gramux setup first", file)
+		return fmt.Errorf("no configuration at %s. Run gramux setup%s first", file, diag.ConfigArg(file, c.getenv))
 	}
 	t, ids, err := resolveAccounts(doc, *accounts, *tenant)
 	if err != nil {

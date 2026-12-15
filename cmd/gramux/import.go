@@ -19,6 +19,7 @@ import (
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/configfile"
+	"github.com/i-Naji/gramux/internal/diag"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/filelock"
 	"github.com/i-Naji/gramux/internal/identity"
@@ -179,12 +180,13 @@ func (c *cli) importSession(ctx context.Context, args []string) error {
 				return err
 			}
 		}
-		next := "start gramux serve, then sign in with gramux login --account " + target.User
+		arg := diag.ConfigArg(configured, c.getenv)
+		next := "start gramux serve" + arg + ", then sign in with gramux login --account " + target.User + arg
 		switch {
 		case account.IsBot():
-			next = "see that bot_token_file has the new bot's token, start gramux serve, then pair the bot with gramux login --account " + target.User
+			next = "check bot_token_file, start gramux serve" + arg + ", then pair the bot with gramux login --account " + target.User + arg
 		case account.Session != nil:
-			next = "start gramux serve, which uses the session named in the configuration"
+			next = "start gramux serve" + arg + " to use the configured session"
 		}
 		fmt.Fprintf(out, "%s can be another Telegram user now. Next: %s\n", target, next)
 		return nil
@@ -207,8 +209,7 @@ func (c *cli) importSession(ctx context.Context, args []string) error {
 		return err
 	}
 	fmt.Fprintf(out, "Imported a %s authorization for %s (DC %d) into %s.\n", from, target, data.DC, file)
-	fmt.Fprintln(out, "Start gramux serve to use it. The service now shares this authorization with the app it came from:")
-	fmt.Fprintln(out, "if both connect at once Telegram may end it for both. A QR login gives the service an authorization of its own.")
+	fmt.Fprintf(out, "Start gramux serve%s to use it. Keep the original app disconnected. Telegram may end the shared session if both connect at once.\n", diag.ConfigArg(configured, c.getenv))
 	return nil
 }
 

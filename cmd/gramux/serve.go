@@ -29,16 +29,26 @@ func (i *instance) begin() error {
 		return i.work.Go(name, f)
 	}
 	return errors.Join(
-		start("approval sweep", i.svc.Approvals != nil || len(i.svc.OwnerBots) > 0, func(ctx context.Context) {
+		start("approval sweep", i.svc.Approvals != nil, func(ctx context.Context) {
 			// Cards nobody decided in time count as denied.
 			for engine.Sleep(ctx, 10*time.Second) == nil {
 				_ = recovery.Do(i.log, "approval sweep", func() error {
-					if i.svc.Approvals != nil {
-						i.svc.SweepApprovals(ctx)
-					}
-					i.svc.SweepQuestions(ctx)
+					i.svc.SweepApprovals(ctx)
 					return nil
 				})
+			}
+		}),
+		start("owner questions", len(i.svc.OwnerBots) > 0 && i.svc.BotStore != nil, func(ctx context.Context) {
+			ticker := time.NewTicker(10 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+				case <-i.svc.BotStore.QuestionEnded:
+				}
+				_ = recovery.Do(i.log, "owner questions", func() error { i.svc.SweepQuestions(ctx); return nil })
 			}
 		}),
 		start("upkeep", i.db != nil, func(ctx context.Context) {

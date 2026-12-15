@@ -15,6 +15,7 @@ import (
 
 	"github.com/i-Naji/gramux/internal/access"
 	"github.com/i-Naji/gramux/internal/configfile"
+	"github.com/i-Naji/gramux/internal/diag"
 	"github.com/i-Naji/gramux/internal/policy"
 )
 
@@ -49,19 +50,10 @@ func (c *cli) hookInstall(ctx context.Context, cmd string, args []string) error 
 			continue
 		}
 		seen[client] = true
-		var dir, name string
-		switch client {
-		case "claude":
-			dir, name = c.getenv("CLAUDE_CONFIG_DIR"), "settings.json"
-		case "codex":
-			dir, name = c.getenv("CODEX_HOME"), "hooks.json"
-		default:
-			return fmt.Errorf("unknown hook client %q", client)
+		target, err := c.hookPath(client)
+		if err != nil {
+			return err
 		}
-		if dir == "" {
-			dir = filepath.Join(c.home(), "."+client)
-		}
-		target := filepath.Join(dir, name)
 		info, err := os.Lstat(target)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -78,9 +70,7 @@ func (c *cli) hookInstall(ctx context.Context, cmd string, args []string) error 
 		} else if remove {
 			continue
 		}
-		quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
-		command := "exec " + quote(exe) + " hook " + client + " --config " + quote(file)
-		entry := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": command, "timeout": float64(600), "statusMessage": "Waiting for the Gramux owner"}}}
+		entry := hookEntry(exe, file, client)
 		after, err := editHookFile(before, entry, remove)
 		if err != nil {
 			return fmt.Errorf("%s: %w", target, err)
@@ -124,6 +114,9 @@ func (c *cli) hookInstall(ctx context.Context, cmd string, args []string) error 
 	}
 	if *dry {
 		fmt.Fprintln(c.out, "Dry run, nothing written.")
+	} else if !remove {
+		arg := diag.ConfigArg(file, c.getenv)
+		fmt.Fprintf(c.out, "Next, run these commands in order.\n  gramux hook on%s\n  gramux hook test %s%s\n", arg, strings.Split(*clients, ",")[0], arg)
 	}
 	return nil
 }
@@ -268,4 +261,72 @@ func hookMember(raw []byte, key string, remove bool, edit func([]byte) ([]byte, 
 	}
 	pos := int(d.InputOffset())
 	return slices.Concat(raw[:pos], []byte(prefix), value, raw[pos:]), nil
+}
+
+func (c *cli) hookPath(client string) (string, error) {
+	var dir, name string
+	switch client {
+	case "claude":
+		dir, name = c.getenv("CLAUDE_CONFIG_DIR"), "settings.json"
+	case "codex":
+		dir, name = c.getenv("CODEX_HOME"), "hooks.json"
+	default:
+		return "", fmt.Errorf("unknown hook client %q", client)
+	}
+	if dir == "" {
+		dir = filepath.Join(c.home(), "."+client)
+	}
+	return filepath.Join(dir, name), nil
+}
+
+func hookEntry(exe, file, client string) map[string]any {
+	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
+	command := "exec " + quote(exe) + " hook " + client + " --config " + quote(file)
+	return map[string]any{"hooks": []any{map[string]any{"type": "command", "command": command, "timeout": float64(600), "statusMessage": "Waiting for the Gramux owner"}}}
+}
+
+func (c *cli) hookSummary(file string) string {
+	state, err := readHookState(file)
+	status := "off"
+	switch {
+	case err != nil:
+		status = "cannot read switch"
+	case state.ID != "" && !state.Until.IsZero():
+		status = "on until " + state.Until.Local().Format("2006-01-02 15:04")
+	case state.ID != "":
+		status = "on"
+	}
+	exe, err := c.executable()
+	if err != nil {
+		return status + " · cannot check clients"
+	}
+	var installed []string
+	for _, name := range []string{"claude", "codex"} {
+		path, _ := c.hookPath(name)
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() {
+			installed = append(installed, name+" (cannot check)")
+			continue
+		}
+		raw, err := os.ReadFile(path)
+		without, parseErr := editHookFile(raw, hookEntry(exe, file, name), true)
+		if err != nil || parseErr != nil {
+			installed = append(installed, name+" (cannot check)")
+			continue
+		}
+		if !bytes.Equal(raw, without) {
+			installed = append(installed, name)
+		}
+	}
+	if len(installed) == 0 {
+		return status + " · no clients installed"
+	}
+	status += " · " + strings.Join(installed, ", ")
+	if slices.Contains(installed, "codex") {
+		status += " · check trust in Codex /hooks"
+	}
+	return status
 }

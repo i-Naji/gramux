@@ -70,12 +70,25 @@ func TestAskTheOwnerAndGetTheirAnswer(t *testing.T) {
 	w, f := ownerWorld(t)
 	ask := app.Ask{Question: "Send the digest to the team?", Options: []string{"Yes", "No"}, IdempotencyKey: "q1"}
 	v, err := w.svc.AskOwner(ctx, agentWithOwner, ask)
-	if err != nil || v.State != "waiting" || v.AskID == 0 || len(f.buttons) != 2 || f.buttons[1][0].Text != "No" {
+	if err != nil || v.State != "waiting" || v.AskID == 0 || len(f.buttons) != 1 || len(f.buttons[0]) != 2 || f.buttons[0][1].Text != "No" {
 		t.Fatalf("asked: %+v %v %+v", v, err, f.buttons)
 	}
 	// The owner presses "No"; asking again with the key collects it without
 	// asking twice.
-	w.svc.BotStore.KeepPress(ctx, ownerBot, botstore.Press{Chat: "user:42", Message: v.AskID, FromID: "user:42", Data: f.buttons[1][0].Data})
+	w.svc.BotStore.KeepPress(ctx, ownerBot, botstore.Press{Chat: "user:42", Message: v.AskID, FromID: "user:42", Data: f.buttons[0][1].Data})
+	select {
+	case <-w.svc.BotStore.QuestionEnded:
+	default:
+		t.Fatal("no wake-up after the button press")
+	}
+	f.editErr = errors.New("disconnected")
+	w.svc.SweepQuestions(ctx)
+	w.svc.BotStore = botstore.New(w.db, w.clk.Now)
+	f.editErr = nil
+	w.svc.SweepQuestions(ctx)
+	if len(f.edits) != 2 || !strings.HasPrefix(f.editText, "💬 Answered: No") || !strings.Contains(f.editText, ask.Question) || f.edited != nil {
+		t.Fatal(f.edits)
+	}
 	again, err := w.svc.AskOwner(ctx, agentWithOwner, ask)
 	if err != nil || again.State != "answered" || again.Choice != "No" || *again.Index != 1 || f.sends != 1 {
 		t.Errorf("answered by a press: %+v %v, %d sends", again, err, f.sends)
@@ -328,7 +341,7 @@ func TestOwnerQuestionIsolationAndClosure(t *testing.T) {
 		t.Fatal("late press", err)
 	}
 	w.svc.SweepQuestions(ctx)
-	if ask("d", true).State != "expired" || len(f.edited) != 0 || len(f.edits) != 4 || !strings.Contains(f.editText, "nothing was done") {
+	if ask("d", true).State != "expired" || len(f.edited) != 0 || len(f.edits) != 4 || !strings.HasPrefix(f.editText, "⌛ Not answered") {
 		t.Fatalf("expired cards: %v", f.edits)
 	}
 	w.svc.SweepQuestions(ctx)

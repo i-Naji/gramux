@@ -4,7 +4,7 @@ package sqlite
 // gets to the same by the migrations: a change here needs a migration that
 // makes it too, and a column that a migration adds stands last in its table,
 // where ALTER TABLE puts it.
-const schema = questionSchema + `
+const schema = questionSchema + questionCard + `
 -- The Telegram user that each account is.
 CREATE TABLE account_identity (
 	tenant TEXT NOT NULL, account TEXT NOT NULL, tg_id INTEGER NOT NULL, kind TEXT NOT NULL, seen_at INTEGER NOT NULL,

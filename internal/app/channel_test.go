@@ -418,7 +418,7 @@ func TestACardIsGuardedFromTheMomentItIsSent(t *testing.T) {
 			t.Errorf("a write to the card: %v", err)
 		}
 	}
-	if !strings.Contains(w.eng.TextOf(card), "Approval needed") || e.n != 0 {
+	if !strings.Contains(w.eng.TextOf(card), "wants to send a message") || e.n != 0 {
 		t.Errorf("the card reads %q, %d requests", w.eng.TextOf(card), e.n)
 	}
 }

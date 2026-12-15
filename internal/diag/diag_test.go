@@ -2,11 +2,31 @@ package diag
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestBotConnectionAndPairing(t *testing.T) {
+	var got struct{ Bots []BotStatus }
+	if err := json.Unmarshal([]byte(`{"bots":[
+		{"account":"owner","username":"ownerbot","connected":true,"paired":true},
+		{"account":"new","username":"newbot","connected":true},
+		{"account":"offline","paired":true}
+	]}`), &got); err != nil {
+		t.Fatal(err)
+	}
+	o := Options{ConfigPath: "/h/.config/gramux/config.json", Getenv: func(k string) string { return map[string]string{"HOME": "/h"}[k] }}
+	checks := botChecks(o, got.Bots)
+	if len(checks) != 3 || checks[0].Status != OK || !strings.HasPrefix(checks[0].Detail, "@ownerbot connected") ||
+		checks[1].Status != Warn || checks[1].Next != "gramux login --account new" ||
+		checks[2].Status != Fail || checks[2].Detail != "not connected to Telegram" {
+		t.Fatal(checks)
+	}
+}
 
 func TestBaseURLReachesWildcardsOnLoopback(t *testing.T) {
 	for listen, want := range map[string]string{

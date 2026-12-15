@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -38,6 +39,8 @@ func TestHookDecisions(t *testing.T) {
 		{"claude", "AskUserQuestion", strings.Replace(questions, `"question"`, `"multiSelect":true,"question"`, 1), "skip", ""},
 		{"codex", "mcp__foo__bar", `{"n":42}`, "Deny", "deny"},
 		{"claude", "Bash", bash, "typed", ""},
+		{"claude", "Bash", bash, "wrong-label", ""},
+		{"codex", "Bash", bash, "wrong-index", ""},
 		{"codex", "Bash", bash, "down", ""},
 		{"claude", "Bash", bash, "timeout", ""},
 		{"claude", "Bash", `{"command":"echo --token=hide-me"}`, "note", ""},
@@ -65,6 +68,12 @@ func TestHookDecisions(t *testing.T) {
 					return app.AskView{}, nil
 				case "typed":
 					return app.AskView{AskID: 1, State: "answered", Text: "Allow once"}, nil
+				case "wrong-label":
+					i := 0
+					return app.AskView{AskID: 1, State: "answered", Index: &i, Choice: "Allow once"}, nil
+				case "wrong-index":
+					i := 1
+					return app.AskView{AskID: 1, State: "answered", Index: &i, Choice: app.HookAllow}, nil
 				case "both":
 					if calls == 2 {
 						return app.AskView{AskID: 2, State: "answered", Text: "Other"}, nil
@@ -228,13 +237,17 @@ func TestHookRoundTrip(t *testing.T) {
 	session := &hookClient{"http://localhost/mcp", "hook", &http.Client{Transport: inProcess{h, "hook"}}}
 	w := hookWorld(t)
 	w.must("hook", "on")
-	for i, want := range []string{"answered", "cancelled"} {
+	for i, want := range []string{"answered", "expired", "cancelled"} {
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 		defer cancel()
 		done := make(chan error, 1)
-		c, out := w.cli("", false)
+		var args []string
+		if want == "expired" {
+			args = []string{"--wait", "500ms"}
+		}
+		c, out := w.cli(`{"hook_event_name":"PermissionRequest","cwd":"/project","tool_name":"Bash","tool_input":{"command":"echo test"}}`, false)
 		go func() {
-			done <- c.runHook(ctx, "test", []string{"codex"}, func(string, string) (*hookClient, error) { return session, nil })
+			done <- c.runHook(ctx, "codex", args, func(string, string) (*hookClient, error) { return session, nil })
 		}()
 		var button string
 		select {
@@ -248,19 +261,34 @@ func TestHookRoundTrip(t *testing.T) {
 		testkit.Eventually(t, "question stored", func() bool {
 			return db.QueryRow("SELECT state FROM owner_question WHERE msg_id=?", i+1).Scan(&state) == nil
 		})
-		if i == 0 {
+		switch want {
+		case "answered":
 			if err := svc.BotStore.KeepPress(ctx, bot, botstore.Press{Chat: "user:42", FromID: "user:42", Message: 1, Data: button}); err != nil {
 				t.Fatal(err)
 			}
-		} else {
+		case "cancelled":
 			w.must("hook", "off")
 		}
 		err := <-done
-		if i == 0 && (err != nil || !strings.Contains(out.String(), `"behavior":"allow"`)) {
-			t.Fatalf("decision: %s %v", out, err)
-		}
-		if i == 1 && (!errors.Is(err, context.Canceled) || out.Len() != 0) {
-			t.Fatalf("off: %s %v", out, err)
+		switch want {
+		case "answered":
+			if err != nil || !strings.Contains(out.String(), `"behavior":"allow"`) {
+				t.Fatalf("decision: %s %v", out, err)
+			}
+		case "expired":
+			if !errors.Is(err, context.DeadlineExceeded) || out.Len() != 0 {
+				t.Fatalf("timeout: %s %v", out, err)
+			}
+			testkit.Eventually(t, "question expired", func() bool {
+				ended, err := svc.BotStore.EndedQuestions(ctx)
+				return err == nil && slices.ContainsFunc(ended, func(q botstore.Question) bool {
+					return q.Message == i+1 && q.State == "expired"
+				})
+			})
+		case "cancelled":
+			if !errors.Is(err, context.Canceled) || out.Len() != 0 {
+				t.Fatalf("off: %s %v", out, err)
+			}
 		}
 		if err := db.QueryRow("SELECT state FROM owner_question WHERE msg_id=?", i+1).Scan(&state); err != nil || state != want {
 			t.Fatalf("state %s, want %s, err %v", state, want, err)
@@ -276,6 +304,95 @@ func TestACommandInDisguiseIsLeftToTheTerminal(t *testing.T) {
 		cards, err := e.cards("claude")
 		if err != nil || len(cards) != 1 || len(cards[0].options) != 0 {
 			t.Errorf("%q: %+v %v", command, cards, err)
+		}
+	}
+}
+
+func TestHookCards(t *testing.T) {
+	const folder = "\n📁 project\n\n"
+	const ask = "❓ <b>Claude asks</b>"
+	const command = "🔐 <b>Claude wants to run a command</b>" + folder
+	const edit = "🔐 <b>Claude wants to change a file</b>" + folder
+	const terminal = "🔐 <b>Claude needs you in the terminal</b>" + folder
+	const hint = "\n\nPress, or reply in your own words."
+	for _, tc := range []struct{ tool, input, want string }{
+		{"Bash", `{"command":"echo سلام <hi>","timeout":100,"description":"Print & exit"}`, command + "<pre>echo سلام &lt;hi&gt;</pre>\ntimeout: 100\nIt says: Print &amp; exit"},
+		{"Edit", `{"file_path":"/src/project/a","old_string":"a\nb","new_string":"<c>","replace_all":false}`, edit + "a\n<pre>-a\n-b\n+&lt;c&gt;</pre>"},
+		{"Edit", `{"file_path":"/src/project/a","old_string":"a\nb","new_string":"<c>","replace_all":true}`, edit + "a\n<pre>-a\n-b\n+&lt;c&gt;</pre>\nreplace_all: true"},
+		{"Write", `{"file_path":"/src/project2/a","content":"hello"}`, edit + "/src/project2/a\n<pre>+hello</pre>"},
+		{"NotebookEdit", `{"notebook_path":"n","new_source":"a","cell_id":"c"}`, edit + "n\n<pre>+a</pre>\ncell_id: c"},
+		{"apply_patch", `{"command":"*** Begin Patch\n*** Update File: /src/project/a\n-old\n+new\n*** End Patch"}`, edit + "Update File: a\n<pre>-old\n+new</pre>"},
+		{"apply_patch", `{"patch":"*** Begin Patch\n*** Delete File: /other/a\n*** Add File: /src/project/<b>\n+hello\n*** End Patch"}`, edit + "Delete File: /other/a\nAdd File: &lt;b&gt;\n<pre>+hello</pre>"},
+		{"Read", `{"file_path":"/src/project/lib/file.go"}`, "🔐 <b>Claude wants to use Read</b>" + folder + "file_path: lib/file.go"},
+		{"WebFetch", `{"url":"https://example.org/?a&b","prompt":"Read"}`, "🔐 <b>Claude wants to open a web page</b>" + folder + "https://example.org/?a&amp;b\nprompt: Read"},
+		{"mcp__docs__read", `{"where":{"page":42},"notes":"a\nb"}`, "🔐 <b>Claude wants to use read of docs</b>" + folder + "notes:\n<pre>a\nb</pre>\nwhere:\npage: 42"},
+		{"Other", `{"name":"<x>"}`, "🔐 <b>Claude wants to use Other</b>" + folder + "name: &lt;x&gt;"},
+		{"ExitPlanMode", `{"plan":"**Read** <file>"}`, "📋 <b>Claude has a plan</b>" + folder + "<b>Read</b> &lt;file&gt;\n\nIts commands still ask one by one."},
+		{"ExitPlanMode", `{"plan":"## Check 🙂\nRead [notes](https://example.org/a?b&c)"}`, "📋 <b>Claude has a plan</b>" + folder + "<b>Check 🙂</b>\nRead notes (https://example.org/a?b&amp;c)\n\nIts commands still ask one by one."},
+		{"AskUserQuestion", `{"questions":[{"question":"چای یا قهوه؟","options":[{"label":"چای","description":"سبک"},{"label":"قهوه"}]},{"question":"When?","options":[{"label":"Now"}]}]}`, ask + " · 1 of 2" + folder + "<b>چای یا قهوه؟</b>\n1. چای: سبک\n2. قهوه" + hint + "|" + ask + " · 2 of 2" + folder + "<b>When?</b>\n1. Now" + hint},
+		{"Bash", `{"command":"` + strings.Repeat("🙂", 2048) + `"}`, terminal + "The request is too long for one message."},
+		{"Bash", `{"command":"echo \u202eabc"}`, terminal + "Some characters change how the request reads."},
+		{"AskUserQuestion", `{"questions":[{"question":"First?","options":[{"label":"Yes"}]},{"question":"Last?","options":[{"label":"gmx_secret"}]}]}`, terminal + "The request may hold a secret."},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			cards, err := (hookEvent{Tool: tc.tool, CWD: "/src/project", Input: json.RawMessage(tc.input)}).cards("claude")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, card := range cards {
+				got = append(got, card.body)
+				if strings.HasPrefix(tc.want, terminal) != (len(card.options) == 0) {
+					t.Fatalf("buttons %v", card.options)
+				}
+			}
+			if strings.Join(got, "|") != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestHookPractice(t *testing.T) {
+	c, out := newWorld(t).cli("", false)
+	n := 0
+	err := c.tryHook(t.Context(), "codex", func(_ context.Context, card hookCard) (app.AskView, error) {
+		i := []int{0, 1, 1}[n]
+		n++
+		return app.AskView{AskID: n, State: "answered", Choice: card.options[i], Index: &i}, nil
+	})
+	if err != nil || n != 3 || strings.Contains(out.String(), "hookSpecificOutput") {
+		t.Fatal(out.String(), err)
+	}
+	contains(t, out.String(), "Press Allow once", "would run the command once", "Press Coffee", `would use your answer "Coffee"`, "Press Reject", "would stay in plan mode")
+}
+
+func TestSetupOffersHook(t *testing.T) {
+	for _, tc := range []struct {
+		input         string
+		installed, on bool
+	}{{"\n", false, false}, {"y\n\n", true, false}, {"y\ny\n", true, true}} {
+		w := hookWorld(t)
+		c, out := w.cli(tc.input, true)
+		s := &setup{file: w.cfg, regs: []clientReg{{id: "codex"}}}
+		if err := c.offerPairedHook(t.Context(), s, c.prompter()); err != nil {
+			t.Fatal(err)
+		}
+		contains(t, out.String(), "y/N", "permission hook for codex")
+		if strings.Contains(out.String(), "--config") {
+			t.Fatal(out.String())
+		}
+		state, err := readHookState(w.cfg)
+		if err != nil || (state.ID != "") != tc.on {
+			t.Fatal(err, state)
+		}
+		if tc.installed {
+			contains(t, out.String(), "gramux hook on\n", "gramux hook test codex\n")
+			contains(t, c.hookSummary(w.cfg), "codex", "/hooks")
+			data := fileText(t, filepath.Join(w.home, ".codex", "hooks.json"))
+			contains(t, data, "exec '"+w.exe+"' hook codex --config '"+w.cfg+"'")
+		} else if !strings.Contains(c.hookSummary(w.cfg), "no clients") {
+			t.Fatal(c.hookSummary(w.cfg))
 		}
 	}
 }

@@ -37,6 +37,7 @@ var migrations = []Migration{
 	{14, "no mirror of posts", noMirror},
 	{15, "search terms done", termsDone},
 	{16, "owner questions", func(tx *sql.Tx) error { _, err := tx.Exec(questionSchema); return err }},
+	{17, "formatted owner cards", func(tx *sql.Tx) error { _, err := tx.Exec(questionCard); return err }},
 }
 
 // version is the schema version of this build.

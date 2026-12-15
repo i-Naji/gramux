@@ -48,7 +48,7 @@ func readHookState(file string) (hookState, error) {
 }
 
 func (c *cli) hookCmd(ctx context.Context, args []string) error {
-	if len(args) == 0 || args[0] == "help" || args[0] == "--help" {
+	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
 		fmt.Fprintln(c.out, help["hook"])
 		return nil
 	}
@@ -58,6 +58,9 @@ func (c *cli) hookCmd(ctx context.Context, args []string) error {
 	}
 	if cmd == "codex" || cmd == "claude" || cmd == "test" {
 		if err := c.runHook(ctx, cmd, args[1:], connectHook); err != nil {
+			if cmd == "test" {
+				return err
+			}
 			fmt.Fprintln(c.errOut, "gramux hook:", strings.Join(strings.Fields(err.Error()), " "))
 		}
 		return nil
@@ -118,11 +121,15 @@ func (c *cli) runHook(ctx context.Context, cmd string, args []string, connect fu
 			cmd, args = args[0], args[1:]
 		}
 	}
-	fs := c.flags("hook "+cmd, io.Discard)
+	output := io.Discard
+	if test {
+		output = c.out
+	}
+	fs := c.flags("hook "+cmd, output)
 	path := fs.String("config", "", "configuration file")
 	name := fs.String("access", "hook", "access name")
 	wait := fs.Duration("wait", 5*time.Minute, "maximum wait")
-	if err := fs.Parse(args); err != nil {
+	if done, err := parse(fs, args); done {
 		return err
 	}
 	if fs.NArg() != 0 || *wait <= 0 || *wait > 9*time.Minute || (cmd != "claude" && cmd != "codex") {
@@ -138,7 +145,7 @@ func (c *cli) runHook(ctx context.Context, cmd string, args []string, connect fu
 	}
 	if state.ID == "" {
 		if test {
-			return errors.New("off, run gramux hook on first")
+			return fmt.Errorf("off, run gramux hook on%s first", diag.ConfigArg(file, c.getenv))
 		}
 		return nil
 	}
@@ -169,33 +176,8 @@ func (c *cli) runHook(ctx context.Context, cmd string, args []string, connect fu
 			}
 		}
 	}()
-	var event hookEvent
-	if test {
-		dir, err := os.Getwd()
-		if err != nil {
-			return err
-		}
-		event = hookEvent{Event: permissionEvent, CWD: dir, Tool: "Bash", Input: json.RawMessage(`{"command":"echo 'Gramux hook test'"}`)}
-	} else {
-		const limit = 1 << 20
-		var raw []byte
-		read := make(chan error, 1)
-		go func() {
-			var err error
-			raw, err = io.ReadAll(io.LimitReader(c.in, limit+1))
-			read <- err
-		}()
-		select {
-		case err = <-read:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-		if err != nil || len(raw) > limit || !utf8.Valid(raw) || json.Unmarshal(raw, &event) != nil {
-			return errors.New("invalid or oversized hook input")
-		}
-	}
 	var session *hookClient
-	out, err := decideHook(ctx, cmd, event, func(ctx context.Context, card hookCard) (app.AskView, error) {
+	ask := func(ctx context.Context, card hookCard) (app.AskView, error) {
 		if session == nil {
 			s, err := connect(file, *name)
 			if err != nil {
@@ -204,7 +186,28 @@ func (c *cli) runHook(ctx context.Context, cmd string, args []string, connect fu
 			session = s
 		}
 		return askHook(ctx, session, card)
-	})
+	}
+	if test {
+		return c.tryHook(ctx, cmd, ask)
+	}
+	var event hookEvent
+	const limit = 1 << 20
+	var raw []byte
+	read := make(chan error, 1)
+	go func() {
+		var err error
+		raw, err = io.ReadAll(io.LimitReader(c.in, limit+1))
+		read <- err
+	}()
+	select {
+	case err = <-read:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err != nil || len(raw) > limit || !utf8.Valid(raw) || json.Unmarshal(raw, &event) != nil {
+		return errors.New("invalid or oversized hook input")
+	}
+	out, err := decideHook(ctx, cmd, event, ask)
 	if err != nil {
 		return err
 	}
@@ -296,11 +299,16 @@ func askHook(ctx context.Context, s *hookClient, card hookCard) (app.AskView, er
 	in := app.Ask{
 		Question: card.body, Options: card.options, Format: format.HTML,
 		IdempotencyKey: rand.Text(), ButtonsOnly: card.question == "",
-		ExpiresSeconds: max(1, int(math.Ceil(time.Until(deadline).Seconds()))),
+		ExpiresSeconds: max(1, int(time.Until(deadline).Seconds())),
 	}
 	var id int
 	answered := false
 	cancelCard := sync.OnceFunc(func() {
+		// Expiry belongs to the service. A cancel at the deadline can race
+		// its clock and replace "Not answered" with "Cancelled".
+		if ctx.Err() == context.DeadlineExceeded {
+			return
+		}
 		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer stop()
 		_, _ = s.call(cleanup, "cancel_ask", map[string]string{"idempotency_key": in.IdempotencyKey})
@@ -334,4 +342,47 @@ func askHook(ctx context.Context, s *hookClient, card hookCard) (app.AskView, er
 			return v, nil
 		}
 	}
+}
+
+func (c *cli) tryHook(ctx context.Context, client string, ask hookAsk) error {
+	dir, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(c.out, "Practice only. No command will run. The question and plan are Claude examples.")
+	for _, example := range []struct{ client, tool, input, hint, yes, no string }{
+		{client, "Bash", `{"command":"echo 'Gramux hook test'"}`, "Press Allow once.", "The client would run the command once.", "The client would deny the command."},
+		{"claude", "AskUserQuestion", `{"questions":[{"question":"Tea or coffee?","options":[{"label":"Tea","description":"A calm, lighter pick."},{"label":"Coffee","description":"A stronger pick."}]}]}`, "Press Coffee or reply in your own words.", "Claude would use your answer", ""},
+		{"claude", "ExitPlanMode", `{"plan":"**Check the change**\n1. Read the file.\n2. Run the tests."}`, "Press Reject.", "Claude would start the plan. Commands still need permission.", "Claude would stay in plan mode."},
+	} {
+		fmt.Fprintln(c.out, example.hint)
+		e := hookEvent{Event: permissionEvent, CWD: dir, Tool: example.tool, Input: json.RawMessage(example.input)}
+		out, err := decideHook(ctx, example.client, e, ask)
+		if err != nil || len(out) == 0 {
+			fmt.Fprintln(c.out, "The client would ask in the terminal.")
+			return err
+		}
+		var answer struct {
+			Output struct {
+				Decision struct {
+					Behavior string
+					Input    struct{ Answers map[string]string } `json:"updatedInput"`
+				}
+			} `json:"hookSpecificOutput"`
+		}
+		if err := json.Unmarshal(out, &answer); err != nil {
+			return err
+		}
+		decision := answer.Output.Decision
+		if decision.Behavior == "deny" {
+			fmt.Fprintln(c.out, example.no)
+		} else if len(decision.Input.Answers) > 0 {
+			for _, text := range decision.Input.Answers {
+				fmt.Fprintf(c.out, "%s %q.\n", example.yes, text)
+			}
+		} else {
+			fmt.Fprintln(c.out, example.yes)
+		}
+	}
+	return nil
 }

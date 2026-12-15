@@ -29,7 +29,7 @@ func (c *cli) accountCmd(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		lines, _ := diag.Summary(ctx, file, time.Second)
+		lines, _ := diag.Summary(ctx, file, time.Second, c.getenv)
 		for _, l := range lines {
 			if strings.HasPrefix(l, "account") {
 				fmt.Fprintln(c.out, strings.TrimSpace(strings.TrimPrefix(l, "account")))
@@ -76,7 +76,7 @@ func (c *cli) accountAdd(args []string) error {
 		return err
 	}
 	if !doc.Exists {
-		return fmt.Errorf("no configuration at %s; run gramux setup first", file)
+		return fmt.Errorf("no configuration at %s. Run gramux setup%s first", file, diag.ConfigArg(file, c.getenv))
 	}
 	accounts, err := doc.Accounts()
 	if err != nil {
@@ -135,7 +135,7 @@ func (c *cli) accountAdd(args []string) error {
 	if res.Backup != "" {
 		fmt.Fprintf(c.out, "Previous configuration saved as %s.\n", res.Backup)
 	}
-	fmt.Fprintln(c.out, "No agent can use it yet: give access with gramux access add NAME --account "+a.ID+" ….")
+	fmt.Fprintf(c.out, "To grant access, run gramux access add NAME --account %s%s --chats IDS\n", a.ID, diag.ConfigArg(file, c.getenv))
 	if doc.Engine() == config.EngineGotd && a.Session == nil {
 		fmt.Fprintf(c.out, "After (re)starting serve, connect it with: gramux login --account %s%s\n", a.ID, diag.ConfigArg(file, c.getenv))
 	}

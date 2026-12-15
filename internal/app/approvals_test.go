@@ -57,7 +57,8 @@ func TestAGatedSendWaitsForTheOwnersApproval(t *testing.T) {
 	if n := w.eng.SentTo("user:502"); n != 0 {
 		t.Fatalf("sent before approval: %d", n)
 	}
-	if f.lastChat != "user:42" || !strings.Contains(f.lastText, "the deal is off") || !strings.Contains(f.lastText, "sender") {
+	if f.lastChat != "user:42" || !strings.HasPrefix(f.lastText, "🔐 sender wants to send a message\n") ||
+		!strings.Contains(f.lastText, "│ the deal is off") || !strings.Contains(f.lastText, "Until "+res.Expires.Local().Format("15:04")) {
 		t.Errorf("card: %q to %s", f.lastText, f.lastChat)
 	}
 	// Asking again waits for the same card.
@@ -76,6 +77,7 @@ func TestAGatedSendWaitsForTheOwnersApproval(t *testing.T) {
 	if n := w.eng.SentTo("user:502"); n != 0 {
 		t.Fatalf("sent without the owner: %d", n)
 	}
+	_, before, _ := strings.Cut(f.lastText, "\n")
 	// The owner approves: it is sent once, as asked.
 	w.svc.HandlePress(ctx, cardBot, p)
 	w.svc.HandlePress(ctx, cardBot, p)
@@ -86,7 +88,7 @@ func TestAGatedSendWaitsForTheOwnersApproval(t *testing.T) {
 	if err != nil || st.State != approval.Done || !strings.Contains(string(st.Result), `"message_id"`) {
 		t.Errorf("status: %+v %v", st, err)
 	}
-	if !strings.HasPrefix(f.editText, "✅") || !strings.Contains(f.editText, "Sent to user:502") || f.edited != nil {
+	if !strings.HasSuffix(f.editText, before) || !strings.HasPrefix(f.editText, "✅ Approved and done "+w.clk.Now().Local().Format("15:04")+"\nSent to user:502") || f.edited != nil {
 		t.Errorf("card after approval: %q", f.editText)
 	}
 	other := g

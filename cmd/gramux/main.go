@@ -32,13 +32,13 @@ Get started
   gramux setup --client codex        connect Codex (also claude or cursor)
   gramux serve                       run the service (MCP at /mcp and administration)
   gramux doctor                      check configuration, service and an agent's MCP access
-  gramux status                      compact configuration and reachability
+  gramux status                      check service, accounts, bots and hooks
   gramux audit                       what each agent wrote and was refused (owner, on this host)
 
 Accounts and access
   gramux account list | add ID ...   accounts and how they are authorized
   gramux account remove ID           remove an account locally with the service stopped
-  gramux login --account ID          connect a managed account: scan a QR code with your phone
+  gramux login --account ID          scan a QR code or pair a bot
   gramux import --account ID ...     copy an existing authorization (Telethon, Pyrogram, GramJS,
                                      gogram session string, or Telegram Desktop tdata)
   gramux access list | add NAME ... | revoke NAME
@@ -51,6 +51,8 @@ Agents
   gramux mcp [--url URL] [--token-file FILE] [--account ID] [--tools LIST]
                                      stdio MCP launcher that forwards to the running service
   gramux skill install|uninstall [--client codex,claude | --dir DIR]
+  gramux alert list|add|remove       manage alerts sent to your owner bot
+  gramux oauth open|close|list|revoke   manage remote clients
 
 More
   gramux backup FILE                 copy the database, also while the service runs
@@ -83,6 +85,7 @@ var help = map[string]string{
 Choose a Telegram account and what your agent can read. Review the changes
 before saving. For a new QR login, start Gramux when prompted and scan the code.
 Use --dry-run to preview changes or --fixture to try sample chats.
+With a paired owner bot, you can opt into Telegram permission prompts.
 
 Without a terminal, or with --non-interactive, everything comes from flags and
 nothing is registered or installed unless named. A live account is never chosen
@@ -111,18 +114,21 @@ Copies the database to FILE, a new file that only you can read, and checks the
 copy. It names what killed backups left beside FILE. The service may go on running. Sessions, the configuration and tokens are
 not in it. To restore: stop the service, move the database and its -wal and -shm
 files away, and put FILE in the database's place.`,
-	"login": `gramux login --account ID [--config FILE] [--url URL] [--token-file FILE]
+	"login": `gramux login --account ID [--config FILE] [--url URL] [--token-file FILE] [--repair]
 
-Connects a managed account through the running service: shows a QR code to scan
-in Telegram (Settings, Devices, Link Desktop Device) and asks for the two-step
-password if the account has one. The owner token comes from --token-file,
+Start gramux serve first. For a user account, scan the QR code in Telegram
+under Settings, Devices, Link Desktop Device. Enter your two-step password
+if asked. For a bot, open the private link and press Start. Use --repair
+only to forget its paired owner and pair again.
+
+The owner token comes from --token-file,
 GRAMUX_TOKEN, TELEGRAM_SERVICE_TOKEN, or the owner token file next to the
 configuration, in that order.`,
-	"import": `gramux import --account ID (--session-file FILE | --tdata DIR) [--config FILE]
+	"import": `gramux import --account ID [--session-file FILE | --tdata DIR] [--config FILE]
              [--tenant ID] [--passcode-file FILE] [--tdata-account N] [--force]
 
-Copies an existing authorization into the account's own session file. Stop the
-service first: import does not run beside it. The credential is read from a file, never from the command line.
+Stop the service first. Choose one source to copy into the account's session
+file. Only --force can run without a source.
 
 An account stays the Telegram user it first was. --force lets it be another: it
 clears the account's pending approvals, research jobs and caches, and a bot's
@@ -131,20 +137,22 @@ a source, that session takes its place: give it also if you imported it before
 and it was refused. --force alone is for a bot with a new token, or a new login
 with gramux login. The journal of sends, the audit log and files are kept, but
 agents can send only what you put in owner/, not what was downloaded.`,
-	"hook": `gramux hook install|uninstall --client claude,codex [--dry-run]
+	"hook": `gramux hook install|uninstall [--client claude,codex] [--dry-run]
 gramux hook on [--for DURATION] | off | status
-gramux hook test [claude|codex]
+gramux hook test [claude|codex] [--wait 5m] [--access hook]
 gramux hook claude|codex [--wait 5m] [--access hook]
 
 All commands accept --config FILE. Pair the owner bot before installing.
-Starts off. Review the hook in Codex /hooks. Commands go to Telegram.
-The wait limit is 9m. No decision leaves the usual permission flow in place.
+The hook starts off. Review it in Codex /hooks, then run gramux hook on.
+Commands and tool inputs go to Telegram. Filters can miss secrets.
+gramux hook test sends a sample command, question and plan. It runs nothing.
+If you do not answer, the client handles the prompt. The wait limit is 9m.
 A shell running as you can read the token or change the hook.`,
 	"mcp": `gramux mcp [--url URL] [--token-file FILE] [--account ID] [--tools LIST]
 gramux mcp add CLIENT [--access NAME] [--name telegram] [--tools LIST] [--account ID]
                       [--dry-run] [--replace] [--file FILE] [--config FILE]
 gramux mcp remove CLIENT [--name telegram] [--access NAME] [--revoke [--tenant T]]
-                         [--force] [--dry-run]
+                         [--force] [--dry-run] [--file FILE] [--config FILE]
 
 Without add or remove: the stdio launcher. It reads MCP messages on stdin and
 forwards each to the running service; stdout carries only the protocol. The
@@ -158,6 +166,7 @@ access and its token, or nothing if the access cannot be revoked.`,
 	"account": `gramux account list [--config FILE]
 gramux account add ID [--tenant T] (--qr | --tdata DIR [--tdata-account N]
                    [--passcode-file FILE] | --session-file FILE) [--mode light|normal]
+gramux account add ID --bot-token-file FILE [--allow-users IDS] [--tenant T]
 gramux account remove ID [--tenant T] [--dry-run] [--yes] [--config FILE]
 
 add configures another account. --qr is a managed login made with gramux login;
@@ -171,7 +180,11 @@ pass --yes to confirm. The Telegram login stays open.`,
 gramux access add NAME --account IDS [--profile read-only|reply|research|custom]
                   [--chats IDS | --all-chats] [--send-to IDS] [--sources LIST]
                   [--scopes LIST] [--bots LIST] [--allow-join] [--allow-deliver]
-                  [--allow-files] [--rotate] [--replace-access] [--dry-run]
+                  [--allow-files] [--allow-owner] [--owner-bot ID] [--allow-admin]
+                  [--approve LIST] [--approve-chats IDS] [--approval-bot ID]
+                  [--max-per-hour N] [--max-per-day N] [--max-new-per-day N]
+                  [--max-deletes-per-day N]
+                  [--expires TIME] [--rotate] [--replace-access] [--dry-run]
                   [--tenant T]
 gramux access revoke NAME [--tenant T] [--force]
 
@@ -242,7 +255,7 @@ ids of messages sent and the hash of the request. Message text is never
 kept. Entries are kept for audit_retention_days (default 90). Agents see their
 own entries through the audit tool.`,
 	"health": "gramux health [--config FILE] [--addr HOST:PORT] [--timeout 3s]\n\nExits 0 when the running service answers /readyz, and fails with the reason otherwise.\nMade for a container's health check; it contacts only the service at its own address.",
-	"status": "gramux status [--config FILE]\n\nShows the configuration, accounts, access and whether the service answers.",
+	"status": "gramux status [--config FILE]\n\nShows accounts, access, service health, bot connections and installed hooks.",
 	"doctor": `gramux doctor [--config FILE] [--access NAME] [--token-file FILE] [--tools LIST]
               [--account ID] [--login-state] [--timeout DURATION]
 

@@ -13,6 +13,7 @@ import (
 
 	"github.com/i-Naji/gramux/internal/approval"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/format"
 	"github.com/i-Naji/gramux/internal/jobs"
 	"github.com/i-Naji/gramux/internal/journal"
 	"github.com/i-Naji/gramux/internal/policy"
@@ -83,9 +84,10 @@ func isCarrying(ctx context.Context) bool {
 type heldWrite struct {
 	// Fields and Files are compared when it is carried out. Shown is what the
 	// owner was shown.
-	Fields json.RawMessage `json:"fields"`
-	Files  []fileMark      `json:"files,omitempty"`
-	Shown  string          `json:"shown"`
+	Fields       json.RawMessage `json:"fields"`
+	Files        []fileMark      `json:"files,omitempty"`
+	Shown        string          `json:"shown"`
+	OwnerContext string          `json:"owner_context,omitempty"` // never shown to the client
 }
 
 func heldOf(r approval.Request) (h heldWrite, err error) {
@@ -317,7 +319,7 @@ func (s *Service) hold(ctx context.Context, c *call, payload any, preview string
 	// to its own client leaves that out.
 	around, told := s.surroundings(ctx, c), ""
 	if c.readsAll() {
-		told = around
+		told, around = around, ""
 	}
 	// One access posts one card at a time, so that the cards of another do not
 	// stand behind many of it.
@@ -326,7 +328,7 @@ func (s *Service) hold(ctx context.Context, c *call, payload any, preview string
 		return nil, fmt.Errorf("%w: the access's other requests are still being put to the owner: %w", engine.ErrNotSent, err)
 	}
 	defer release()
-	raw, err := json.Marshal(heldWrite{Fields: fields, Files: marks, Shown: told + preview + showFiles(marks)})
+	raw, err := json.Marshal(heldWrite{Fields: fields, Files: marks, Shown: told + preview + showFiles(marks), OwnerContext: around})
 	if err != nil {
 		return nil, err
 	}
@@ -360,7 +362,7 @@ func (s *Service) hold(ctx context.Context, c *call, payload any, preview string
 		}
 		return nil, fmt.Errorf("%w: %w", engine.ErrNotSent, err)
 	}
-	if err := s.postCard(ctx, r, card, owner, approvalCard(r, around+preview+showFiles(marks))); err != nil {
+	if err := s.postCard(ctx, r, card, owner); err != nil {
 		s.unstage(r.ID)
 		return nil, err
 	}
@@ -482,13 +484,18 @@ func cut(text string, most int) string {
 	return string(runes[:kept]) + fmt.Sprintf("…\n[shortened: %d of %d characters are not shown]", len(runes)-kept, len(runes))
 }
 
-func approvalCard(r approval.Request, preview string) string {
-	where := ""
+func approvalBody(r approval.Request) format.Part {
+	h, _ := heldOf(r)
+	// The heading says who wants what, unless the action has no words there.
+	head := "Account: " + r.Account
 	if r.Chat != "" {
-		where = " in " + r.Chat
+		head += "\nChat: " + r.Chat
 	}
-	return fmt.Sprintf("🔐 Approval needed\nAccess: %s · account %s\nAction: %s%s\n\n%s\n\nExpires %s UTC · id %s",
-		r.Caller, r.Account, r.Action, where, cut(preview, maxShown), r.Expires.UTC().Format("15:04"), r.ID)
+	if approvalActions[r.Action] == "" {
+		head += "\nAction: " + r.Action
+	}
+	return format.Part{Text: fmt.Sprintf("%s\n\n%s\n\nUntil %s · id %s", head,
+		cut(h.OwnerContext+h.Shown, maxShown), r.Expires.Local().Format("15:04"), r.ID)}
 }
 
 // isChanged reports whether carrying a request out found something else than
