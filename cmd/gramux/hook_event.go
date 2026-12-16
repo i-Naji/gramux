@@ -32,6 +32,9 @@ const permissionEvent = "PermissionRequest"
 var hookSecret = regexp.MustCompile(strings.Join([]string{
 	// --token VALUE
 	`(?i:--[\w-]*(?:password|passwd|token|secret|api[-_]?key)[\w-]*(?:\s+|=|\\?"))`,
+	// -Password VALUE and $env:NAME = VALUE
+	`(?i:(?:^|[\s"])-(?:\w*(?:password|passwd|token|secret|credential)|api[-_]?key)(?:\s+|:)\\?["']?[^\s"'$\\-])`,
+	`(?i:\$env:\w*(?:key|token|secret|password|passwd)\w*\s*=\s*\\?["']?[^\s"'$\\])`,
 	// NAME=value, but not NAME=$OTHER
 	`\b[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD)[A-Z0-9_]*=\\?["']?[^\s"'$\\]`,
 	// password: "value"
