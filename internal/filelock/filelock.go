@@ -79,7 +79,7 @@ func open(file string, flags int) (*os.File, error) {
 	opened, err := f.Stat()
 	if err == nil {
 		var named os.FileInfo
-		if named, err = os.Lstat(file); err == nil && (!opened.Mode().IsRegular() || links(opened) > 1 || !os.SameFile(opened, named)) {
+		if named, err = os.Lstat(file); err == nil && (!opened.Mode().IsRegular() || links(file, opened) > 1 || !os.SameFile(opened, named)) {
 			err = refused
 		}
 	}
@@ -99,8 +99,8 @@ func Beside(path string) (release func(), err error) {
 	if err != nil {
 		return nil, err
 	}
-	if info, err := os.Stat(file); err == nil && info.Mode().IsRegular() && links(info) > 1 {
-		return nil, fmt.Errorf("%s has %d names (hard links), and each would have a lock of its own; remove the others or make them copies", file, links(info))
+	if info, err := os.Stat(file); err == nil && info.Mode().IsRegular() && links(file, info) > 1 {
+		return nil, fmt.Errorf("%s has %d names (hard links), and each would have a lock of its own; remove the others or make them copies", file, links(file, info))
 	}
 	return Take(file + ".lock")
 }

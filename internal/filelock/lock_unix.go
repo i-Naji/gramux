@@ -14,7 +14,7 @@ import (
 const noFollow = unix.O_NOFOLLOW
 
 // links is how many names a file has.
-func links(info os.FileInfo) int {
+func links(_ string, info os.FileInfo) int {
 	if st, ok := info.Sys().(*syscall.Stat_t); ok {
 		return int(st.Nlink)
 	}

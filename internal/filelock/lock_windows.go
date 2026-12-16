@@ -12,8 +12,20 @@ import (
 // noFollow has no counterpart here; open looks for links itself.
 const noFollow = 0
 
-// links is how many names a file has, which a FileInfo does not tell here.
-func links(os.FileInfo) int { return 1 }
+// links is how many names a file has, which a FileInfo does not tell here. A
+// file that cannot be asked counts as one with several.
+func links(file string, _ os.FileInfo) int {
+	f, err := os.Open(file)
+	if err != nil {
+		return 2
+	}
+	defer func() { _ = f.Close() }()
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info); err != nil {
+		return 2
+	}
+	return int(info.NumberOfLinks)
+}
 
 // span is the locked byte. Windows keeps others from reading what is locked,
 // so it lies far behind the holder's process id.
