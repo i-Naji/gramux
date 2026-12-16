@@ -1,14 +1,9 @@
-# Release build for Gramux: linux and darwin, amd64 and arm64, static, with
-# checksums, an SBOM for each archive and the licences of the dependencies.
-# See docs/development.md#releasing for what has been tried and what not.
+# Release build for Linux and macOS, amd64 and arm64: static binaries in
+# archives with the documentation and the licences of the dependencies, plus
+# checksums and an SBOM for each archive. Run scripts/licenses.sh first; make
+# snapshot does both. See docs/development.md#releasing.
 version: 2
 project_name: gramux
-
-before:
-  hooks:
-    - go mod verify
-    # The licence texts of every module the binary links, for the archives.
-    - go run github.com/google/go-licenses@v1.6.0 save ./cmd/gramux --save_path=dist/licenses --force
 
 builds:
   - id: gramux
@@ -30,29 +25,29 @@ archives:
     name_template: "gramux_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     files:
       - README.md
+      - CHANGELOG.md
+      - SECURITY.md
+      - LICENSE
       - config.example.json
       - docs/*.md
       - deploy/*
       - examples/*
-      - src: dist/licenses/**/*
+      - src: build/licenses/**/*
         dst: licenses
-        strip_parent: false
 
 checksum:
   name_template: checksums.txt
   algorithm: sha256
 
-# One SBOM for each archive. This runs syft, which has to be on the PATH.
 sboms:
   - id: archives
     artifacts: archive
 
 snapshot:
-  version_template: "{{ incrementPatch .Version }}-snapshot"
+  version_template: "{{ incpatch .Version }}-snapshot"
 
-changelog:
-  disable: true
-
-# Publishing is left to whoever releases: upload dist/ by hand or turn this on.
+# The workflow publishes the draft once the archives are attested.
 release:
-  disable: true
+  draft: true
+  prerelease: auto
+  name_template: "Gramux {{ .Version }}"

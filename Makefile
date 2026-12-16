@@ -2,7 +2,7 @@
 
 GO ?= go
 
-.PHONY: build check fmt vet lint test vuln
+.PHONY: build check fmt vet lint test vuln snapshot
 
 build:
 	$(GO) build -o bin/gramux ./cmd/gramux
@@ -29,3 +29,9 @@ test:
 # library. It needs network access and runs a pinned govulncheck; raise the version now and then.
 vuln:
 	$(GO) run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+# snapshot builds the release archives in dist/ without publishing them. It
+# needs goreleaser and syft.
+snapshot:
+	./scripts/licenses.sh
+	goreleaser release --snapshot --clean

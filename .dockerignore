@@ -18,3 +18,4 @@ config.json.*
 **/*.db*
 **/*.session*
 **/*.partial
+build
