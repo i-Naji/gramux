@@ -5,7 +5,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"os"
 
 	"github.com/i-Naji/gramux/internal/clients"
 	"github.com/i-Naji/gramux/internal/config"
@@ -32,11 +31,7 @@ func (c *cli) mcpClientFlags(cmd string) (*flag.FlagSet, clientFlags) {
 }
 
 func (c *cli) home() string {
-	if h := c.getenv("HOME"); h != "" {
-		return h
-	}
-	h, _ := os.UserHomeDir()
-	return h
+	return configfile.Home(c.getenv)
 }
 
 func (c *cli) mcpAdd(ctx context.Context, args []string) error {

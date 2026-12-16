@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -34,15 +35,27 @@ func DefaultPath(getenv func(string) string) (string, error) {
 	if x := getenv("XDG_CONFIG_HOME"); x != "" && filepath.IsAbs(x) {
 		return filepath.Join(x, "gramux", "config.json"), nil
 	}
-	home := getenv("HOME")
+	home := Home(getenv)
 	if home == "" {
-		h, err := os.UserHomeDir()
-		if err != nil {
-			return "", errors.New("cannot find the home directory; pass --config FILE")
-		}
-		home = h
+		return "", errors.New("cannot find the home directory; pass --config FILE")
 	}
 	return filepath.Join(home, ".config", "gramux", "config.json"), nil
+}
+
+// Home is the user's home directory, or "". Git Bash on Windows can have a HOME
+// of its own, which the agents' clients do not see.
+func Home(getenv func(string) string) string {
+	first, second := "HOME", "USERPROFILE"
+	if runtime.GOOS == "windows" {
+		first, second = second, first
+	}
+	for _, name := range []string{first, second} {
+		if h := getenv(name); h != "" {
+			return h
+		}
+	}
+	h, _ := os.UserHomeDir()
+	return h
 }
 
 // Resolve is the configuration path for a --config value, which may be
@@ -506,12 +519,41 @@ func RemoveTokenFile(configPath, name string) (bool, error) {
 	return true, os.Remove(path)
 }
 
-// Quote writes s for a POSIX shell when it needs quoting.
+// Quote writes s for the shell when it needs quoting.
 func Quote(s string) string {
-	if s != "" && strings.IndexFunc(s, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("/._-+:=@,%", r))
-	}) < 0 {
+	if runtime.GOOS == "windows" {
+		return quoteWindows(s)
+	}
+	return quotePOSIX(s)
+}
+
+func plain(s, also string) bool {
+	return s != "" && strings.IndexFunc(s, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune(also, r))
+	}) < 0
+}
+
+func quotePOSIX(s string) string {
+	if plain(s, "/._-+:=@,%") {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// quoteWindows writes s for PowerShell, and for cmd.exe too unless it holds
+// what only single quotes protect in PowerShell.
+func quoteWindows(s string) string {
+	switch {
+	case plain(s, `\/._-+:=`):
+		return s
+	case !strings.ContainsAny(s, "$`\"“”„"):
+		return `"` + s + `"`
+	}
+	return PowerShell(s)
+}
+
+// PowerShell writes s in single quotes for PowerShell, which takes the curly
+// ones for the same.
+func PowerShell(s string) string {
+	return "'" + strings.NewReplacer("'", "''", "‘", "‘‘", "’", "’’", "‚", "‚‚", "‛", "‛‛").Replace(s) + "'"
 }
