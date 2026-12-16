@@ -21,7 +21,6 @@ import (
 	"github.com/i-Naji/gramux/internal/diag"
 	"github.com/i-Naji/gramux/internal/format"
 	"github.com/i-Naji/gramux/internal/policy"
-	"golang.org/x/sys/unix"
 )
 
 type hookState struct {
@@ -156,10 +155,11 @@ func (c *cli) runHook(ctx context.Context, cmd string, args []string, connect fu
 		ctx, end = context.WithDeadline(ctx, state.Until)
 		defer end()
 	}
-	parent := os.Getppid()
+	orphaned, done := watchParent()
+	defer done()
 	active := func() bool {
 		current, err := readHookState(file)
-		return err == nil && current.ID == state.ID && parent == os.Getppid() && !closedHookPipe(c.out)
+		return err == nil && current.ID == state.ID && !orphaned() && !closedHookPipe(c.out)
 	}
 	go func() {
 		ticker := time.NewTicker(250 * time.Millisecond)
@@ -231,9 +231,7 @@ func closedHookPipe(w io.Writer) bool {
 	if info.Mode()&(os.ModeNamedPipe|os.ModeSocket) == 0 {
 		return false
 	}
-	p := []unix.PollFd{{Fd: int32(f.Fd()), Events: unix.POLLOUT}}
-	_, err = unix.Poll(p, 0)
-	return err == nil && p[0].Revents&(unix.POLLERR|unix.POLLHUP|unix.POLLNVAL) != 0
+	return noReader(f)
 }
 
 type hookClient struct {
