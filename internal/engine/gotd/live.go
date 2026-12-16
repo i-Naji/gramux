@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -24,6 +23,7 @@ import (
 	"github.com/i-Naji/gramux/internal/engine/gotd/state"
 	"github.com/i-Naji/gramux/internal/identity"
 	"github.com/i-Naji/gramux/internal/notify"
+	"github.com/i-Naji/gramux/internal/private"
 	"github.com/i-Naji/gramux/internal/recovery"
 	"github.com/i-Naji/gramux/internal/usage"
 )
@@ -779,7 +779,7 @@ func (l *Live) storage(ctx context.Context, a engine.Account) (session.Storage, 
 	if src, ok := l.Sources[a]; ok {
 		return src.Storage(ctx)
 	}
-	return &session.FileStorage{Path: l.SessionPath(a)}, nil
+	return &sessionFile{file: session.FileStorage{Path: l.SessionPath(a)}}, nil
 }
 
 // Register makes accounts known before any of them connects, so a call
@@ -794,7 +794,7 @@ func (l *Live) Register(accounts ...engine.Account) {
 func (l *Live) Run(ctx context.Context, accounts []engine.Account) error {
 	l.Register(accounts...)
 	for _, a := range accounts {
-		if err := os.MkdirAll(filepath.Dir(l.SessionPath(a)), 0o700); err != nil {
+		if err := private.MkdirAll(filepath.Dir(l.SessionPath(a))); err != nil {
 			return err
 		}
 	}
