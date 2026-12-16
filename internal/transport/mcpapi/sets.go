@@ -47,7 +47,7 @@ func chosen(text string) (string, error) {
 	for i, p := range parts {
 		parts[i] = strings.TrimSpace(p)
 		if _, set := sets[parts[i]]; !set && parts[i] != everything && !known(parts[i]) {
-			return "", fmt.Errorf("tools: there is no set or tool called %.40q; the sets are core, media, manage, compose, bots, research and all", parts[i])
+			return "", fmt.Errorf("tools: there is no set or tool called %.40q; the sets are core, watch, media, manage, compose, bots, admin, research and all", parts[i])
 		}
 	}
 	if slices.Contains(parts, everything) {

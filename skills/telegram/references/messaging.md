@@ -6,7 +6,7 @@
 - Ids look like `user:N`, `chat:N` and `channel:N`, and they belong to the account. Don't reuse an id across accounts.
 - Use a public `@username` where a chat alias is accepted. Prefer a verified ID because handles can change hands.
 - `me` is the user's own Saved Messages on the account in use. On a bot account (`access` shows `kind: bot`), `me` is the owner's chat with the bot, and reads show only what the bot received since `kept.since`. Use it when they say "send it to me" or "save this". The token must list `me` (or that account's own id) to read or send there.
-- Check the chat’s `access` flags for read and send permissions. A match in `find` alone grants neither.
+- Check the chat's `access` flags for read and send permissions. A match in `find` alone grants neither.
 
 ## Read without side effects
 
@@ -47,7 +47,7 @@
 - Use `wait` with the last `newest_id` as `after_id`. For `changes`, start without a cursor and pass back each returned cursor. After a reset or gap, read affected chats again.
 - `pending_replies` finds likely unanswered conversations. `catch_up` with `from_mark: true` advances the saved position. Report `not_read` and partial coverage.
 - Use `draft_save` only if asked to save a Telegram draft. It can replace an existing draft.
-- Use `view` for an authorized image, text file or supported PDF. It saves the attachment on the service host.
+- Use `view` for an authorized image or text file. It saves the attachment on the service host.
 - `approval_status` may return `pending`, `approved` or `carrying_out` before the result. Only `done` confirms completion. Stop on `denied` or `expired`. For `failed`, check the reason. If the source changed, review it again. If access ended, tell the user.
 - For `partly_done`, check `steps_done` and `note` before considering the remaining steps. A failed kick can leave someone banned. For `partly_sent`, an identical retry with the same key can require another approval.
 - On `cap_reached`, check `usage` and respect `retry_after_seconds`.

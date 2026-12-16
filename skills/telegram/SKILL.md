@@ -28,7 +28,7 @@ You act through the user's Telegram accounts, inside the limits of one access to
 3. Reading marks nothing as read. Say so when a page or a window was incomplete.
 4. Each send takes an `idempotency_key`. New key for each new message. To repeat a call whose answer you did not get: same account, same arguments, same key. Gramux then repeats nothing that was sent. Keys are kept for 30 days unless the owner changed that. Never change the key or the account to try again.
 
-## What a write answers
+## After a write
 
 | State | Meaning | Next |
 |---|---|---|
@@ -43,9 +43,9 @@ Not sure what you already sent? `audit` with `since: "1h"` lists your own writes
 
 ## Reach the user on Telegram
 
-With the owner tools, for when they are away from this conversation. Answers there are the user's own.
+Use these tools to reach the user through their paired Telegram bot when they are away from this conversation. Answers there are the user's own.
 
-- `ask_owner`: a decision you cannot go on without. Up to eight short `options` as buttons. On `answered`, go on with `choice` or `text`. On `waiting`, call again with the same question and key. On any other state, stop asking.
+- `ask_owner`: a decision you cannot go on without. Up to eight short `options` as buttons. Set `wait_seconds: 50`. On `answered`, go on with `choice` or `text`. On `waiting`, make the same call again, with the same key. On any other state, stop asking.
 - `notify_owner`: one result or alert they asked for.
 - `owner_status`: progress of long work. The same `key` updates the same message.
 - `owner_wait`: only when asked to take orders from there, and until the time they gave. Pass `newest_id` back as `after_id` and `next_press` as `after_press`. `commands` repeats what is in `messages`: act on each message once.
