@@ -211,7 +211,7 @@ func projectPath(dir, path string) string {
 	if err == nil && filepath.IsLocal(rel) {
 		return rel
 	}
-	return full
+	return filepath.FromSlash(full)
 }
 
 func hookBlock(s string) string { return "<pre>" + html.EscapeString(s) + "</pre>" }

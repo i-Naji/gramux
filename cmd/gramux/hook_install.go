@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -71,7 +72,10 @@ func (c *cli) hookInstall(ctx context.Context, cmd string, args []string) error 
 		} else if remove {
 			continue
 		}
-		entry := hookEntry(exe, file, client)
+		entry, err := hookEntry(runtime.GOOS, exe, file, client)
+		if err != nil {
+			return err
+		}
 		after, err := editHookFile(before, entry, remove)
 		if err != nil {
 			return fmt.Errorf("%s: %w", target, err)
@@ -280,10 +284,31 @@ func (c *cli) hookPath(client string) (string, error) {
 	return filepath.Join(dir, name), nil
 }
 
-func hookEntry(exe, file, client string) map[string]any {
+// hookEntry is what the client runs. On Windows there is no shell that every
+// client uses: Claude Code starts the program itself, and Codex gets a line
+// that cmd.exe and PowerShell read alike.
+func hookEntry(goos, exe, file, client string) (map[string]any, error) {
+	hook := map[string]any{"type": "command", "timeout": float64(600), "statusMessage": "Waiting for the Gramux owner"}
 	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
-	command := "exec " + quote(exe) + " hook " + client + " --config " + quote(file)
-	return map[string]any{"hooks": []any{map[string]any{"type": "command", "command": command, "timeout": float64(600), "statusMessage": "Waiting for the Gramux owner"}}}
+	switch {
+	case goos != "windows":
+		hook["command"] = "exec " + quote(exe) + " hook " + client + " --config " + quote(file)
+	case client == "claude":
+		hook["command"] = exe
+		hook["args"] = []any{"hook", client, "--config", file}
+	default:
+		// Codex runs it in the user's shell.
+		line := exe + " hook " + client + " --config " + file
+		if strings.ContainsAny(exe+file, "%$`\"“”„") {
+			return nil, fmt.Errorf("Codex cannot start the hook from a path with %%, $, a quote or a backquote in it: move %s or %s", exe, file)
+		}
+		if strings.ContainsFunc(exe+file, func(r rune) bool { return r > '~' || strings.ContainsRune(" '&()[]{};,+~@#^!=|<>", r) }) {
+			// By its full path: cmd.exe looks in the current folder first.
+			line = `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -Command "& ` + configfile.PowerShell(exe) + " hook " + client + " --config " + configfile.PowerShell(file) + `"`
+		}
+		hook["command"] = line
+	}
+	return map[string]any{"hooks": []any{hook}}, nil
 }
 
 func (c *cli) hookSummary(file string) string {
@@ -313,8 +338,9 @@ func (c *cli) hookSummary(file string) string {
 			continue
 		}
 		raw, err := os.ReadFile(path)
-		without, parseErr := editHookFile(raw, hookEntry(exe, file, name), true)
-		if err != nil || parseErr != nil {
+		entry, entryErr := hookEntry(runtime.GOOS, exe, file, name)
+		without, parseErr := editHookFile(raw, entry, true)
+		if err != nil || entryErr != nil || parseErr != nil {
 			installed = append(installed, name+" (cannot check)")
 			continue
 		}

@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -21,6 +23,7 @@ import (
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/journal"
 	"github.com/i-Naji/gramux/internal/policy"
+	"github.com/i-Naji/gramux/internal/private/privatetest"
 	"github.com/i-Naji/gramux/internal/testkit"
 	"github.com/i-Naji/gramux/internal/transport/httpapi"
 	"github.com/i-Naji/gramux/internal/transport/mcpapi"
@@ -149,13 +152,16 @@ func TestHookInstallAndFallback(t *testing.T) {
 		t.Fatal("dry run wrote settings")
 	}
 	w.must("hook", "install", "--client", "claude,codex")
-	if strings.Join(w.token("hook").Scopes, ",") != "ask" || mode(t, w.tokenFile("hook")) != 0600 {
+	if strings.Join(w.token("hook").Scopes, ",") != "ask" {
+		t.Fatal("bad grant")
+	}
+	if privatetest.Want(t, w.tokenFile("hook")); t.Failed() {
 		t.Fatal("bad grant")
 	}
 	before := read(claude)
 	w.must("hook", "install")
 	backups, _ := filepath.Glob(claude + ".bak-*")
-	if len(backups) != 1 || read(backups[0]) != original || before != read(claude) || strings.Count(before, "hook claude") != 1 || !strings.Contains(read(codex), "hook codex") || !json.Valid([]byte(before)) {
+	if len(backups) != 1 || read(backups[0]) != original || before != read(claude) || strings.Count(before, "Waiting for the Gramux owner") != 1 || !strings.Contains(read(codex), "hook codex") || !json.Valid([]byte(before)) {
 		t.Fatal(before)
 	}
 	if got := w.must("hook", "status"); got != "off\n" {
@@ -327,7 +333,14 @@ func TestHookCards(t *testing.T) {
 		{"AskUserQuestion", `{"questions":[{"question":"First?","options":[{"label":"Yes"}]},{"question":"Last?","options":[{"label":"gmx_secret"}]}]}`, terminal + "The request may hold a secret."},
 	} {
 		t.Run(tc.tool, func(t *testing.T) {
-			cards, err := (hookEvent{Tool: tc.tool, CWD: "/src/project", Input: json.RawMessage(tc.input)}).cards("claude")
+			cwd := "/src/project"
+			if runtime.GOOS == "windows" {
+				cwd = `C:\src\project`
+				drive := strings.NewReplacer("/src/", "C:/src/", "/other/", "C:/other/")
+				tc.input = drive.Replace(tc.input)
+				tc.want = strings.NewReplacer("/src/project2/a", `C:\src\project2\a`, "/other/a", `C:\other\a`, "lib/file.go", `lib\file.go`).Replace(tc.want)
+			}
+			cards, err := (hookEvent{Tool: tc.tool, CWD: cwd, Input: json.RawMessage(tc.input)}).cards("claude")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -382,7 +395,15 @@ func TestSetupOffersHook(t *testing.T) {
 			contains(t, out.String(), "gramux hook on\n", "gramux hook test codex\n")
 			contains(t, c.hookSummary(w.cfg), "codex", "/hooks")
 			data := fileText(t, filepath.Join(w.home, ".codex", "hooks.json"))
-			contains(t, data, "exec '"+w.exe+"' hook codex --config '"+w.cfg+"'")
+			entry, err := hookEntry(runtime.GOOS, w.exe, w.cfg, "codex")
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := json.Marshal(entry)
+			if err != nil {
+				t.Fatal(err)
+			}
+			contains(t, data, string(want))
 		} else if !strings.Contains(c.hookSummary(w.cfg), "no clients") {
 			t.Fatal(c.hookSummary(w.cfg))
 		}
@@ -396,6 +417,7 @@ func TestWhatLooksLikeASecretIsHeldBack(t *testing.T) {
 		`curl --token abc123 x`, `tool --api-key=abc`, `API_KEY=abc123 make`, `export DB_PASSWORD="hunter22"`, `password: "hunter22"`,
 		`{"token":"abcdef123"}`, `{\"token\": \"abcdef123\"}`, `apiKey = 'abcdef123'`, `password: correcthorse`, `curl -H "Authorization: Bearer x"`,
 		`psql postgres://me:hunter2@db/x`, "-----BEGIN RSA PRIVATE KEY-----", "gmx_abc", "tgs_abc", "sk-abcdefgh", "ghp_abc", "github_pat_abc", "--password abc", "SECRET_VALUE=abc", "AKIAABCDEFGHIJKL", "xoxb-1",
+		`Connect-Thing -Token abc123`, `New-User -Password "hunter22"`, `$env:API_KEY = "abc123"`, `$env:DB_PASSWORD='hunter22'`,
 	} {
 		if !hookSecret.MatchString(s) {
 			t.Errorf("shown: %s", s)
@@ -404,9 +426,35 @@ func TestWhatLooksLikeASecretIsHeldBack(t *testing.T) {
 	for _, s := range []string{
 		`key := value`, `for key := range m {`, `token := next()`, `func token(key string) string {`, `TOKEN=$TOKEN make`, `git log --oneline`, `map[key]: value`,
 		`token: string`, `if token == "" {`, `key: val`, `the monkey: banana bread`, `grep -rn "password" docs`, `https://example.org:8080/a`, `go test -run TestToken ./...`,
+		`$env:API_KEY = $key`, `New-User -Password $secret`, `Get-Item -Path token`,
 	} {
 		if hookSecret.MatchString(s) {
 			t.Errorf("held back: %s", s)
 		}
+	}
+}
+
+// On Windows Codex runs the hook in whatever shell the user has, so one line has
+// to suit them all, and Claude Code starts the program itself.
+func TestTheHookCommandOnWindows(t *testing.T) {
+	command := func(exe, file, client string) map[string]any {
+		t.Helper()
+		entry, err := hookEntry("windows", exe, file, client)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return entry["hooks"].([]any)[0].(map[string]any)
+	}
+	if got := command(`C:\my bin\gramux.exe`, `C:\c.json`, "claude"); got["command"] != `C:\my bin\gramux.exe` || fmt.Sprint(got["args"]) != `[hook claude --config C:\c.json]` {
+		t.Errorf("claude: %v", got)
+	}
+	if got := command(`C:\bin\gramux.exe`, `C:\c.json`, "codex"); got["command"] != `C:\bin\gramux.exe hook codex --config C:\c.json` {
+		t.Errorf("codex: %v", got)
+	}
+	if got := command(`C:\my bin\gramux.exe`, `C:\it's\c.json`, "codex"); got["command"] != `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -Command "& 'C:\my bin\gramux.exe' hook codex --config 'C:\it''s\c.json'"` {
+		t.Errorf("codex: %v", got)
+	}
+	if _, err := hookEntry("windows", `C:\100%\gramux.exe`, `C:\c.json`, "codex"); err == nil {
+		t.Error("a path that a shell would change was taken")
 	}
 }
