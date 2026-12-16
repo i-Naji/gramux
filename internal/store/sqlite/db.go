@@ -1,4 +1,4 @@
-// Package sqlite keeps the one service database: it creates and upgrades the
+// Package sqlite keeps the one service database: it creates the
 // schema, lets one process own the file, copies it, and opens it with
 // its settings.
 package sqlite
@@ -13,9 +13,10 @@ import (
 	"path/filepath"
 	"sync"
 
+	_ "modernc.org/sqlite" // pure-Go driver, no cgo
+
 	"github.com/i-Naji/gramux/internal/filelock"
 	"github.com/i-Naji/gramux/internal/private"
-	_ "modernc.org/sqlite" // pure-Go driver, no cgo
 )
 
 // readers is how many reads run side by side.
@@ -39,9 +40,8 @@ type DB struct {
 }
 
 // Open opens the database at path, in WAL mode with full synchronous commits
-// and a 5 s busy timeout. A missing or empty file becomes a new database. One
-// that an older build wrote is refused with ErrOldVersion and stays as it is:
-// only Migrate changes it.
+// and a 5 s busy timeout. A missing or empty file becomes a new database. A
+// file with another schema version is refused and left unchanged.
 func Open(path string) (*DB, error) {
 	if err := ready(path); errors.Is(err, ErrNoDatabase) {
 		if err := create(path); err != nil {
@@ -92,12 +92,8 @@ func ready(path string) error {
 		return fmt.Errorf("open %s: %w", path, err)
 	case blank:
 		return fmt.Errorf("%s: %w", path, ErrNoDatabase)
-	case have > version:
-		return tooNew(path, have, version)
-	case have < baseline:
-		return tooOld(path, have)
-	case have < version:
-		return fmt.Errorf("%s has version %d and this build needs %d; %w", path, have, version, ErrOldVersion)
+	case have != version:
+		return unsupportedVersion(path, have)
 	}
 	return nil
 }
@@ -129,6 +125,14 @@ func reading(path string) (*sql.DB, error) {
 	return pool(path, 1, url.Values{"mode": {mode}}, "busy_timeout(5000)")
 }
 
+// address is the path as SQLite's URI, which for C:\x is file:///C:/x.
+func address(path string) string {
+	if filepath.VolumeName(path) == "" {
+		return "file:" + (&url.URL{Path: path}).EscapedPath()
+	}
+	return "file://" + (&url.URL{Path: "/" + filepath.ToSlash(path)}).EscapedPath()
+}
+
 // pool is up to n connections to an existing file, each with the pragmas.
 func pool(path string, n int, more url.Values, pragmas ...string) (*sql.DB, error) {
 	return poolOf(nil, path, n, more, pragmas...)
@@ -140,7 +144,7 @@ func poolOf(h *health, path string, n int, more url.Values, pragmas ...string) (
 	for k, v := range more {
 		query[k] = v
 	}
-	dsn := "file:" + (&url.URL{Path: path}).EscapedPath() + "?" + query.Encode()
+	dsn := address(path) + "?" + query.Encode()
 	var db *sql.DB
 	var err error
 	if h != nil {
