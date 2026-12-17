@@ -45,7 +45,7 @@ go install ./cmd/gramux
 Take the archive for your computer from the [releases page](https://github.com/i-Naji/gramux/releases), or let the shell pick it. It installs only if the checksum is right:
 
 ```sh
-version=0.1.0
+version=0.1.1
 platform="$(uname -s | tr A-Z a-z)_$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')"
 archive="gramux_${version}_$platform.tar.gz"
 base="https://github.com/i-Naji/gramux/releases/download/v$version"
