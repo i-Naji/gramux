@@ -1,0 +1,147 @@
+# Telegram accounts
+
+[Gramux](../README.md)
+
+## Use an existing configuration
+
+Set `GRAMUX_CONFIG` to the file's absolute path in both terminals and run `gramux setup`. Choose an existing account, the allowed chats and a client. Review the preview before confirming. Restart the service to pick up the change.
+
+## Sign in
+
+The [first steps](start.md) show a first login with a QR code. `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` must be set in the terminal that runs Gramux.
+
+For a separate installation, keep the database and tokens in their own directory. Set the same config path in every terminal that manages that installation.
+
+```sh
+export GRAMUX_CONFIG="$HOME/.config/gramux/live/config.json"
+gramux setup --live
+```
+
+For a new QR login, start Gramux when prompted and scan the code from **Settings → Devices → Link Desktop Device** in Telegram. If you start the service separately, leave `gramux serve` running and run `gramux login --account main` in another terminal. Use the account name you chose during setup. You can end this session in Telegram's device list.
+
+To reuse an existing session, choose the Telegram Desktop data folder or a session string file. For Desktop, choose the account index starting at zero and supply a passcode file if needed. Gramux reads the source without modifying it. Keep the original client disconnected while using that authorization.
+
+## Scripted setup
+
+For scripted setup, choose **one** of the following commands. Replace the example chat ID and paths with your own.
+
+```sh
+gramux setup --non-interactive --live --account main --qr --chats user:123456
+gramux setup --non-interactive --live --account desk --tdata ~/Library/Application\ Support/Telegram\ Desktop/tdata --tdata-account 0 --chats user:123456
+gramux setup --non-interactive --live --account work --session-file ~/private/work.session --chats user:123456
+```
+
+## Import an existing session
+
+An external session and an imported copy both reuse an existing authorization. Avoid running two clients with that authorization at once. QR login creates a separate authorization. To import a copy, stop the service first and choose one source for a managed account.
+
+```sh
+gramux import --account main --session-file /private/session.txt
+gramux import --account main --tdata /path/to/tdata --tdata-account 0
+```
+
+Import writes a local session plus an adjacent `.imported` marker. Keep them together. Replacing an existing session needs `--force`, which also [clears what the account left](#give-an-account-to-another-telegram-user). Pass `--tenant` if the same account ID exists in several tenants.
+
+## Give an account to another Telegram user
+
+Gramux remembers which Telegram user first signed in to each account. Approvals, research jobs and caches go by the account's name, so a session, login or bot token of someone else is refused with `other_user`, and the session that was there stays. A login that is refused is signed out again.
+
+Stop Gramux before switching an account to a different Telegram user. Then it depends on how the new user signs in:
+
+- **Imported session.** Supply the source even if an earlier import was refused.
+
+  ```sh
+  gramux import --force --account main --session-file /private/session.txt
+  ```
+
+- **QR login or a new bot token.** Omit the source. Gramux sets the saved session aside.
+
+  ```sh
+  gramux import --force --account main
+  ```
+
+  Then start `gramux serve` and run `gramux login --account main`. For a bot, put the new token in its `bot_token_file` first and pair it afterwards.
+
+Either one:
+
+- **clears** the account's pending approvals, its research jobs and results, its chat list and other caches, and a bot's pairing with its owner. The output says how much. If the account never connected, Gramux does not know who it was. What is kept by Telegram user, such as the chat list, then stays, and the output says so; the new user does not see it.
+- **sets the old session aside** as `ACCOUNT.session.old-DATE-TIME` beside it, readable only by you. Its authorization stays open at Telegram. If nobody needs it, end it in Telegram under Settings, Devices, and delete the file. To go back, stop the service, run the command again, and rename the file to `ACCOUNT.session`, with its `.imported` file if it has one.
+- **keeps** the journal of sends, the audit log, and the files in `FILES/TENANT/ACCOUNT`. Downloads and exports of the old user can no longer be sent by an agent. What you put into `owner/` can, also as the new user, so move it away if it should not.
+
+The clearing comes before the new session is written, so if the command is cut off, run it again.
+
+## Connection modes
+
+Sessions used in place and imported ones default to light mode, and QR logins to normal. Override this per account with `"mode":"normal"` or `"mode":"light"`. Finish QR login in normal mode before switching it to light.
+
+- **Normal mode** follows updates while connected. It connects on demand and disconnects after 20 idle minutes by default. Set `"connection":{"idle_minutes":0}` to stay connected.
+- **Light mode** skips update synchronization:
+  - The chat list covers recent dialogs and may be partial.
+  - Waits poll on demand at intervals of one, two and four seconds, then every five.
+  - The account-wide `wait_all` needs normal mode.
+  - A light connection normally lasts up to five minutes after the last MCP call, with a 20-second grace period after an explicit session close.
+
+## Add an account
+
+To add another account, supply a new ID and its authorization source.
+
+```sh
+gramux account add work --session-file ~/private/work.session
+gramux account list
+```
+
+`account list` shows IDs, how each account is authorized, its mode and which tokens can use it. It never shows session material. A new account is usable by no agent until you grant access to it.
+
+## Remove an account
+
+Stop the service and preview the paths and accesses that will change.
+
+```sh
+gramux account remove work --dry-run
+gramux account remove work
+```
+
+Answer yes to proceed. For a script, add `--yes`. If several tenants use the ID, specify `--tenant T`. Keep at least one account. First change any `owner_bot`, `approvals.bot`, alert or webhook that uses this account.
+
+Gramux ends pending approvals and clears the account's jobs, bot pairing and caches. A chat list stays if another account uses the same Telegram user. If the user was never recorded, Gramux cannot identify the chat list to clear it. It deletes managed downloads, staged approval copies, the session and its `.imported` marker. It removes the account from accesses and revokes accesses left without an account, deleting their token files. For a bot, Gramux drops matching `@ID` entries from this tenant's `bots` lists. Check those lists yourself if the bot's Telegram username differs from its account ID. An access left without a scope is revoked. Removing the last access offered through OAuth disables OAuth.
+
+The command saves a backup of the configuration and writes the new configuration last. If interrupted, leave the service stopped and repeat the command. The audit log and journal of sends follow their retention rules. Files in `owner/`, `.old-` session copies, bot token files and authorizations used in place (`tdata` or `string_file`) stay where they are.
+
+**The login stays open at Telegram.** End it under Settings, Devices, or revoke a bot's token with @BotFather.
+
+## Add a bot account
+
+[Create a bot, save the token and pair it](start.md#optional-pair-your-own-bot). For a bot that agents operate directly, omit the `--owner-bot` assignment. Give it a separate token from the bot that handles approvals.
+
+`gramux account add mybot --bot-token-file /path/to/private.token` also accepts `--allow-users user:123,user:456`. Use a file with mode 600. Restart `gramux serve` after adding the account. Bots stay connected and always use normal mode.
+
+Run `gramux login --account mybot`. Open the private link and press **Start**. The first person to use the link becomes the owner. It expires after ten minutes. To change the owner, run `gramux login --account mybot --repair`.
+
+How it works:
+
+- **One receiver per token.** Exactly one Gramux process on a host receives a bot's updates; a second one is refused with the path of the lock it found. Other programs using the same token (another bot framework, for example) can't be detected, so give Gramux its own bot.
+- **Owner and allowed users.** Only the paired owner and the people in `allow_users` can use the bot.
+- **Status.** `gramux status` and `gramux doctor` use the running service's bot connection and pairing reports when a local owner token is available.
+
+**Reading.** Bots can't fetch history or search, so Gramux keeps messages it receives, including updates Telegram still supplies after a disconnect, and serves `read`, `chats` and `wait` from that store:
+
+- `chats` lists the chats the bot has received messages in.
+- `read` pages through what was kept. Each page carries `kept: {since, note}`, so an agent can tell what the bot couldn't see.
+- On a bot account, `me` is the owner's private chat with the bot. `--chats me` gives an agent exactly that conversation.
+- Private messages from anyone other than the owner and `allow_users` are ignored and never kept. Group messages are kept, but a bot in a group only receives commands and mentions unless BotFather's privacy mode is off for it.
+- Messages are kept for `retention.bot_messages_days` (default 90 days). An `update_gap` event means messages may be missing.
+
+**Writing.** A bot account sends, edits, deletes and reacts as the bot, through the same journal, idempotency keys and audit log as your own account. This is for bots that agents work as. The bot in `owner_bot` or `approvals.bot` asks you for your approval, so no agent can write as it: there, agents use `notify_owner` and `ask_owner`.
+
+- `send` takes `buttons`: rows of `{text, data}`, where the data comes back when someone presses the button, or `{text, url}`. `message_edit` replaces them; Telegram drops buttons an edit leaves out, so give them again to keep them.
+- `presses` lists who pressed which button in a chat, oldest first, and waits for new presses. Gramux answers every press at once so the button stops spinning; the agent replies by sending or editing a message. Presses from anyone other than the owner and `allow_users` are answered "Not allowed" and not kept.
+- `commands_set` replaces the bot's command menu. Commands arrive as messages such as `/digest`.
+- `file_send` and `poll_send` send files, photos, voice notes and polls as the bot. The bot uploads the file itself.
+- `bot_events` brings what isn't a message:
+  - inline queries from people allowed to drive the bot, typed as `@your_bot query` in any chat. An access gets those of the people on its read list, such as `--chats user:123`, and can answer only those. Turn inline mode on with @BotFather's /setinline, and answer within about 15 seconds with `inline_answer`, using up to 20 articles, each a title, a description and the text sent when chosen.
+  - people joining, leaving or changing role in its groups.
+  - requests to join groups it administers. Decide those with `join_decide`.
+- A bot can only write to people who have messaged it first, and it can't schedule messages.
+- `access` gives the bot's `link`. Add `?start=VALUE` for a deep link: the bot receives `/start VALUE`.
+
+A bot-only token can also offer `format_preview`, `audit`, `usage`, `approval_status` and the [owner tools](owner-bot.md#let-an-agent-reach-you). The actual list depends on the token's scopes and selected tool sets. Use `--tools core,bots,compose,manage` to request the groups above.
