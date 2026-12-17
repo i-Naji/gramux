@@ -7,7 +7,9 @@ import (
 	"maps"
 	"net"
 	"net/url"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -211,9 +213,6 @@ var userID = regexp.MustCompile(`^user:[1-9][0-9]{0,18}$`)
 var chatID = regexp.MustCompile(`^(user|chat|channel):[1-9][0-9]{0,18}$`)
 
 func (c *Config) check() error {
-	if c.ActionDays < 0 || c.ActionDays > 3650 {
-		return fmt.Errorf("action_retention_days must be 0 (default) or 1..3650")
-	}
 	if c.Caps != nil {
 		if err := checkCaps("instance", c.Caps.Limits, c.Caps.JitterSeconds); err != nil {
 			return err
@@ -272,12 +271,6 @@ func (c *Config) check() error {
 	if err := c.checkRetention(); err != nil {
 		return err
 	}
-	if c.BotDays < 0 || c.BotDays > 3650 {
-		return fmt.Errorf("bot_retention_days must be 0 (default, 90 days) or 1..3650")
-	}
-	if c.AuditDays < 0 || c.AuditDays > 3650 {
-		return fmt.Errorf("audit_retention_days must be 0 (default, 90 days) or 1..3650")
-	}
 	host, _, err := net.SplitHostPort(c.Listen)
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
@@ -311,12 +304,18 @@ func (c *Config) check() error {
 	if len(c.AccountList) == 0 {
 		return fmt.Errorf("accounts: at least one is required")
 	}
-	accounts := map[engine.Account]bool{}
+	accounts, own := map[engine.Account]bool{}, fileNames{}
 	for _, a := range c.AccountList {
 		if !name.MatchString(a.Tenant) || !name.MatchString(a.ID) {
 			return fmt.Errorf("account %q/%q: tenant and id are 1 to 64 letters, digits, _ or -", a.Tenant, a.ID)
 		}
+		if err := asFile(a.Tenant, a.ID); err != nil {
+			return err
+		}
 		key := engine.Account{Tenant: a.Tenant, User: a.ID}
+		if err := own.add(a.Tenant + "/" + a.ID); err != nil {
+			return fmt.Errorf("accounts: %w", err)
+		}
 		if accounts[key] {
 			return fmt.Errorf("account %s is listed twice", key)
 		}
@@ -360,11 +359,14 @@ func (c *Config) check() error {
 		}
 	}
 	c.grants = map[string]policy.Grant{}
-	names := map[[2]string]bool{}
+	names, own := map[[2]string]bool{}, fileNames{}
 	for _, t := range c.Tokens {
 		g := policy.Grant{Name: t.Name, Tenant: t.Tenant, Accounts: t.Accounts, Scopes: t.Scopes}
 		if t.Name == "" {
 			return fmt.Errorf("a token has no name")
+		}
+		if err := own.add(t.Name); err != nil {
+			return fmt.Errorf("tokens: %w", err)
 		}
 		if key := [2]string{t.Tenant, t.Name}; names[key] {
 			return fmt.Errorf("token %s: tenant %s has two accesses of this name; give each a name of its own", t.Name, t.Tenant)
@@ -493,5 +495,29 @@ func onlyHere(addr string) error {
 	if !loopback(host) {
 		return fmt.Errorf("%q is not a loopback address: use 127.0.0.1 or [::1]", addr)
 	}
+	return nil
+}
+
+// asFile refuses names that cannot be files: Windows keeps a few, such as CON,
+// for devices.
+func asFile(names ...string) error {
+	for _, n := range names {
+		if !filepath.IsLocal(n) {
+			return fmt.Errorf("%q cannot be used as a name on this system", n)
+		}
+	}
+	return nil
+}
+
+// fileNames finds names that differ only in capitals. They are one file on most
+// systems.
+type fileNames map[string]string
+
+func (f fileNames) add(name string) error {
+	low := strings.ToLower(name)
+	if have, ok := f[low]; ok && have != name && runtime.GOOS != "linux" {
+		return fmt.Errorf("%s and %s differ only in capitals, so their files would be the same; rename one", have, name)
+	}
+	f[low] = name
 	return nil
 }

@@ -2,6 +2,8 @@ package config
 
 import (
 	"errors"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +25,7 @@ func TestBotAccountsAreChecked(t *testing.T) {
 	}
 	b := c.Bots()
 	for a, bot := range b {
-		if a.User != "B" || bot.TokenFile != "/cfg/bot.token" || len(bot.AllowUsers) != 1 || bot.AllowUsers[0] != 42 {
+		if a.User != "B" || bot.TokenFile != filepath.FromSlash("/cfg/bot.token") || len(bot.AllowUsers) != 1 || bot.AllowUsers[0] != 42 {
 			t.Errorf("bot: %v %+v", a, bot)
 		}
 	}
@@ -100,6 +102,16 @@ func TestTheOwnerScopeNeedsAnOwnerBot(t *testing.T) {
 	}
 }
 
+func TestNamesThatWouldShareAFileAreRefused(t *testing.T) {
+	names := fileNames{}
+	if err := errors.Join(names.add("home/alice"), names.add("home/alice"), names.add("home/bob")); err != nil {
+		t.Error(err)
+	}
+	if err := names.add("home/Alice"); (err == nil) != (runtime.GOOS == "linux") {
+		t.Errorf("only other capitals: %v", err)
+	}
+}
+
 func TestWebhooksAreChecked(t *testing.T) {
 	conf := func(hook string) string {
 		return `{"listen":"127.0.0.1:8787","database":"db","sessions":"s","engine":"gotd",
@@ -111,7 +123,7 @@ func TestWebhooksAreChecked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Webhooks[0].SecretFile != "/c/hook.secret" {
+	if c.Webhooks[0].SecretFile != filepath.FromSlash("/c/hook.secret") {
 		t.Errorf("secret path %q", c.Webhooks[0].SecretFile)
 	}
 	for name, hook := range map[string]string{

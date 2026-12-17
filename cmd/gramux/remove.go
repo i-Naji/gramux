@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -244,7 +245,7 @@ func checkRemovalPaths(cfg *config.Config, dir, session string, tokens []string)
 		}
 		p = filepath.Clean(p)
 		for _, q := range remove {
-			if p == q || strings.HasPrefix(p, q+string(os.PathSeparator)) || strings.HasPrefix(q, p+string(os.PathSeparator)) {
+			if inside(p, q) || inside(q, p) {
 				return fmt.Errorf("cannot remove %s safely, it overlaps %s", q, p)
 			}
 		}
@@ -437,4 +438,12 @@ func removeTree(base string, parts ...string) error {
 		}
 	}
 	return root.RemoveAll(dir)
+}
+
+// inside reports whether p is dir or lies in it.
+func inside(p, dir string) bool {
+	if runtime.GOOS == "windows" { // where capital and small letters are the same
+		p, dir = strings.ToLower(p), strings.ToLower(dir)
+	}
+	return p == dir || strings.HasPrefix(p, dir+string(os.PathSeparator))
 }
