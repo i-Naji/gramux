@@ -84,10 +84,14 @@ func System() Runner {
 		Run: func(ctx context.Context, path string, args []string) ([]byte, []byte, int, error) {
 			ctx, cancel := context.WithTimeout(ctx, time.Minute)
 			defer cancel()
-			cmd := exec.CommandContext(ctx, path, args...)
+			cmd, err := command(ctx, path, args)
+			if err != nil {
+				return nil, nil, -1, err
+			}
+			cmd.WaitDelay = 5 * time.Second // for what it started itself
 			var out, errOut bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &out, &errOut
-			err := cmd.Run()
+			err = cmd.Run()
 			var exit *exec.ExitError
 			if errors.As(err, &exit) {
 				return out.Bytes(), errOut.Bytes(), exit.ExitCode(), nil
@@ -277,6 +281,9 @@ func (c *cliClient) Add(ctx context.Context, r Registration, o Options) (Outcome
 	steps = append(steps, show(c.bin, add))
 	if o.DryRun {
 		return Outcome{Message: "would run", Steps: steps}, nil
+	}
+	if _, err := command(ctx, bin, add); err != nil { // before the old entry goes
+		return Outcome{Steps: steps}, err
 	}
 	if e.exists {
 		if err := c.exec(ctx, bin, c.removeArgs(r.Name)); err != nil {
