@@ -38,9 +38,6 @@ const (
 	AccessEnded = "access_ended"
 	// Changed: what would have been done was not what was approved.
 	Changed = "changed"
-	// AskedAgain: an equal, newer request took its place in an upgrade. Its
-	// card does not say so yet.
-	AskedAgain = "asked_again"
 )
 
 // Request is a write waiting for, or decided by, the owner.
@@ -65,7 +62,7 @@ type Request struct {
 	CardChat    string    `json:"-"`
 	CardMessage int       `json:"-"`
 	// Credential is who asked, and GrantDigest what it was allowed then.
-	// Both are empty in a request from before they were kept.
+	// Both identify the access and the grant that was approved.
 	Credential  string `json:"-"`
 	GrantDigest string `json:"-"`
 	// ActionID is the action of the journal that carries it out, if one does.

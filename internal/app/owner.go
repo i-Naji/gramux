@@ -274,7 +274,7 @@ func (s *Service) SweepQuestions(ctx context.Context) {
 	for _, q := range ended {
 		var card ownerCard
 		if json.Unmarshal([]byte(q.Card), &card) != nil {
-			// Cards sent before version 17 have only their plain chat history.
+			// Cards sent before an earlier schema have only their plain chat history.
 			if page, err := s.BotStore.ChatHistory(ctx, q.Bot, q.Owner, engine.HistoryQuery{AfterID: q.Message - 1, Limit: 1}); err == nil && len(page.Messages) == 1 && page.Messages[0].ID == q.Message {
 				card.Body.Text = cut(page.Messages[0].Text, 3800)
 			}

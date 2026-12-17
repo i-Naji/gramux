@@ -40,12 +40,6 @@ func (c *Config) checkRetention() error {
 			return fmt.Errorf("retention.%s must be 0 (for ever) or 1..%d", name, most)
 		}
 	}
-	for old, twice := range map[string]bool{"action_retention_days": c.ActionDays > 0 && c.Retention.Actions != nil,
-		"bot_retention_days": c.BotDays > 0 && c.Retention.BotMessages != nil, "audit_retention_days": c.AuditDays > 0 && c.Retention.Audit != nil} {
-		if twice {
-			return fmt.Errorf("%s and retention say the same thing: remove %s", old, old)
-		}
-	}
 	return nil
 }
 
@@ -55,12 +49,9 @@ func (c *Config) Keep() maintain.Retention {
 	if c.Retention != nil {
 		r = *c.Retention
 	}
-	days := func(set *int, old, byDefault int) time.Duration {
-		switch {
-		case set != nil:
+	days := func(set *int, byDefault int) time.Duration {
+		if set != nil {
 			byDefault = *set
-		case old > 0:
-			byDefault = old
 		}
 		return time.Duration(byDefault) * 24 * time.Hour
 	}
@@ -68,7 +59,7 @@ func (c *Config) Keep() maintain.Retention {
 	if r.FilesMB != nil {
 		mb = *r.FilesMB
 	}
-	return maintain.Retention{Jobs: days(r.Jobs, 0, 30), Approvals: days(r.Approvals, 0, 90), OAuthRequests: days(r.OAuthRequests, 0, 1),
-		BotEvents: days(r.BotEvents, 0, 90), BotMessages: days(r.BotMessages, c.BotDays, 90), Audit: days(r.Audit, c.AuditDays, 90),
-		Actions: days(r.Actions, c.ActionDays, 30), Files: days(r.Files, 0, 30), FilesBytes: int64(mb) << 20, FilesDir: c.FilesDir()}
+	return maintain.Retention{Jobs: days(r.Jobs, 30), Approvals: days(r.Approvals, 90), OAuthRequests: days(r.OAuthRequests, 1),
+		BotEvents: days(r.BotEvents, 90), BotMessages: days(r.BotMessages, 90), Audit: days(r.Audit, 90),
+		Actions: days(r.Actions, 30), Files: days(r.Files, 30), FilesBytes: int64(mb) << 20, FilesDir: c.FilesDir()}
 }

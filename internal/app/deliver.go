@@ -97,7 +97,7 @@ func before(h *journal.Held, target string) (res ActionResult, ok bool, err erro
 		if len(h.Result) == 0 { // nobody asked within the day
 			res.tell(h.Parts())
 		}
-	case res.State == ActionPartly: // of an older build, which did not keep the rest
+	case res.State == ActionPartly: // of an previously stored request, which did not keep the rest
 		return res, true, &PartlySent{Sent: res.MessageIDs, Total: res.Parts, Err: errStopped}
 	}
 	return res, true, nil

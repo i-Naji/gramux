@@ -1,8 +1,6 @@
 package config
 
 import (
-	"encoding/json"
-	"errors"
 	"github.com/i-Naji/gramux/internal/caps"
 	"slices"
 	"strings"
@@ -31,15 +29,6 @@ type Approvals struct {
 
 // Elicit is a list of accesses.
 type Elicit []string
-
-// UnmarshalJSON says what became of the switch that this used to be.
-func (e *Elicit) UnmarshalJSON(raw []byte) error {
-	var on bool
-	if json.Unmarshal(raw, &on) == nil {
-		return errors.New(`approvals.elicit is a list of accesses now, such as ["claude"]: name those whose client a person sits at, or leave it out`)
-	}
-	return json.Unmarshal(raw, (*[]string)(e))
-}
 
 // Elicits reports whether the client of a caller may ask the person to approve.
 func (c *Config) Elicits(p policy.Principal) bool {

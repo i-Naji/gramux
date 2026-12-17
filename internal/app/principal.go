@@ -42,7 +42,7 @@ func standing(ctx context.Context, auth policy.Authority, tenant, credential, di
 // whyEnded tells a person why nothing more is done for an access.
 func whyEnded(credential string) string {
 	if credential == "" {
-		return "it was asked for before an upgrade and belongs to no access now; the agent can ask again"
+		return "the request no longer identifies an access; the agent can ask again"
 	}
 	return "the access that asked was revoked or changed, or has expired"
 }

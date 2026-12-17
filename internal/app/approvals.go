@@ -160,7 +160,7 @@ func (s *Service) HandlePress(ctx context.Context, bot engine.Account, p botstor
 		r.CardAccount, r.CardChat, r.CardMessage = bot.User, owner, p.Message
 	}
 	if r.State != approval.Pending {
-		if r.Reason == approval.AskedAgain || noCard && r.State == approval.Failed {
+		if noCard && r.State == approval.Failed {
 			s.editCard(ctx, r, cardOf(r)) // nobody told the owner yet
 		}
 		return nil
@@ -564,8 +564,6 @@ func cardOf(r approval.Request) string {
 		return "⌛ Expired\nNothing was done."
 	case r.Reason == approval.AccessEnded:
 		return "🚫 Nothing was done\nThe access that asked was revoked or changed. If it asks again, that request has a card of its own."
-	case r.Reason == approval.AskedAgain:
-		return "🚫 Nothing was done\nThe same was asked for again. The newest request has a card of its own."
 	}
 	return "🚫 Nothing was done\nThis request is not waiting any more."
 }
@@ -768,8 +766,6 @@ func (s *Service) consentPress(ctx context.Context, bot engine.Account, owner st
 	switch {
 	case len(parts) == 2 && parts[0] == "c":
 		status, access, err = s.OAuth.Decide(ctx, bot.Tenant, parts[1])
-	case parts[0] == "o":
-		err = ErrChoiceGone // a card of an older build, whose buttons were numbered
 	default:
 		return
 	}

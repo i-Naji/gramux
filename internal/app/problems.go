@@ -54,7 +54,7 @@ func why(err error) string {
 }
 
 // errStopped stands for a reason that is not known, because the service stopped
-// or an older build did not keep it.
+// or an previously stored request did not keep it.
 var errStopped = errors.New("app: stopped before the rest")
 
 // Problem is what a caller is told about a failure: a stable code, words for
