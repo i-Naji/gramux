@@ -14,7 +14,7 @@ jobs:
   release:
     needs: check
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 65
     permissions:
       contents: write # create the release
       id-token: write # sign the attestation
@@ -43,7 +43,8 @@ jobs:
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: v2.20.6
-          args: release --clean --release-notes=build/notes.md
+          # Each target compiles the full Telegram schema. Build one at a time.
+          args: release --parallelism=1 --clean --release-notes=build/notes.md
         env:
           GITHUB_TOKEN: ${{ github.token }}
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
