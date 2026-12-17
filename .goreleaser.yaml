@@ -1,4 +1,4 @@
-# Release build for Linux and macOS, amd64 and arm64: static binaries in
+# Release build for Linux, macOS and Windows, amd64 and arm64: static binaries in
 # archives with the documentation and the licences of the dependencies, plus
 # checksums and an SBOM for each archive. Run scripts/licenses.sh first; make
 # snapshot does both. See docs/development.md#releasing.
@@ -15,13 +15,16 @@ builds:
       - -trimpath
     ldflags:
       - -s -w -X github.com/i-Naji/gramux/internal/version.Version={{ .Version }}
-    goos: [linux, darwin]
+    goos: [linux, darwin, windows]
     goarch: [amd64, arm64]
     mod_timestamp: "{{ .CommitTimestamp }}"
 
 archives:
   - id: gramux
     formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
     name_template: "gramux_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     files:
       - README.md

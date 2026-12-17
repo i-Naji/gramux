@@ -9,7 +9,7 @@ mkdir -p "$out/go"
 : >build/modules
 cp "$(go env GOROOT)/LICENSE" "$out/go/"
 
-for os in linux darwin; do
+for os in linux darwin windows; do
 	for arch in amd64 arm64; do
 		CGO_ENABLED=0 GOOS=$os GOARCH=$arch go list -deps \
 			-f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Dir}}{{end}}{{end}}' ./cmd/gramux >>build/modules
