@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/i-Naji/gramux/internal/configfile"
 )
 
 func TestBotConnectionAndPairing(t *testing.T) {
@@ -19,7 +22,7 @@ func TestBotConnectionAndPairing(t *testing.T) {
 	]}`), &got); err != nil {
 		t.Fatal(err)
 	}
-	o := Options{ConfigPath: "/h/.config/gramux/config.json", Getenv: func(k string) string { return map[string]string{"HOME": "/h"}[k] }}
+	o := Options{ConfigPath: filepath.FromSlash("/h/.config/gramux/config.json"), Getenv: func(k string) string { return map[string]string{"HOME": "/h"}[k] }}
 	checks := botChecks(o, got.Bots)
 	if len(checks) != 3 || checks[0].Status != OK || !strings.HasPrefix(checks[0].Detail, "@ownerbot connected") ||
 		checks[1].Status != Warn || checks[1].Next != "gramux login --account new" ||
@@ -73,10 +76,10 @@ func TestFailedCountsOnlyRequiredChecks(t *testing.T) {
 
 func TestHintsLeaveOutTheDefaultConfiguration(t *testing.T) {
 	env := func(k string) string { return map[string]string{"HOME": "/h"}[k] }
-	if got := ConfigArg("/h/.config/gramux/config.json", env); got != "" {
+	if got := ConfigArg(filepath.FromSlash("/h/.config/gramux/config.json"), env); got != "" {
 		t.Errorf("default path: %q", got)
 	}
-	if got := ConfigArg("/other dir/live.json", env); got != " --config '/other dir/live.json'" {
+	if got := ConfigArg("/other dir/live.json", env); got != " --config "+configfile.Quote("/other dir/live.json") {
 		t.Errorf("other path: %q", got)
 	}
 }

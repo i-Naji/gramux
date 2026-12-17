@@ -67,7 +67,6 @@ Your own bot
 
 Upkeep
   backup FILE                  copy the database, also while the service runs
-  migrate                      upgrade the database without serving
   compact                      shrink the database file; stop the service first
   action list|forget           writes with an unknown outcome
   join reset CHANNEL           let an account ask to join a channel again
@@ -102,16 +101,10 @@ for you: name it with --account.`,
 Runs the service in the foreground until interrupted. For real accounts it needs
 TELEGRAM_API_ID and TELEGRAM_API_HASH in its environment each time. It takes the database and
 its session files for itself, so a second service on them does not start. A
-database that an earlier release wrote is copied first and then upgraded; the log
-names the copy. SIGHUP makes it read the accesses in the configuration again; an
+database is checked before it is opened. SIGHUP makes it read the accesses in the configuration again; an
 invalid file changes nothing. Other changes take effect when serve restarts.
 Closing the terminal does not stop it, because that sends SIGHUP as well: press
 Ctrl-C first, or end the process with kill.`,
-	"migrate": `gramux migrate [--config FILE]
-
-Upgrades an existing database without starting the service. Stop the service
-first. The database as it was stays beside it as DATABASE.vVERSION-UNIXTIME; the
-newest three such copies are kept.`,
 	"compact": `gramux compact [--config FILE]
 
 Stop the service first. Rebuilds the database and truncates its write-ahead
@@ -130,8 +123,8 @@ under Settings, Devices, Link Desktop Device. Enter your two-step password
 if asked. For a bot, open the private link and press Start. Use --repair
 only to forget its paired owner and pair again.
 
-The owner token comes from --token-file, GRAMUX_TOKEN, TELEGRAM_SERVICE_TOKEN
-or the owner token file next to the configuration, in that order.`,
+The owner token comes from --token-file, GRAMUX_TOKEN or the owner token file
+next to the configuration, in that order.`,
 	"import": `gramux import --account ID [--session-file FILE | --tdata DIR] [--config FILE]
              [--tenant ID] [--passcode-file FILE] [--tdata-account N] [--force]
 
@@ -164,7 +157,7 @@ gramux mcp remove CLIENT [--name telegram] [--access NAME] [--revoke [--tenant T
 
 Without add or remove: the stdio launcher. It reads MCP messages on stdin and
 forwards each to the running service; stdout carries only the protocol. The
-token comes from --token-file, GRAMUX_TOKEN or TELEGRAM_SERVICE_TOKEN.
+token comes from --token-file or GRAMUX_TOKEN.
 
 add registers the launcher with codex or claude through their own commands,
 or merges it into Cursor's ~/.cursor/mcp.json; manual prints the entries for any
@@ -260,7 +253,7 @@ Shows the audit log, newest first: every write an agent made through Gramux
 (sends, edits, deletes, reactions, joins, downloads, bot presses, research
 jobs) and every refused call, with the access, account, chat, outcome, the
 ids of messages sent and the hash of the request. Message text is never
-kept. Entries are kept for audit_retention_days (default 90). Agents see their
+kept. Entries are kept for retention (default 90). Agents see their
 own entries through the audit tool.`,
 	"health": "gramux health [--config FILE] [--addr HOST:PORT] [--timeout 3s]\n\nExits 0 when the running service answers /readyz, and fails with the reason otherwise.\nMade for a container's health check; it contacts only the service at its own address.",
 	"status": "gramux status [--config FILE]\n\nShows accounts, access, service health, bot connections and installed hooks.",
@@ -295,6 +288,7 @@ func main() {
 	// The first signal stops in order. After it they have their usual effect, so a
 	// second one ends the process at once.
 	context.AfterFunc(ctx, stop)
+	colours()
 	c := &cli{
 		in: os.Stdin, out: os.Stdout, errOut: os.Stderr, getenv: os.Getenv, exe: os.Executable,
 		runner: clients.System(), interactive: term.IsTerminal(int(os.Stdin.Fd())), now: time.Now,
@@ -345,8 +339,6 @@ func (c *cli) dispatch(ctx context.Context, args []string) error {
 		return nil
 	case "serve":
 		return c.serveCmd(ctx, args[1:])
-	case "migrate":
-		return c.migrateCmd(ctx, args[1:])
 	case "compact":
 		return c.compactCmd(ctx, args[1:])
 	case "backup":
@@ -501,8 +493,7 @@ func (c *cli) loadConfig(flag string) (*config.Config, string, error) {
 	return cfg, path, err
 }
 
-// tokenFrom returns the token of --token-file, else GRAMUX_TOKEN, else
-// TELEGRAM_SERVICE_TOKEN.
+// tokenFrom returns the token of --token-file, else GRAMUX_TOKEN.
 func (c *cli) tokenFrom(file string) (string, error) {
 	if file != "" {
 		raw, err := os.ReadFile(file)
@@ -515,10 +506,7 @@ func (c *cli) tokenFrom(file string) (string, error) {
 		}
 		return t, nil
 	}
-	if t := strings.TrimSpace(c.getenv("GRAMUX_TOKEN")); t != "" {
-		return t, nil
-	}
-	return strings.TrimSpace(c.getenv("TELEGRAM_SERVICE_TOKEN")), nil
+	return strings.TrimSpace(c.getenv("GRAMUX_TOKEN")), nil
 }
 
 // notServing fails if a service answers at the configuration's address. It
@@ -530,7 +518,7 @@ func (c *cli) notServing(ctx context.Context, cfg *config.Config, file string) e
 		if pid := serverOf(cfg.Database); pid > 0 {
 			kill := "kill " + strconv.Itoa(pid)
 			if runtime.GOOS == "windows" {
-				kill = "taskkill /PID " + strconv.Itoa(pid)
+				kill = "taskkill /F /PID " + strconv.Itoa(pid)
 			}
 			how = fmt.Sprintf("process %d has this configuration's database: stop it first, with Ctrl-C in its terminal or with %s", pid, kill)
 		}

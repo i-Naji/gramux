@@ -19,7 +19,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/i-Naji/gramux/internal/access"
@@ -157,7 +156,7 @@ func Probe(ctx context.Context, base, path string, timeout time.Duration) Reach 
 // Unreachable says in words why the service at base did not answer.
 func Unreachable(base string, err error) string {
 	switch {
-	case errors.Is(err, syscall.ECONNREFUSED):
+	case errors.Is(err, refused):
 		return "nothing is listening at " + base
 	case errors.Is(err, context.DeadlineExceeded) || os.IsTimeout(err):
 		return "no answer from " + base + " in time"

@@ -66,10 +66,10 @@ func TestAnAccessCommandTakesEffectAtOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(w.cfg, []byte(strings.Replace(string(raw), "{", `{"audit_retention_days": 7,`, 1)), 0o600); err != nil {
+	if err := os.WriteFile(w.cfg, []byte(strings.Replace(string(raw), "{", `{"retention": {"audit_days": 7},`, 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	contains(t, w.must("access", "add", "reader", "--config", w.cfg, "--account", "U1", "--chats", "user:1"), "takes effect now", "audit_retention_days", "Restart")
+	contains(t, w.must("access", "add", "reader", "--config", w.cfg, "--account", "U1", "--chats", "user:1"), "takes effect now", "retention", "Restart")
 
 	// Without an owner's token nobody can tell the service. The command says
 	// that the old access still works.
@@ -82,7 +82,7 @@ func TestAnAccessCommandTakesEffectAtOnce(t *testing.T) {
 	}
 	third := w.secret("reader")
 	out = w.must("access", "revoke", "reader", "--config", w.cfg)
-	if contains(t, out, "still", "SIGHUP"); strings.Contains(out, "takes effect now") || w.answers(third) != 200 {
+	if contains(t, out, "still", "Restart gramux serve"); strings.Contains(out, "takes effect now") || w.answers(third) != 200 {
 		t.Errorf("without a reload:\n%s", out)
 	}
 }
@@ -175,7 +175,7 @@ func TestARepeatedForcedImportSetsTheSessionAsideOnce(t *testing.T) {
 	for _, f := range []string{database, database + "-wal", database + "-shm"} {
 		_ = os.Remove(f)
 	}
-	sqlitetest.TooOld(t, database) // it cannot be cleared
+	sqlitetest.WrongVersion(t, database) // it cannot be cleared
 	force := []string{"import", "--config", path, "--account", "U1", "--force"}
 	for range 2 {
 		err := run(t.Context(), force, &strings.Builder{}, func(string) string { return "" })
@@ -248,7 +248,7 @@ func TestAnAccessCommandSaysWhenNoServiceAnswers(t *testing.T) {
 	if err := os.WriteFile(w.cfg, []byte(strings.Replace(string(raw), listen, freePort(t), 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	contains(t, w.must("access", "revoke", "reader", "--config", w.cfg), "No service answers at", "the old access still works", "SIGHUP")
+	contains(t, w.must("access", "revoke", "reader", "--config", w.cfg), "No service answers at", "the old access still works")
 	if err := os.WriteFile(w.cfg, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +277,7 @@ func TestTheRunningServiceIsNamedByItsProcess(t *testing.T) {
 	}
 	w.daemon(t)
 	_, err := w.run("serve", "--config", w.cfg)
-	if err == nil || !strings.Contains(err.Error(), "already answers") || !strings.Contains(err.Error(), "kill "+strconv.Itoa(os.Getpid())) {
+	if err == nil || !strings.Contains(err.Error(), "already answers") || !strings.Contains(err.Error(), strconv.Itoa(os.Getpid())+",") {
 		t.Errorf("%v", err)
 	}
 	contains(t, w.must("help", "serve"), "Closing the terminal does not stop it")
