@@ -409,7 +409,7 @@ func (c *cli) bridgeCmd(ctx context.Context, args []string) error {
 		return err
 	}
 	if token == "" {
-		return errors.New("mcp needs a token: --token-file FILE, GRAMUX_TOKEN or TELEGRAM_SERVICE_TOKEN")
+		return errors.New("mcp needs a token: --token-file FILE or GRAMUX_TOKEN")
 	}
 	return bridge(ctx, c.in, c.out, to.String(), token)
 }

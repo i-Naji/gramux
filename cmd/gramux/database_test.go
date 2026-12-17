@@ -37,38 +37,6 @@ func whileServing(t *testing.T, cfg *config.Config, do func(base string)) string
 	return log.String()
 }
 
-// oldWorld is a fixture installation with an unsupported database version.
-func dirOf(t *testing.T, path string) map[string]string {
-	t.Helper()
-	entries, err := os.ReadDir(filepath.Dir(path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	out := map[string]string{}
-	for _, e := range entries {
-		if e.Type().IsRegular() {
-			raw, err := os.ReadFile(filepath.Join(filepath.Dir(path), e.Name()))
-			if err != nil {
-				t.Fatal(err)
-			}
-			out[e.Name()] = string(raw)
-		}
-	}
-	return out
-}
-
-func equal(a, b map[string]string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k, v := range a {
-		if got, ok := b[k]; !ok || got != v {
-			return false
-		}
-	}
-	return true
-}
-
 // One process has the database. What only looks, or revokes a client, works
 // beside it.
 // A session belongs to the service that uses it, also for one on another

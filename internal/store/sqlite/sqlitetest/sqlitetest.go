@@ -30,12 +30,12 @@ func Filled(t testing.TB, path string) {
 	}
 }
 
-// TooOld makes a database at path from before the versions this build reads.
-func TooOld(t testing.TB, path string) {
+// WrongVersion makes a database with a schema version this build refuses.
+func WrongVersion(t testing.TB, path string) {
 	t.Helper()
 	Filled(t, path)
 	db := OpenFile(t, path)
-	if _, err := db.Exec(`PRAGMA user_version = 16`); err != nil {
+	if _, err := db.Exec(`PRAGMA user_version = 2`); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {

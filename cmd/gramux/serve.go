@@ -51,8 +51,8 @@ func (i *instance) begin() error {
 				_ = recovery.Do(i.log, "owner questions", func() error { i.svc.SweepQuestions(ctx); return nil })
 			}
 		}),
-		start("upkeep", i.db != nil, func(ctx context.Context) {
-			i.log.Info("upkeep deletes what is over", "what", i.keep.String())
+		start("retention", i.db != nil, func(ctx context.Context) {
+			i.log.Info("retention deletes what is over", "what", i.keep.String())
 			maintain.Run(ctx, i.db, i.keep, i.log)
 		}),
 		start("alerts", len(i.alerts) > 0, func(ctx context.Context) { i.svc.RunAlerts(ctx, i.alerts, i.log) }),
@@ -94,7 +94,7 @@ var (
 )
 
 func serve(ctx context.Context, cfg *config.Config, getenv func(string) string, log *slog.Logger, afterListen func(context.Context, string) error) (err error) {
-	// Before anything else: one that comes during an upgrade must not end it.
+	// Before anything else: one that comes during startup must not end it.
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGHUP)
 	defer signal.Stop(signals)

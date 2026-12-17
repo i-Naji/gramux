@@ -1,9 +1,6 @@
 package sqlite
 
-// schema is every table, index and trigger of a new database. An older one
-// gets to the same by the migrations: a change here needs a migration that
-// makes it too, and a column that a migration adds stands last in its table,
-// where ALTER TABLE puts it.
+// schema is every table, index and trigger of a new database.
 const schema = `
 -- The Telegram user that each account is.
 CREATE TABLE account_identity (
@@ -97,10 +94,6 @@ CREATE TRIGGER chat_changed AFTER UPDATE OF kind,unread,marked,folder ON chat
  INSERT INTO chat_counts VALUES(NEW.user_id,NEW.kind,1,NEW.unread>0 OR NEW.marked,NEW.folder=1)
  ON CONFLICT(user_id,kind) DO UPDATE SET total=total+1,unread=unread+excluded.unread,archived=archived+excluded.archived;
 END;
-
--- When this kind of database first had rows deleted by age: what was there then
--- is kept for as long again. Empty in a new one.
-CREATE TABLE upkeep (at INTEGER NOT NULL);
 
 -- Which chat each file came from that the service saved.
 CREATE TABLE file (

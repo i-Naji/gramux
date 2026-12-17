@@ -62,8 +62,8 @@ func (r Retention) String() string {
 // Run does a round now and every hour until ctx ends.
 func Run(ctx context.Context, db *sqlite.DB, keep Retention, log *slog.Logger) {
 	for ctx.Err() == nil {
-		if err := recovery.Do(log, "upkeep", func() error { return Round(ctx, db, keep, time.Now(), log) }); err != nil && ctx.Err() == nil {
-			log.Error("upkeep", "err", err)
+		if err := recovery.Do(log, "retention", func() error { return Round(ctx, db, keep, time.Now(), log) }); err != nil && ctx.Err() == nil {
+			log.Error("retention", "err", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -72,25 +72,20 @@ func Run(ctx context.Context, db *sqlite.DB, keep Retention, log *slog.Logger) {
 	}
 }
 
-// Round deletes what is over its time at now. What was there when this kind of
-// deletion came with an upgrade is kept for as long again from then.
+// Round deletes what is over its retention time at now.
 func Round(ctx context.Context, db *sqlite.DB, keep Retention, now time.Time, log *slog.Logger) error {
-	var upgraded int64
-	if err := db.QueryRowContext(ctx, `SELECT ifnull(max(at), 0) FROM upkeep`).Scan(&upgraded); err != nil {
-		return err
-	}
 	until := time.Now().Add(atMost)
 	// cut is the time before which a kind goes, and false if nothing can yet.
 	cut := func(keep time.Duration) (int64, bool) {
 		at := now.Add(-keep).Unix()
-		return at, keep > 0 && at > upgraded
+		return at, keep > 0
 	}
 	errs := []error{journal.NewStore(db, func() time.Time { return now }).Settle(ctx)}
 	if at, ok := cut(keep.Files); (ok || keep.FilesBytes > 0) && keep.FilesDir != "" {
 		if !ok {
 			at = 0
 		}
-		errs = append(errs, files(ctx, db, keep, at, upgraded, until, log))
+		errs = append(errs, files(ctx, db, keep, at, until, log))
 	}
 	for _, d := range []struct {
 		keep time.Duration
@@ -174,9 +169,8 @@ type file struct {
 }
 
 // files deletes saved files that are older than at, or over an account's limit,
-// each before its row. The limit does not touch files from before the upgrade,
-// until they are old.
-func files(ctx context.Context, db *sqlite.DB, keep Retention, at, upgraded int64, until time.Time, log *slog.Logger) error {
+// each before its row.
+func files(ctx context.Context, db *sqlite.DB, keep Retention, at int64, until time.Time, log *slog.Logger) error {
 	found, err := db.QueryContext(ctx, `SELECT tenant, account, name, bytes, created FROM file ORDER BY tenant, account, created DESC, name`)
 	if err != nil {
 		return err
@@ -194,7 +188,7 @@ func files(ctx context.Context, db *sqlite.DB, keep Retention, at, upgraded int6
 			sum = 0
 		}
 		sum, last = sum+f.bytes, f
-		if f.created < at || keep.FilesBytes > 0 && sum > keep.FilesBytes && f.created > upgraded {
+		if f.created < at || keep.FilesBytes > 0 && sum > keep.FilesBytes {
 			gone = append(gone, f)
 		}
 	}

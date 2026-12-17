@@ -65,7 +65,7 @@ Your own bot
   alert list|add|remove        messages that your bot tells you about
   oauth open|close|list|revoke claude.ai, ChatGPT and other remote clients
 
-Upkeep
+Data
   backup FILE                  copy the database, also while the service runs
   compact                      shrink the database file; stop the service first
   action list|forget           writes with an unknown outcome
