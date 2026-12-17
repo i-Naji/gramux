@@ -4,6 +4,7 @@ package gotd
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/gotd/td/telegram"
@@ -34,6 +35,9 @@ func (h ingest) Handle(ctx context.Context, u tg.UpdatesClass) error {
 	case *tg.UpdateShort:
 		list, ents = []tg.UpdateClass{v.Update}, index(nil, nil)
 	}
+	h.client.applyMu.Lock()
+	defer h.client.applyMu.Unlock()
+	list = h.client.gone.filter(list)
 	if err := h.client.applyChats(ctx, ents, list); err != nil {
 		return err
 	}
@@ -43,6 +47,51 @@ func (h ingest) Handle(ctx context.Context, u tg.UpdatesClass) error {
 	h.client.announce(list, ents)
 	h.client.record(ctx, list, ents)
 	return nil
+}
+
+// A send can still be queued when its deletion succeeds. Keep two batches
+// of recent deletions so a delayed send or edit cannot restore the message.
+// Private chats and basic groups share one sequence of message IDs.
+type messageKey struct {
+	channel int64
+	id      int
+}
+
+type recentDeletions struct {
+	current, previous map[messageKey]bool
+}
+
+func (d *recentDeletions) add(k messageKey) {
+	if d.current == nil || len(d.current) >= engine.DefaultChangeLogSize {
+		d.previous, d.current = d.current, make(map[messageKey]bool)
+	}
+	d.current[k] = true
+}
+
+func (d *recentDeletions) filter(list []tg.UpdateClass) []tg.UpdateClass {
+	if len(d.current) == 0 {
+		return list
+	}
+	late := func(u tg.UpdateClass) bool {
+		v, ok := u.(interface{ GetMessage() tg.MessageClass })
+		if !ok {
+			return false
+		}
+		m, ok := v.GetMessage().(*tg.Message)
+		if !ok {
+			return false
+		}
+		k := messageKey{id: m.ID}
+		if ch, ok := m.PeerID.(*tg.PeerChannel); ok {
+			k.channel = ch.ChannelID
+		}
+		return d.current[k] || d.previous[k]
+	}
+	if slices.ContainsFunc(list, late) {
+		// gotd owns the batch and still needs its positions.
+		return slices.DeleteFunc(slices.Clone(list), late)
+	}
+	return list
 }
 
 // FromMessage maps a gotd channel message to the engine-neutral record.

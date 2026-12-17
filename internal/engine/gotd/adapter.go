@@ -65,6 +65,11 @@ type Client struct {
 	loop atomic.Pointer[Updates]
 	told told
 
+	// Apply the loop's updates and local deletions in the same order to the
+	// chat list, waits and change feed.
+	applyMu sync.Mutex
+	gone    recentDeletions
+
 	// joining holds the join under way.
 	joinOnce sync.Once
 	joining  chan struct{}

@@ -303,13 +303,12 @@ func TestABotsOwnMessageIsStoredOnce(t *testing.T) {
 // deletion has to reach the chat list and the change feed from the request.
 func TestAnOwnDeletionReachesTheChatListAndTheFeedOnce(t *testing.T) {
 	l, _ := listedLane(t)
-	h := &heard{}
-	run, err := l.Start(ctx, t1, h.options())
+	l.Client(t1).Changes = engine.NewChangeLog(0)
+	run, err := l.Start(ctx, t1, gotd.RunOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer run.Stop()
-	l.Client(t1).Changes = engine.NewChangeLog(0)
 	all := func(string) bool { return true }
 	page, _ := l.Engine.Changes(ctx, t1, "", all, 0, 10)
 	id, err := l.Engine.SendTo(ctx, t1, "user:502", 90, "to be deleted", engine.SendOptions{})
@@ -338,5 +337,55 @@ func TestAnOwnDeletionReachesTheChatListAndTheFeedOnce(t *testing.T) {
 	}
 	if deletes != 1 {
 		t.Errorf("the feed has %d deletions of the message: %+v", deletes, feed.Changes)
+	}
+}
+
+// The request can finish while the loop still has the send queued.
+func TestALateSendCannotRestoreADeletedMessage(t *testing.T) {
+	l, srv := listedLane(t)
+	c := l.Client(t1)
+	c.Changes = engine.NewChangeLog(10)
+	resume := make(chan struct{})
+	run, err := l.Start(ctx, t1, gotd.RunOptions{
+		WrapHandler: func(next telegram.UpdateHandler) telegram.UpdateHandler {
+			return telegram.UpdateHandlerFunc(func(ctx context.Context, u tg.UpdatesClass) error {
+				select {
+				case <-resume:
+					return next.Handle(ctx, u)
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			})
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer run.Stop()
+	testkit.Eventually(t, "the first difference", func() bool { return srv.Calls()["difference"] == 1 })
+	all := func(string) bool { return true }
+	start, _ := c.Changes.Page("", all, 0)
+	id, err := l.Engine.SendTo(ctx, t1, "user:502", 90, "to be deleted", engine.SendOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Engine.DeleteMessages(ctx, t1, "user:502", []int{id}); err != nil {
+		t.Fatal(err)
+	}
+	close(resume)
+	testkit.Eventually(t, "the loop to process the send and deletion", func() bool {
+		st, ok, err := l.Store.GetState(ctx, c.UserID)
+		return err == nil && ok && st.Pts == 3
+	})
+	p, err := l.Engine.Chats(ctx, t1, engine.ChatQuery{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bob, ok := titles(p)["Bob"]; !ok || bob.LastMessageID == id {
+		t.Errorf("Bob's chat after deleting %d: %+v", id, bob)
+	}
+	page, err := c.Changes.Page(start.Cursor, all, 0)
+	if err != nil || len(page.Changes) != 1 || page.Changes[0].Kind != engine.ChangeDelete || page.Changes[0].Chat != "user:502" || !slices.Equal(page.Changes[0].IDs, []int{id}) {
+		t.Errorf("changes after the delayed send: %+v %v", page.Changes, err)
 	}
 }

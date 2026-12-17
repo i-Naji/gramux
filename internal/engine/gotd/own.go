@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/gotd/td/telegram/updates"
 	"github.com/gotd/td/telegram/updates/hook"
 	"github.com/gotd/td/tg"
+	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/recovery"
 )
 
@@ -185,9 +187,20 @@ func wholeSent(input bin.Encoder, u *tg.UpdateShortSentMessage, self int64) tg.U
 // the waits and the change feed. Telegram reports it only as a new position,
 // which the update loop takes without a difference, so nobody else would.
 func (c *Client) deleted(ctx context.Context, space string, id int64, ids []int) {
+	c.applyMu.Lock()
+	defer c.applyMu.Unlock()
+
+	ids = slices.Clone(ids)
+	var channel int64
 	var u tg.UpdateClass = &tg.UpdateDeleteMessages{Messages: ids}
 	if space == "channel" {
+		channel = id
 		u = &tg.UpdateDeleteChannelMessages{ChannelID: id, Messages: ids}
+	}
+	if c.loop.Load() != nil {
+		for _, msg := range ids {
+			c.gone.add(messageKey{channel, msg})
+		}
 	}
 	list := []tg.UpdateClass{u}
 	ents := index(nil, nil)
@@ -199,5 +212,7 @@ func (c *Client) deleted(ctx context.Context, space string, id int64, ids []int)
 		}
 	}
 	c.announce(list, ents)
-	c.record(ctx, list, ents)
+	if c.Changes != nil {
+		c.Changes.Add(engine.Change{Kind: engine.ChangeDelete, Chat: fmt.Sprintf("%s:%d", space, id), IDs: ids})
+	}
 }
