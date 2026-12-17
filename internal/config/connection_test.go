@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -34,9 +35,11 @@ func TestAccountsConnectOnDemandUnlessToldOtherwise(t *testing.T) {
 }
 
 func TestAnAccountMayUseAnAuthorizationInPlace(t *testing.T) {
+	elsewhere := filepath.Join(t.TempDir(), "session.txt")
+	quoted, _ := json.Marshal(elsewhere)
 	body := strings.Replace(valid, `"accounts": [{"tenant": "home", "id": "main"}]`,
 		`"accounts": [{"tenant": "home", "id": "main", "session": {"tdata": "desktop/tdata", "tdata_account": 1, "passcode_file": "pass.txt"}},
-		              {"tenant": "home", "id": "second", "session": {"string_file": "/abs/session.txt"}},
+		              {"tenant": "home", "id": "second", "session": {"string_file": `+string(quoted)+`}},
 		              {"tenant": "home", "id": "third"}]`, 1)
 	path := write(t, body)
 	c, err := config.Load(path)
@@ -49,7 +52,7 @@ func TestAnAccountMayUseAnAuthorizationInPlace(t *testing.T) {
 	if main.TData != filepath.Join(dir, "desktop/tdata") || main.TDataAccount != 1 || main.PasscodeFile != filepath.Join(dir, "pass.txt") {
 		t.Errorf("main: %+v", main)
 	}
-	if second := src[engine.Account{Tenant: "home", User: "second"}]; second.StringFile != "/abs/session.txt" {
+	if second := src[engine.Account{Tenant: "home", User: "second"}]; second.StringFile != elsewhere {
 		t.Errorf("second: %+v", second)
 	}
 	if _, ok := src[engine.Account{Tenant: "home", User: "third"}]; ok || len(src) != 2 {

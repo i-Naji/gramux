@@ -418,10 +418,8 @@ func TestASlowAccountDoesNotDelayAnothersJob(t *testing.T) {
 	slow := create(t, s, newJob("T1", "U1", "k1", `{}`))
 	fast := create(t, s, newJob("T2", "U2", "k1", `{}`))
 	release := make(chan struct{})
-	started := make(chan string, 2)
 	r := &jobs.Runner{Store: s, Owner: "w", Lease: time.Minute, Poll: time.Hour, Retry: time.Second, MaxFailures: 3, Workers: 2,
 		Handler: stepFunc(func(ctx context.Context, c *jobs.Claim) (jobs.Outcome, error) {
-			started <- c.Job.ID
 			if c.Job.ID == slow.ID {
 				<-release
 			}
@@ -430,27 +428,14 @@ func TestASlowAccountDoesNotDelayAnothersJob(t *testing.T) {
 	run, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { defer close(done); _ = r.Run(run) }()
-	defer func() { cancel(); <-done }()
-	deadline := time.After(5 * time.Second)
-	for finished := false; !finished; {
-		select {
-		case <-started:
-		case <-deadline:
-			t.Fatal("jobs did not start")
-		}
-		if j, _, _ := s.Get(ctx, "T2", fast.ID); j.State == jobs.Done {
-			finished = true
-		} else {
-			time.Sleep(5 * time.Millisecond)
-			if j, _, _ = s.Get(ctx, "T2", fast.ID); j.State == jobs.Done {
-				finished = true
-			}
-		}
-	}
+	defer func() { close(release); cancel(); <-done }()
+	testkit.Eventually(t, "the fast job to finish", func() bool {
+		j, _, _ := s.Get(ctx, "T2", fast.ID)
+		return j.State == jobs.Done
+	})
 	if j, _, _ := s.Get(ctx, "T1", slow.ID); j.State == jobs.Done {
 		t.Fatal("the slow job was not slow")
 	}
-	close(release)
 }
 
 func TestWakingWakesEveryWorker(t *testing.T) {

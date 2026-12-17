@@ -14,6 +14,7 @@ import (
 	"github.com/gotd/td/session"
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/private/privatetest"
 	"github.com/i-Naji/gramux/internal/store/sqlite/sqlitetest"
 	"github.com/i-Naji/gramux/internal/testkit"
 )
@@ -52,13 +53,7 @@ func TestASessionStringIsImportedForAnAccount(t *testing.T) {
 		t.Fatalf("import did not default to light: %v", loadErr)
 	}
 	file := filepath.Join(filepath.Dir(path), "sessions", "T1", "U1.session")
-	info, err := os.Stat(file)
-	if err != nil {
-		t.Fatalf("no session file: %v", err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Errorf("the session file has mode %v", info.Mode().Perm())
-	}
+	privatetest.Want(t, file)
 	data, err := (&session.Loader{Storage: &session.FileStorage{Path: file}}).Load(context.Background())
 	if err != nil {
 		t.Fatalf("the written session does not load: %v", err)
@@ -89,15 +84,11 @@ func TestAnImportDoesNotReplaceASessionUnlessAsked(t *testing.T) {
 	}
 	file := filepath.Join(filepath.Dir(path), "sessions", "T1", "U1.session")
 	// A file someone loosened stays private once replaced.
-	if err := os.Chmod(file, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	privatetest.Share(t, file)
 	if err := run(context.Background(), append(second, "--force"), &bytes.Buffer{}, env); err != nil {
 		t.Fatalf("with --force: %v", err)
 	}
-	if info, _ := os.Stat(file); info.Mode().Perm() != 0o600 {
-		t.Errorf("after --force the file has mode %v", info.Mode().Perm())
-	}
+	privatetest.Want(t, file)
 	data, err := (&session.Loader{Storage: &session.FileStorage{Path: file}}).Load(context.Background())
 	if err != nil || data.AuthKey[0] != 2 {
 		t.Errorf("after --force: %v", err)
@@ -211,9 +202,7 @@ func asides(t *testing.T, file string) map[string][]byte {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if info, _ := os.Stat(f); info.Mode().Perm() != 0o600 {
-			t.Errorf("%s has mode %v", f, info.Mode().Perm())
-		}
+		privatetest.Want(t, f)
 		if !strings.HasSuffix(f, ".imported") {
 			out[f] = raw
 		}
@@ -233,9 +222,7 @@ func TestAForcedImportClearsWhatTheOldUserLeft(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Chmod(file, 0o644); err != nil { // loosened, and set aside private
-				t.Fatal(err)
-			}
+			privatetest.Share(t, file) // loosened, and set aside private
 			var out bytes.Buffer
 			if err := run(context.Background(), append([]string{"import", "--config", path, "--account", "U1", "--force"}, source...), &out, env); err != nil {
 				t.Fatal(err)
@@ -312,7 +299,7 @@ func TestASessionSetAsideReplacesNoOther(t *testing.T) {
 	}
 }
 
-// Who an account was is not on record right after the upgrade. The output
+// Who an account was is not on record after a session change. The output
 // does not claim what was not done.
 func TestAForcedImportSaysWhatItCouldNotClear(t *testing.T) {
 	path, _, count := replaced(t)
@@ -365,9 +352,9 @@ func TestAForcedImportThatIsCutOffMixesNoUsers(t *testing.T) {
 	for _, f := range []string{database, database + "-wal", database + "-shm"} {
 		_ = os.Remove(f)
 	}
-	sqlitetest.TooOld(t, database)
+	sqlitetest.WrongVersion(t, database)
 	force[2] = path
-	if err := run(context.Background(), force, &bytes.Buffer{}, env); err == nil || !strings.Contains(err.Error(), "from version 17 on") {
+	if err := run(context.Background(), force, &bytes.Buffer{}, env); err == nil || !strings.Contains(err.Error(), "unsupported database version") {
 		t.Errorf("beside an old database: %v", err)
 	}
 	if after, err := os.ReadFile(file); err != nil || !bytes.Equal(before, after) {

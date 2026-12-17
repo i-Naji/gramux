@@ -1,3 +1,5 @@
+//go:build !windows
+
 package sqlite_test
 
 import "syscall"

@@ -3,11 +3,11 @@ package sqlite_test
 import (
 	"context"
 	"database/sql"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/i-Naji/gramux/internal/private/privatetest"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 	"github.com/i-Naji/gramux/internal/testkit"
 )
@@ -31,15 +31,7 @@ func TestTheDatabaseFileIsPrivate(t *testing.T) {
 	if len(files) == 0 {
 		t.Fatal("no database file")
 	}
-	for _, f := range files {
-		info, err := os.Stat(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if mode := info.Mode().Perm(); mode&0o077 != 0 {
-			t.Errorf("%s has mode %o", filepath.Base(f), mode)
-		}
-	}
+	privatetest.Want(t, files...)
 }
 
 // A read goes by while a write is being made, and sees what was committed

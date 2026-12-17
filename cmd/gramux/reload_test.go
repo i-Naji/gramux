@@ -272,9 +272,9 @@ func TestAReloadTakesOnlyTheAccesses(t *testing.T) {
 		t.Fatal("it may already approve in its client")
 	}
 	s.write(t, settings{tokens: ownerAccess + "," + readerOne + "," + readerTwo, offered: `"one","two"`, elicit: `"one"`,
-		rest: `"audit_retention_days":7,"caps":{"messages_per_hour":1},`})
+		rest: `"retention":{"actions_days":7},"caps":{"messages_per_hour":1},`})
 	status, r, raw := s.reload(t, "gmx_owner")
-	if status != 200 || !slices.Equal(r.Added, []string{"A/two"}) || !slices.Equal(r.Restart, []string{"audit_retention_days", "caps"}) {
+	if status != 200 || !slices.Equal(r.Added, []string{"A/two"}) || !slices.Equal(r.Restart, []string{"caps", "retention"}) {
 		t.Errorf("%d %s", status, raw)
 	}
 	if got := s.works(t, "gmx_two"); got != 200 {
@@ -470,7 +470,7 @@ type door struct{ opened time.Duration }
 func (d *door) Open(t time.Duration) time.Time { d.opened = t; return time.Time{} }
 func (d *door) Shut()                          { d.opened = 0 }
 
-// A terminal that is closed during the start, or during an upgrade, sends the
+// A terminal that is closed during startup, sends the
 // signal before anything is served. It must not end the process.
 func TestAHangUpDuringTheStartIsSurvived(t *testing.T) {
 	if runtime.GOOS == "windows" {

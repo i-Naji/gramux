@@ -80,24 +80,23 @@ func TestWhatIsOldGoesAndZeroKeeps(t *testing.T) {
 	}
 }
 
-// What was there at the upgrade is kept for as long again from then.
-func TestAnUpgradeDeletesNothingAtFirst(t *testing.T) {
+// Files over the configured limit are removed in the first round.
+func TestFilesOverLimitAreRemovedAtOnce(t *testing.T) {
 	db, dir := testkit.DB(t), t.TempDir()
 	fill(t, db)
-	exec(t, db, `INSERT INTO upkeep VALUES (?)`, now.Unix())
 	path := saved(t, db, dir, "old.bin", now.Add(-200*day), 10)
 	k := keep
 	k.FilesDir, k.FilesBytes = dir, 1
 	if err := maintain.Round(ctx, db, k, now, quiet); err != nil {
 		t.Fatal(err)
 	}
-	if n := count(t, db, "bot_action"); n != 2 || !there(path) {
-		t.Errorf("on the day of the upgrade: %d actions, the file is there: %v", n, there(path))
+	if n := count(t, db, "bot_action"); n != 1 || there(path) {
+		t.Errorf("on the first round: %d actions, the file is there: %v", n, there(path))
 	}
 	if err := maintain.Round(ctx, db, k, now.Add(31*day), quiet); err != nil {
 		t.Fatal(err)
 	}
-	if n, a := count(t, db, "bot_action"), count(t, db, "audit"); n != 0 || a != 2 || there(path) {
+	if n, a := count(t, db, "bot_action"), count(t, db, "audit"); n != 0 || a != 1 || there(path) {
 		t.Errorf("a month later: %d actions, %d audit entries, the file is there: %v", n, a, there(path))
 	}
 }

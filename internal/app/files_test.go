@@ -10,6 +10,7 @@ import (
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/policy"
+	"github.com/i-Naji/gramux/internal/private/privatetest"
 )
 
 var fetcher = policy.Grant{Name: "fetcher", Tenant: "T1", Accounts: []string{"U1"},
@@ -33,7 +34,8 @@ func TestAFileIsSavedPrivatelyUnderAPlainName(t *testing.T) {
 		t.Errorf("saved at %s", saved.Path)
 	}
 	info, err := os.Stat(saved.Path)
-	if err != nil || info.Mode().Perm() != 0o600 || info.Size() != saved.Size {
+	privatetest.Want(t, saved.Path)
+	if err != nil || info.Size() != saved.Size {
 		t.Errorf("the file: %v %v", info, err)
 	}
 	if !strings.Contains(log.String(), "file download") || !strings.Contains(log.String(), "bytes=") {

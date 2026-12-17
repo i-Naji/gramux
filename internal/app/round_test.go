@@ -279,7 +279,7 @@ func TestResearchOfALiveAccessDoesNotDependOnOneThatEnded(t *testing.T) {
 			t.Errorf("after A ended: %v %v", created, err)
 		}
 	})
-	t.Run("the key of before an upgrade", func(t *testing.T) {
+	t.Run("the key of before the access was recorded", func(t *testing.T) {
 		w := newWorld(t)
 		req := w.base()
 		req.IdempotencyKey = "mine"

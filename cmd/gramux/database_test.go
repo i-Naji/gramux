@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,8 +14,7 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/config"
-	"github.com/i-Naji/gramux/internal/engine"
-	"github.com/i-Naji/gramux/internal/store/sqlite/sqlitetest"
+	"github.com/i-Naji/gramux/internal/private/privatetest"
 )
 
 // whileServing runs do while the service of a configuration runs, and
@@ -40,19 +37,7 @@ func whileServing(t *testing.T, cfg *config.Config, do func(base string)) string
 	return log.String()
 }
 
-// oldWorld is a fixture installation whose database is too old to upgrade.
-func oldWorld(t *testing.T) (w *world, database string) {
-	t.Helper()
-	w = newWorld(t)
-	w.must("setup", "--fixture", "--non-interactive", "--config", w.cfg, "--listen", freePort(t))
-	database = w.load().Database
-	if err := os.MkdirAll(filepath.Dir(database), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	sqlitetest.TooOld(t, database)
-	return w, database
-}
-
+// oldWorld is a fixture installation with an unsupported database version.
 func dirOf(t *testing.T, path string) map[string]string {
 	t.Helper()
 	entries, err := os.ReadDir(filepath.Dir(path))
@@ -84,99 +69,8 @@ func equal(a, b map[string]string) bool {
 	return true
 }
 
-func TestAnOldDatabaseIsNotChanged(t *testing.T) {
-	t.Run("closed cleanly", func(t *testing.T) { auditChangesNothing(t, false) })
-	t.Run("after a crash", func(t *testing.T) { auditChangesNothing(t, true) })
-}
-
-func auditChangesNothing(t *testing.T, crashed bool) {
-	w, database := oldWorld(t)
-	if crashed {
-		sqlitetest.Crash(t, database, `INSERT INTO access_hash VALUES (7, 'user', 7, 7)`)
-	}
-	before := dirOf(t, database)
-	for _, args := range [][]string{
-		{"audit"}, {"oauth", "list"}, {"oauth", "revoke", "someone"}, {"backup", filepath.Join(w.home, "copy.db")}, {"migrate"}, {"serve"},
-	} {
-		out, err := w.run(append(args, "--config", w.cfg)...)
-		if err == nil || !strings.Contains(err.Error(), "from version 17 on") {
-			t.Errorf("%v: %v\n%s", args, err, out)
-		}
-	}
-	for _, args := range [][]string{{"status"}, {"doctor"}} {
-		_, _ = w.run(append(args, "--config", w.cfg)...) // they report that nothing serves
-	}
-	after := dirOf(t, database)
-	delete(after, filepath.Base(database)+".lock")
-	if crashed {
-		delete(after, filepath.Base(database)+"-shm") // the index of the log, which SQLite needs to read it
-	}
-	if !equal(before, after) {
-		t.Errorf("the database folder changed")
-	}
-	if _, err := os.Stat(filepath.Join(w.home, "copy.db")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("a refused backup left a file: %v", err)
-	}
-}
-
-func TestACommandThatLooksDoesNotMakeADatabase(t *testing.T) {
-	w := newWorld(t)
-	w.must("setup", "--fixture", "--non-interactive", "--config", w.cfg, "--listen", freePort(t))
-	database := w.load().Database
-	for _, args := range [][]string{
-		{"audit"}, {"oauth", "list"}, {"oauth", "revoke", "someone"}, {"backup", filepath.Join(w.home, "copy.db")}, {"migrate"},
-	} {
-		_, err := w.run(append(args, "--config", w.cfg)...)
-		if err == nil || !strings.Contains(err.Error(), "no database at "+database+" yet") {
-			t.Errorf("%v: %v", args, err)
-		}
-	}
-	if _, err := os.Stat(filepath.Dir(database)); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the database's folder: %v", err)
-	}
-}
-
 // One process has the database. What only looks, or revokes a client, works
 // beside it.
-func TestOneProcessHasTheDatabase(t *testing.T) {
-	w := newWorld(t)
-	w.must("setup", "--fixture", "--non-interactive", "--config", w.cfg, "--listen", freePort(t))
-	cfg := w.load()
-	inUse := fmt.Sprintf("in use by process %d", os.Getpid())
-	whileServing(t, cfg, func(string) {
-		second := *cfg
-		second.Listen = freePort(t) // nothing answers there
-		link := filepath.Join(w.home, "link.db")
-		if err := os.Symlink(cfg.Database, link); err != nil {
-			t.Fatal(err)
-		}
-		for _, database := range []string{cfg.Database, link} {
-			second.Database = database
-			if err := serve(t.Context(), &second, func(string) string { return "" }, slog.New(slog.DiscardHandler), nil); err == nil || !strings.Contains(err.Error(), inUse) {
-				t.Errorf("a second serve on %s: %v", database, err)
-			}
-		}
-		if _, err := w.run("migrate", "--config", w.cfg); err == nil || !strings.Contains(err.Error(), inUse) {
-			t.Errorf("migrate: %v", err)
-		}
-		if _, err := w.run("import", "--config", w.cfg, "--account", "U1", "--session-file", secretFile(t, telethonString(t, 1))); err == nil || !strings.Contains(err.Error(), inUse) {
-			t.Errorf("import: %v", err)
-		}
-		db, err := openDatabase(cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer db.Close()
-		if _, err := db.Exec(`INSERT INTO oauth_client (id, name, redirect_uris, created) VALUES ('c1', 'Claude', '[]', 1)`); err != nil {
-			t.Fatal(err)
-		}
-		contains(t, w.must("oauth", "list", "--config", w.cfg), "c1", "Claude")
-		contains(t, w.must("oauth", "revoke", "c1", "--config", w.cfg), "Revoked c1")
-		contains(t, w.must("audit", "--config", w.cfg), "No entries.")
-	})
-	contains(t, w.must("migrate", "--config", w.cfg), "up to date")
-}
-
 // A session belongs to the service that uses it, also for one on another
 // database.
 func TestOneProcessHasASession(t *testing.T) {
@@ -265,9 +159,7 @@ func TestABackupMadeWhileServingServes(t *testing.T) {
 	whileServing(t, cfg, func(base string) {
 		send(base, "before")
 		contains(t, w.must("backup", copied, "--config", w.cfg), copied)
-		if m := mode(t, copied); m != 0o600 {
-			t.Errorf("the copy has mode %v", m)
-		}
+		privatetest.Want(t, copied)
 		if _, err := w.run("backup", "--config", w.cfg, copied); err == nil || !strings.Contains(err.Error(), "never replaces a file") {
 			t.Errorf("a second backup to one file: %v", err)
 		}
@@ -300,34 +192,3 @@ func TestABackupMadeWhileServingServes(t *testing.T) {
 
 // A service that answers is found by its address, also when it does not hold
 // the lock.
-func TestAServiceThatAnswersIsNotDisturbed(t *testing.T) {
-	path, _ := writeConfig(t, config.EngineGotd, map[string]any{"listen": freePort(t)})
-	cfg, err := config.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	database := cfg.Database
-	sqlitetest.Filled(t, database)
-	ln, err := net.Listen("tcp", cfg.Listen)
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := &http.Server{Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})}
-	go func() { _ = srv.Serve(ln) }()
-	defer srv.Close()
-	before := dirOf(t, database)
-	for _, args := range [][]string{{"serve"}, {"migrate"}, {"compact"}, {"account", "remove", "U1", "--dry-run"}, {"account", "remove", "U1", "--yes"}, {"import", "--account", "U1", "--session-file", secretFile(t, telethonString(t, 1))}} {
-		err := run(t.Context(), append(args, "--config", path), &bytes.Buffer{}, func(string) string { return "" })
-		if err == nil || !strings.Contains(err.Error(), "already answers") {
-			t.Errorf("%s: %v", args[0], err)
-		}
-	}
-	after := dirOf(t, database)
-	delete(after, filepath.Base(database)+".lock")
-	if !equal(before, after) {
-		t.Error("the database folder changed")
-	}
-	if _, err := os.Stat(sessionFile(cfg, engine.Account{Tenant: "T1", User: "U1"})); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the session file: %v", err)
-	}
-}

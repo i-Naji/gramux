@@ -16,6 +16,7 @@ import (
 	"github.com/i-Naji/gramux/internal/engine/fake"
 	"github.com/i-Naji/gramux/internal/jobs"
 	"github.com/i-Naji/gramux/internal/policy"
+	"github.com/i-Naji/gramux/internal/private/privatetest"
 )
 
 // What a write does can change between the question and the answer. Then
@@ -39,7 +40,7 @@ func TestWhatChangedSinceItWasApprovedIsNotDone(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		"a request of an older build": {"send", replies["send"], func(_ *testing.T, w *world) {
+		"a request of an previously stored request": {"send", replies["send"], func(_ *testing.T, w *world) {
 			w.db.Exec(`UPDATE approval SET payload = '{"text":"ok"}'`)
 		}},
 		"an operation of another build": {"send", replies["send"], func(_ *testing.T, w *world) {
@@ -161,11 +162,7 @@ func TestAFileThatWaitsIsSentAsItWasApproved(t *testing.T) {
 			if got := stagedNow(t, w); !slices.Equal(got, []string{res.ApprovalID}) {
 				t.Fatalf("waiting: %q", got)
 			}
-			for p, want := range map[string]os.FileMode{dir: 0o700, filepath.Join(dir, res.ApprovalID): 0o700, filepath.Join(dir, res.ApprovalID, "0"): 0o600} {
-				if info, err := os.Stat(p); err != nil || info.Mode().Perm() != want {
-					t.Errorf("%s: %v %v", p, info.Mode(), err)
-				}
-			}
+			privatetest.Want(t, dir, filepath.Join(dir, res.ApprovalID), filepath.Join(dir, res.ApprovalID, "0"))
 			// No file tool gets there.
 			for _, p := range []string{"../../.staging/" + res.ApprovalID + "/0", filepath.Join(dir, res.ApprovalID, "0"), ".staging/" + res.ApprovalID + "/0"} {
 				if _, err := w.svc.ChatSendFile(w.as(g), g, "U1", "user:502", app.FileSendRequest{Path: p}); app.Code(err) != "invalid_request" {

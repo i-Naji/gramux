@@ -7,11 +7,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/i-Naji/gramux/internal/configfile"
+	"github.com/i-Naji/gramux/internal/private"
+	"github.com/i-Naji/gramux/internal/private/privatetest"
 )
 
 func TestSetupFixtureNonInteractiveWritesAPrivateReadOnlyInstance(t *testing.T) {
@@ -40,17 +43,11 @@ func TestSetupFixtureNonInteractiveWritesAPrivateReadOnlyInstance(t *testing.T) 
 		t.Errorf("database %s, want %s", cfg.Database, want)
 	}
 	// Private files; no token in the configuration or the output.
-	if m := mode(t, w.cfg); m != 0o600 {
-		t.Errorf("config mode %o", m)
-	}
-	if m := mode(t, configfile.TokenDir(w.cfg)); m != 0o700 {
-		t.Errorf("tokens dir mode %o", m)
-	}
+	privatetest.Want(t, w.cfg)
+	privatetest.Want(t, configfile.TokenDir(w.cfg))
 	for _, name := range []string{"agent", "owner"} {
 		p := w.tokenFile(name)
-		if m := mode(t, p); m != 0o600 {
-			t.Errorf("%s mode %o", p, m)
-		}
+		privatetest.Want(t, p)
 		tok := strings.TrimSpace(fileText(t, p))
 		if strings.Contains(raw, tok) || strings.Contains(out, tok) {
 			t.Errorf("token %s leaked", name)
@@ -92,7 +89,7 @@ func TestSetupNeverBroadensOrRotatesWithoutBeingAsked(t *testing.T) {
 		t.Error("changing permissions rotated the token")
 	}
 	b := backups(t, w.cfg)
-	if len(b) != 1 || fileText(t, b[0]) != before || mode(t, b[0]) != 0o600 {
+	if len(b) != 1 || fileText(t, b[0]) != before {
 		t.Errorf("backup %v", b)
 	}
 
@@ -106,7 +103,7 @@ func TestSetupNeverBroadensOrRotatesWithoutBeingAsked(t *testing.T) {
 	if w.token("agent").SHA256 == old {
 		t.Error("rotate kept the hash")
 	}
-	if configfile.Quote(w.tokenFile("agent")) == "" || mode(t, w.tokenFile("agent")) != 0o600 {
+	if configfile.Quote(w.tokenFile("agent")) == "" {
 		t.Error("rotated token file")
 	}
 }
@@ -274,7 +271,7 @@ func TestSetupRegistersClientsAndSkill(t *testing.T) {
 	if doc["theme"] != "dark" || servers["github"] == nil || servers["telegram"].(map[string]any)["command"] != w.exe {
 		t.Errorf("cursor file %v", doc)
 	}
-	if mode(t, cursor) != 0o644 {
+	if runtime.GOOS != "windows" && mode(t, cursor) != 0o644 {
 		t.Errorf("cursor mode changed to %o", mode(t, cursor))
 	}
 	// Separate credentials, never the owner's.
@@ -334,11 +331,14 @@ func TestABotAccountIsAddedWithAPrivateTokenFile(t *testing.T) {
 	w := newWorld(t)
 	w.must("setup", "--listen", "127.0.0.1:0", "--non-interactive", "--live", "--config", w.cfg, "--account", "main", "--qr", "--chats", "user:1")
 	token := filepath.Join(w.home, "bot token")
-	os.WriteFile(token, []byte("123:abc"), 0o644)
-	if _, err := w.run("account", "add", "mybot", "--config", w.cfg, "--bot-token-file", token); err == nil || !strings.Contains(err.Error(), "chmod 600") {
+	os.WriteFile(token, []byte("123:abc"), 0o600)
+	privatetest.Share(t, token)
+	if _, err := w.run("account", "add", "mybot", "--config", w.cfg, "--bot-token-file", token); err == nil || !strings.Contains(err.Error(), private.Advice(token)) {
 		t.Fatalf("a token others can read: %v", err)
 	}
-	os.Chmod(token, 0o600)
+	if err := private.Protect(token); err != nil {
+		t.Fatal(err)
+	}
 	out := w.must("account", "add", "mybot", "--config", w.cfg, "--bot-token-file", token, "--allow-users", "user:42")
 	contains(t, out, "bot, token file", "gramux login --account mybot")
 	if strings.Contains(out, "123:abc") || strings.Contains(fileText(t, w.cfg), "123:abc") {

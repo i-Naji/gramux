@@ -52,7 +52,7 @@ func TestAnAccountStaysTheUserItFirstWas(t *testing.T) {
 var history = []string{"audit", "bot_action", "action_part", "cap_use", "cap_recipient", "approval"}
 
 // Tables that hold nothing of an account.
-var notOfAccounts = []string{"oauth_client", "oauth_request", "oauth_choice", "oauth_token", "upkeep"}
+var notOfAccounts = []string{"oauth_client", "oauth_request", "oauth_choice", "oauth_token"}
 
 // fill puts a row of an account, Telegram user and tenant in every table.
 // Anything else in it is the same for all, but the ids.
@@ -208,7 +208,7 @@ func TestForgettingABotEndsTheApprovalsOnItsCards(t *testing.T) {
 	}
 }
 
-// Right after the upgrade nobody knows who an account was. What goes by its
+// After a session change nobody knows who an account was. What goes by its
 // name is cleared, and what goes by the Telegram user is not.
 func TestForgettingAnAccountThatWasNeverSeen(t *testing.T) {
 	db := testkit.DB(t)

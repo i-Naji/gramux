@@ -56,7 +56,7 @@ func TestARevokedAccessCannotBeApproved(t *testing.T) {
 			g.Expires = time.Now().Add(-time.Second)
 			w.login(token, g)
 		},
-		"asked before an upgrade": func(w *world, _ policy.Grant) {
+		"asked before the access was recorded": func(w *world, _ policy.Grant) {
 			w.db.Exec(`UPDATE approval SET credential = '', grant_digest = ''`)
 		},
 	}
@@ -81,7 +81,7 @@ func TestARevokedAccessCannotBeApproved(t *testing.T) {
 	}
 	for where, way := range ways {
 		for what, end := range ends {
-			if where == "in the client" && what == "asked before an upgrade" {
+			if where == "in the client" && what == "asked before the access was recorded" {
 				continue // it is nobody's, so no client can answer it
 			}
 			t.Run(where+", "+what, func(t *testing.T) {
@@ -329,8 +329,8 @@ func TestARevokedClientsJobStops(t *testing.T) {
 			g.Expires = time.Now().Add(-time.Second)
 			w.login("first", g)
 		}, []string{"resolve:@a_channel"}, false, "expired"},
-		"from before an upgrade": {"", 0, func(w *world) { w.db.Exec(`UPDATE job SET credential = '', grant_digest = ''`) },
-			[]string{"resolve:@a_channel"}, false, "upgrade"},
+		"from before the access was recorded": {"", 0, func(w *world) { w.db.Exec(`UPDATE job SET credential = '', grant_digest = ''`) },
+			[]string{"resolve:@a_channel"}, false, "no longer identifies"},
 		"before a join":     {"membership:A", 0, revoke, []string{"join:A"}, false, "revoked"},
 		"while it reads":    {"history:A", 0, revoke, []string{"link:A"}, false, "revoked"},
 		"before a delivery": {"link:A", 1, revoke, []string{"send:self"}, true, "revoked"},

@@ -6,11 +6,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/i-Naji/gramux/internal/private/privatetest"
 	"github.com/i-Naji/gramux/internal/store/sqlite/sqlitetest"
 	"github.com/i-Naji/gramux/internal/testkit"
 )
@@ -66,8 +68,8 @@ func TestABackupIsMadeWhileTheServiceWrites(t *testing.T) {
 				return
 			default:
 			}
-			if info, err := os.Stat(file); err == nil && info.Mode().Perm() != 0o600 {
-				t.Errorf("the copy has mode %v", info.Mode().Perm())
+			if _, err := os.Stat(file); err == nil {
+				privatetest.Want(t, file)
 				return
 			}
 		}
@@ -134,22 +136,26 @@ func TestAFailedBackupLeavesNoFile(t *testing.T) {
 
 // The name of a file can hold what means something in an address.
 func TestTheDatabaseMayHaveAnyName(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "100% mine? #1 & co", "a b.db")
+	folder, backup := "100% mine? #1 & co", "copy?.db"
+	if runtime.GOOS == "windows" { // which has no such names
+		folder, backup = "100% mine #1 & co", "copy#.db"
+	}
+	path := filepath.Join(t.TempDir(), folder, "a b.db")
 	if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	db := testkit.DBAt(t, path)
-	if err := db.Backup(ctx, filepath.Join(filepath.Dir(path), "copy?.db")); err != nil {
+	if err := db.Backup(ctx, filepath.Join(filepath.Dir(path), backup)); err != nil {
 		t.Error(err)
 	}
-	for _, name := range []string{"a b.db", "copy?.db"} {
+	for _, name := range []string{"a b.db", backup} {
 		if info, err := os.Stat(filepath.Join(filepath.Dir(path), name)); err != nil || info.Size() == 0 {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 }
 
-// Files the database, its lock and its upgrades use would be emptied or
+// Files the database, its lock or its journal use would be emptied or
 // deleted under a backup of that name.
 func TestABackupIsNotNamedLikeAFileOfTheDatabase(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "service.db")
@@ -168,7 +174,7 @@ func TestABackupIsNotNamedLikeAFileOfTheDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := []string{link, filepath.Join(folder, "service.db.lock"), filepath.Join(dir, "x", "..", "service.db-journal"), filepath.Join(dir, "Service.DB-WAL")}
-	for _, end := range []string{".lock", "-journal", "-wal", "-shm", ".v3-1700000000", ".v3-1700000000.partial", ".v3-1700000000.partial-journal"} {
+	for _, end := range []string{".lock", "-journal", "-wal", "-shm"} {
 		files = append(files, path+end)
 	}
 	before := namesIn(t, dir)
@@ -184,4 +190,18 @@ func TestABackupIsNotNamedLikeAFileOfTheDatabase(t *testing.T) {
 	if err := db.Backup(ctx, filepath.Join(t.TempDir(), "service.db.v3-1700000000")); err != nil {
 		t.Error(err)
 	}
+}
+
+func namesIn(t testing.TB, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		got = append(got, entry.Name())
+	}
+	slices.Sort(got)
+	return got
 }

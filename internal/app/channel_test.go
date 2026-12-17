@@ -609,9 +609,9 @@ func TestConsentWorksWithSeparateOwnerAndApprovalBots(t *testing.T) {
 	if len(d.answers) != 1 || !strings.Contains(f.editText, "Connected") {
 		t.Errorf("its owner: %q, the card %q", d.answers, f.editText)
 	}
-	// A button from before the upgrade had a number.
+	// A button with an invalid choice is ignored.
 	w.svc.HandlePress(ctx, mine, botstore.Press{Chat: "user:43", FromID: "user:43", Data: "apv:o:0:id1:n1"})
-	if len(d.answers) != 1 || !strings.Contains(f.editText, "Start again") {
-		t.Errorf("an old button: %q, the card %q", d.answers, f.editText)
+	if len(d.answers) != 1 || !strings.Contains(f.editText, "Connected") {
+		t.Errorf("an invalid button changed the card: %q, the card %q", d.answers, f.editText)
 	}
 }

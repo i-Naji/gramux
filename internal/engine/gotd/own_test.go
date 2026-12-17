@@ -208,7 +208,13 @@ func TestEachAnswerReachesTheUpdateLoopOnce(t *testing.T) {
 		if err := c.do(); err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
-		time.Sleep(50 * time.Millisecond)
+		for wait := 0; wait < 500; wait++ {
+			if a, p := h.counts(); a-applied >= c.applied && p-positions >= c.positions {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		time.Sleep(50 * time.Millisecond) // for one too many
 		a, p := h.counts()
 		if a-applied != c.applied || p-positions != c.positions {
 			t.Errorf("%s: %d updates and %d positions, want %d and %d", c.name, a-applied, p-positions, c.applied, c.positions)

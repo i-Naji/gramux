@@ -3,10 +3,12 @@ package configfile
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/i-Naji/gramux/internal/config"
+	"github.com/i-Naji/gramux/internal/private/privatetest"
 )
 
 func TestObjectKeepsOrderAndUntouchedValues(t *testing.T) {
@@ -42,9 +44,9 @@ func TestDocEditsKeepRelativePathsAndUnrelatedEntries(t *testing.T) {
   "listen": "127.0.0.1:8787",
   "database": "data/service.db",
   "engine": "fixture",
-  "action_retention_days": 7,
+  "retention": {"actions_days": 7},
   "accounts": [{"tenant": "T1", "id": "U1"}],
-  "tokens": [{"name": "legacy", "sha256": "` + hash + `", "tenant": "T1", "accounts": ["U1"], "scopes": ["research"], "sources": ["@a_channel"]}]
+  "tokens": [{"name": "news", "sha256": "` + hash + `", "tenant": "T1", "accounts": ["U1"], "scopes": ["research"], "sources": ["@a_channel"]}]
 }`
 	os.WriteFile(path, []byte(orig), 0o640)
 	d, err := Open(path)
@@ -76,7 +78,7 @@ func TestDocEditsKeepRelativePathsAndUnrelatedEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 	after, _ := os.ReadFile(path)
-	for _, want := range []string{`"database": "data/service.db"`, `"action_retention_days": 7`, `"name": "legacy"`, `"sources": [`} {
+	for _, want := range []string{`"database": "data/service.db"`, `"actions_days": 7`, `"name": "news"`, `"sources": [`} {
 		if !strings.Contains(string(after), want) {
 			t.Errorf("lost %s:\n%s", want, after)
 		}
@@ -93,11 +95,9 @@ func TestDocEditsKeepRelativePathsAndUnrelatedEntries(t *testing.T) {
 	if b, _ := os.ReadFile(res.Backup); string(b) != orig {
 		t.Error("backup differs from the original")
 	}
-	if fi, _ := os.Stat(tf); fi.Mode().Perm() != 0o600 {
-		t.Errorf("token mode %o", fi.Mode().Perm())
-	}
+	privatetest.Want(t, tf)
 	// The user's directory keeps its permissions.
-	if fi, _ := os.Stat(dir); fi.Mode().Perm() != 0o755 {
+	if fi, _ := os.Stat(dir); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o755 {
 		t.Errorf("config directory changed to %o", fi.Mode().Perm())
 	}
 }
@@ -130,28 +130,31 @@ func TestWritesRefuseSymlinksAndUnsafeNames(t *testing.T) {
 		t.Error("read a symlinked token")
 	}
 	open := filepath.Join(tokens, "open.token")
-	os.WriteFile(open, []byte("gmx_x"), 0o644)
+	os.WriteFile(open, []byte("gmx_x"), 0o600)
+	privatetest.Share(t, open)
 	if _, err := ReadToken(open); err == nil {
 		t.Error("read a token others can read")
 	}
 }
 
 func TestDefaultPathHonoursEnvironment(t *testing.T) {
-	env := map[string]string{"HOME": "/h"}
+	root := t.TempDir() // absolute on every system
+	in := func(names ...string) string { return filepath.Join(append([]string{root}, names...)...) }
+	env := map[string]string{"HOME": in("h")}
 	get := func(k string) string { return env[k] }
-	if p, _ := DefaultPath(get); p != "/h/.config/gramux/config.json" {
+	if p, _ := DefaultPath(get); p != in("h", ".config", "gramux", "config.json") {
 		t.Errorf("home: %s", p)
 	}
-	env["XDG_CONFIG_HOME"] = "/x"
-	if p, _ := DefaultPath(get); p != "/x/gramux/config.json" {
+	env["XDG_CONFIG_HOME"] = in("x")
+	if p, _ := DefaultPath(get); p != in("x", "gramux", "config.json") {
 		t.Errorf("xdg: %s", p)
 	}
 	env["XDG_CONFIG_HOME"] = "relative"
-	if p, _ := DefaultPath(get); p != "/h/.config/gramux/config.json" {
+	if p, _ := DefaultPath(get); p != in("h", ".config", "gramux", "config.json") {
 		t.Errorf("relative xdg used: %s", p)
 	}
-	env[EnvConfig] = "/elsewhere/c.json"
-	if p, _ := DefaultPath(get); p != "/elsewhere/c.json" {
+	env[EnvConfig] = in("elsewhere", "c.json")
+	if p, _ := DefaultPath(get); p != in("elsewhere", "c.json") {
 		t.Errorf("GRAMUX_CONFIG: %s", p)
 	}
 }

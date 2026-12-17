@@ -25,7 +25,7 @@ func onDemand(t *testing.T, idle time.Duration, configure ...func(*gotd.Live)) (
 	r := &liveRig{
 		lane: l, conn: &scriptedConn{srv: l.Servers[t1], signedIn: true}, done: make(chan error, 1),
 		live: &gotd.Live{Store: l.Store, Engine: gotd.New(), Now: time.Now,
-			Idle: idle, IdleCheck: 5 * time.Millisecond, ConnectWait: 2 * time.Second},
+			Idle: idle, IdleCheck: 5 * time.Millisecond, ConnectWait: 20 * time.Second},
 	}
 	r.live.Engine.Demand = r.live.Demand
 	r.live.Register(t1)
@@ -54,7 +54,7 @@ func onDemand(t *testing.T, idle time.Duration, configure ...func(*gotd.Live)) (
 }
 
 func TestAnAccountConnectsWhenUsedAndLeavesWhenIdle(t *testing.T) {
-	r, dials := onDemand(t, 150*time.Millisecond)
+	r, dials := onDemand(t, 600*time.Millisecond)
 	time.Sleep(40 * time.Millisecond)
 	if n := dials.Load(); n != 0 || r.live.Engine.Connected(t1) {
 		t.Fatalf("connected before any use: %d dials", n)

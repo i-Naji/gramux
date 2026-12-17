@@ -171,15 +171,11 @@ func TestOnboardingEndToEndOnAnIsolatedPort(t *testing.T) {
 	}
 	contains(t, out, "does not hold the token of access agent")
 
-	// The older environment variable still works, after GRAMUX_TOKEN.
+	// The token can come from the environment.
 	tok := strings.TrimSpace(fileText(t, w.tokenFile("agent")))
-	answers, err = w.stdio(t, map[string]string{"TELEGRAM_SERVICE_TOKEN": tok}, mcpHello, "--url", reg[1])
+	answers, err = w.stdio(t, map[string]string{"GRAMUX_TOKEN": tok}, mcpHello, "--url", reg[1])
 	if err != nil || len(toolNames(t, answers[2])) == 0 {
-		t.Errorf("TELEGRAM_SERVICE_TOKEN: %v %v", err, answers)
-	}
-	answers, _ = w.stdio(t, map[string]string{"GRAMUX_TOKEN": tok, "TELEGRAM_SERVICE_TOKEN": "gmx_wrong"}, mcpHello, "--url", reg[1])
-	if len(toolNames(t, answers[2])) == 0 {
-		t.Error("GRAMUX_TOKEN does not come before TELEGRAM_SERVICE_TOKEN")
+		t.Errorf("GRAMUX_TOKEN: %v %v", err, answers)
 	}
 
 	// New access works at once. Where the service could not be told it needs a
@@ -370,7 +366,7 @@ func TestHelpAndInvalidInput(t *testing.T) {
 	out := w.must("help", "mcp")
 	contains(t, out, "stdout carries only the protocol")
 	contains(t, w.must("help", "backup"), "To restore")
-	contains(t, w.must("help"), "backup FILE", "migrate")
+	contains(t, w.must("help"), "backup FILE", "compact")
 	if out, err := w.run("frobnicate"); err == nil || out != "" || !strings.Contains(err.Error(), "gramux help") {
 		t.Errorf("an unknown command: %v\n%s", err, out)
 	}

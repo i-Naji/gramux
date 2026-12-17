@@ -79,7 +79,7 @@ func TestNewClientsAreLetInOnlyWhileTheOwnerAllowsIt(t *testing.T) {
 }
 
 // Who was connected can ask again under its own id, also when its tokens ended
-// because the access changed or the service was upgraded.
+// because the access changed or the service restarted.
 func TestAClientThatWasConnectedIsNotForgotten(t *testing.T) {
 	for name, end := range map[string]func(t *testing.T, w *world){
 		"its access changed": func(t *testing.T, w *world) {
@@ -88,7 +88,7 @@ func TestAClientThatWasConnectedIsNotForgotten(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
-		"the upgrade ended all tokens": func(t *testing.T, w *world) {
+		"ending a token family ends all tokens": func(t *testing.T, w *world) {
 			if _, err := w.srv.DB.Exec(`UPDATE oauth_token SET revoked = 1, family = ''`); err != nil {
 				t.Fatal(err)
 			}

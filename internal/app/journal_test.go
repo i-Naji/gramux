@@ -1121,7 +1121,7 @@ func TestTheTextOfAnUnansweredSendGoesAfterADay(t *testing.T) {
 	}
 }
 
-// later lets time pass, with the upkeep at its end.
+// later lets time pass, with the retention pass at its end.
 func (w *world) later(d time.Duration) {
 	w.t.Helper()
 	w.clk.Add(d)

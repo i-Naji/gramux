@@ -13,6 +13,7 @@ import (
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/policy"
+	"github.com/i-Naji/gramux/internal/private/privatetest"
 )
 
 // scholar may look at everything about the chat with Alice, and search
@@ -128,9 +129,7 @@ func TestAProfilePhotoIsSaved(t *testing.T) {
 	if err != nil || !strings.HasPrefix(string(data), "\xff\xd8") || !strings.HasSuffix(saved.Path, "user_501-profile-31-photo.jpg") {
 		t.Errorf("saved %+v: %d bytes, %v", saved, len(data), err)
 	}
-	if info, err := os.Stat(saved.Path); err != nil || info.Mode().Perm() != 0o600 {
-		t.Errorf("mode %v %v", info.Mode(), err)
-	}
+	privatetest.Want(t, saved.Path)
 }
 
 func lines(t *testing.T, path string) []engine.ChatMessage {

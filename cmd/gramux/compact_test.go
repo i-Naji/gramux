@@ -1,13 +1,13 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
-	"github.com/i-Naji/gramux/internal/store/sqlite"
+	"github.com/i-Naji/gramux/internal/private/privatetest"
 	"github.com/i-Naji/gramux/internal/store/sqlite/sqlitetest"
 	"github.com/i-Naji/gramux/internal/testkit"
 )
@@ -36,7 +36,8 @@ func TestCompact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after.Size() >= before.Size() || after.Mode().Perm() != 0600 {
+	privatetest.Want(t, file)
+	if after.Size() >= before.Size() {
 		t.Fatalf("before %d after %d mode %v", before.Size(), after.Size(), after.Mode())
 	}
 	contains(t, out, fmt.Sprint(before.Size()), fmt.Sprint(after.Size()))
@@ -54,10 +55,10 @@ func TestCompactRefusesOldOrMissing(t *testing.T) {
 	if _, err := w.run("compact", "--config", w.cfg); err == nil {
 		t.Fatal("created database")
 	}
-	sqlitetest.TooOld(t, file)
+	sqlitetest.WrongVersion(t, file)
 	before := fileText(t, file)
 	for _, args := range [][]string{{"compact"}, {"account", "remove", "first", "--yes"}} {
-		if _, err := w.run(append(args, "--config", w.cfg)...); !errors.Is(err, sqlite.ErrTooOld) || fileText(t, file) != before {
+		if _, err := w.run(append(args, "--config", w.cfg)...); err == nil || !strings.Contains(err.Error(), "unsupported database version") || fileText(t, file) != before {
 			t.Fatalf("%v: %v", args, err)
 		}
 	}

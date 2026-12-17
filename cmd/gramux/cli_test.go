@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net"
 	"os"
@@ -61,7 +63,13 @@ func (w *world) cli(input string, interactive bool) (*cli, *bytes.Buffer) {
 				}
 				return "", exec.ErrNotFound
 			},
-			Run: sys.Run,
+			Run: func(ctx context.Context, path string, args []string) ([]byte, []byte, int, error) {
+				if raw, err := os.ReadFile(path); err == nil && strings.HasPrefix(string(raw), fakeMark) {
+					out, errOut, code := fakeMCP(strings.TrimPrefix(string(raw), fakeMark), args)
+					return []byte(out), []byte(errOut), code, nil
+				}
+				return sys.Run(ctx, path, args)
+			},
 		},
 		interactive: interactive, now: time.Now,
 	}, &out
@@ -133,52 +141,64 @@ func (w *world) fakeClient(name string) string {
 	if err := os.MkdirAll(state, 0o755); err != nil {
 		w.t.Fatal(err)
 	}
-	script := `#!/bin/sh
-state='` + state + `'
-printf '%s\n' "$*" >> "$state/calls"
-[ "$1" = mcp ] || { echo "unexpected $1" >&2; exit 2; }
-sub="$2"; shift 2
-if [ "$1" = --scope ]; then shift 2; fi
-name="$1"; shift
-case "$sub" in
-get)
-  if [ ! -f "$state/$name.cmd" ]; then
-    echo "No MCP server named '$name' found." >&2
-    exit 1
-  fi
-  cmd=$(cat "$state/$name.cmd")
-  if [ "$1" = --json ]; then
-    printf '{"name":"%s","enabled":true,"transport":{"type":"stdio","command":"%s","args":[' "$name" "$cmd"
-    first=1
-    while IFS= read -r a; do
-      if [ $first = 1 ]; then first=0; else printf ','; fi
-      printf '"%s"' "$a"
-    done < "$state/$name.args"
-    printf '],"env":null}}\n'
-  else
-    printf '%s:\n  Scope: User config (available in all your projects)\n  Status: ✓ Connected\n  Type: stdio\n  Command: %s\n  Args: %s\n  Environment:\n\n' \
-      "$name" "$cmd" "$(tr '\n' ' ' < "$state/$name.args" | sed 's/ $//')"
-  fi
-  ;;
-add)
-  [ "$1" = -- ] || { echo "missing --" >&2; exit 2; }
-  shift
-  if [ -f "$state/$name.cmd" ]; then echo "MCP server $name already exists" >&2; exit 1; fi
-  printf '%s' "$1" > "$state/$name.cmd"; shift
-  : > "$state/$name.args"
-  for a in "$@"; do printf '%s\n' "$a" >> "$state/$name.args"; done
-  ;;
-remove)
-  if [ ! -f "$state/$name.cmd" ]; then echo "No MCP server named '$name' found." >&2; exit 1; fi
-  rm -f "$state/$name.cmd" "$state/$name.args"
-  ;;
-esac
-`
-	p := filepath.Join(w.bin, name)
-	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(w.bin, name), []byte(fakeMark+state), 0o755); err != nil {
 		w.t.Fatal(err)
 	}
 	return state
+}
+
+const fakeMark = "fake client with its state in "
+
+// fakeMCP is the "mcp" command of a client that keeps its servers as files in
+// state: NAME.cmd, and NAME.args with one to a line.
+func fakeMCP(state string, args []string) (out, errOut string, code int) {
+	calls, err := os.OpenFile(filepath.Join(state, "calls"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return "", err.Error(), 2
+	}
+	fmt.Fprintln(calls, strings.Join(args, " "))
+	_ = calls.Close()
+	if len(args) < 2 || args[0] != "mcp" {
+		return "", "unexpected arguments", 2
+	}
+	sub, rest := args[1], args[2:]
+	if len(rest) > 1 && rest[0] == "--scope" {
+		rest = rest[2:]
+	}
+	name, rest := rest[0], rest[1:]
+	cmdFile, argsFile := filepath.Join(state, name+".cmd"), filepath.Join(state, name+".args")
+	cmd, err := os.ReadFile(cmdFile)
+	if sub != "add" && err != nil {
+		return "", "No MCP server named '" + name + "' found.", 1
+	}
+	switch sub {
+	case "get":
+		raw, _ := os.ReadFile(argsFile)
+		list := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+		if len(rest) > 0 && rest[0] == "--json" {
+			data, err := json.Marshal(map[string]any{"name": name, "enabled": true, "transport": map[string]any{"type": "stdio", "command": string(cmd), "args": list, "env": nil}})
+			if err != nil {
+				return "", err.Error(), 2
+			}
+			return string(data) + "\n", "", 0
+		}
+		return fmt.Sprintf("%s:\n  Scope: User config (available in all your projects)\n  Status: ✓ Connected\n  Type: stdio\n  Command: %s\n  Args: %s\n  Environment:\n\n", name, cmd, strings.Join(list, " ")), "", 0
+	case "add":
+		if err == nil {
+			return "", "MCP server " + name + " already exists", 1
+		}
+		if len(rest) < 2 || rest[0] != "--" {
+			return "", "missing --", 2
+		}
+		if err := errors.Join(os.WriteFile(cmdFile, []byte(rest[1]), 0o600), os.WriteFile(argsFile, []byte(strings.Join(rest[2:], "\n")+"\n"), 0o600)); err != nil {
+			return "", err.Error(), 2
+		}
+	case "remove":
+		if err := errors.Join(os.Remove(cmdFile), os.Remove(argsFile)); err != nil {
+			return "", err.Error(), 2
+		}
+	}
+	return "", "", 0
 }
 
 // registered returns a fake client's entry: command and args.
