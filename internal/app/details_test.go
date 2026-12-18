@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/engine/fake"
 	"github.com/i-Naji/gramux/internal/policy"
 	"github.com/i-Naji/gramux/internal/private/privatetest"
 )
@@ -216,11 +218,19 @@ func TestAnExportThatIsStoppedKeepsWhatItHas(t *testing.T) {
 	}
 	// It also ends in time for its caller to hear of it.
 	w.eng.LongHistory(350)
-	w.svc.ExportTime = time.Nanosecond
+	w.svc.ExportTime, w.svc.Chats = time.Nanosecond, slowPages{w.eng}
 	part, err = w.svc.ChatExport(ctx, scholar, "U1", "user:501", app.ExportRequest{})
 	if err != nil || part.Messages != 100 || part.Complete || part.Stopped != "time" || part.NextBeforeID != 251 {
 		t.Errorf("out of time: %+v %v", part, err)
 	}
+}
+
+// slowPages takes a while for each page, which every clock can tell.
+type slowPages struct{ *fake.Engine }
+
+func (s slowPages) ChatHistory(ctx context.Context, a engine.Account, chat string, q engine.HistoryQuery) (engine.HistoryPage, error) {
+	time.Sleep(30 * time.Millisecond)
+	return s.Engine.ChatHistory(ctx, a, chat, q)
 }
 
 func savedFiles(t *testing.T, w *world) int {
