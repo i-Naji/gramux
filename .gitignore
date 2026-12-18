@@ -13,3 +13,7 @@
 .env.*
 .envrc
 .DS_Store
+/gramux
+/gramux.exe
+/api_hash
+/.serena/

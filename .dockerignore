@@ -19,3 +19,7 @@ config.json.*
 **/*.session*
 **/*.partial
 build
+api_hash
+gramux
+gramux.exe
+.serena
