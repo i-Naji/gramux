@@ -153,6 +153,9 @@ func Probe(ctx context.Context, base, path string, timeout time.Duration) Reach 
 	return Reach{OK, v.Status}
 }
 
+// Refused reports whether err is a refused connection: nothing listens there.
+func Refused(err error) bool { return errors.Is(err, refused) }
+
 // Unreachable says in words why the service at base did not answer.
 func Unreachable(base string, err error) string {
 	switch {

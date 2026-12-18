@@ -165,7 +165,7 @@ func server(svc *app.Service, g policy.Grant, choice string) *toolbox {
 	tool(s, &mcp.Tool{
 		Name:  "access",
 		Title: "What this token allows",
-		Description: "This token's accounts and their mode, scopes, the chats it may read and send to, with what me, " +
+		Description: "This token's accounts and their mode, scopes, the chats it may read and send to and the exceptions (*_except) it may not, with what me, " +
 			"@usernames and folders resolved to, its bots and sources, when it expires, and who logs accounts in.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: no()},
 	}, func(ctx context.Context, in accessArgs) (any, error) {

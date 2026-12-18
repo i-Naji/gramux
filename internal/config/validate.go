@@ -283,9 +283,15 @@ func (c *Config) check() error {
 	}
 	switch c.Engine {
 	case EngineFixture:
+		if c.APIID != 0 || c.APIHashFile != "" {
+			return fmt.Errorf("api_id and api_hash_file are for the gotd engine; the fixture needs none")
+		}
 	case EngineGotd:
 		if c.Sessions == "" {
 			return fmt.Errorf("sessions: a directory is required for the gotd engine")
+		}
+		if c.APIID < 0 {
+			return fmt.Errorf("api_id must be the positive number from my.telegram.org")
 		}
 	default:
 		return fmt.Errorf("engine %q: want %s or %s", c.Engine, EngineGotd, EngineFixture)
@@ -424,11 +430,25 @@ func (c *Config) check() error {
 			return fmt.Errorf("token %s: the %s scope and a send_to list go together", t.Name, policy.ScopeSend)
 		}
 		for _, c := range t.SendTo {
-			if !policy.IsAlias(c) && !policy.IsFolder(c) && !chatID.MatchString(c) {
-				return fmt.Errorf("token %s: send_to %q is not a chat id such as user:123, me or @username; every recipient is named", t.Name, c)
+			if c != "*" && !policy.IsAlias(c) && !policy.IsFolder(c) && !chatID.MatchString(c) {
+				return fmt.Errorf("token %s: send_to %q is not a chat id such as user:123, me, @username, or *", t.Name, c)
 			}
 		}
 		g.SendTo = t.SendTo
+		for _, l := range []struct {
+			field, of  string
+			list, from []string
+		}{{"read_except", "read_chats", t.ReadExcept, t.ReadChats}, {"send_except", "send_to", t.SendExcept, t.SendTo}} {
+			if len(l.list) > 0 && len(l.from) == 0 {
+				return fmt.Errorf("token %s: %s takes chats out of %s, which is empty", t.Name, l.field, l.of)
+			}
+			for _, c := range l.list {
+				if !policy.IsAlias(c) && !policy.IsFolder(c) && !chatID.MatchString(c) {
+					return fmt.Errorf("token %s: %s %q is not a chat id such as user:123, me or @username", t.Name, l.field, c)
+				}
+			}
+		}
+		g.ReadExcept, g.SendExcept = t.ReadExcept, t.SendExcept
 		for _, act := range t.Approve {
 			if !slices.Contains(ApprovalActions, act) {
 				return fmt.Errorf("token %s: approve %q: approval gates %s", t.Name, act, strings.Join(ApprovalActions, ", "))

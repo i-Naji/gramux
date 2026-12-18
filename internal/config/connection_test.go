@@ -137,6 +137,14 @@ func TestChatScopesAndTheirListsGoTogether(t *testing.T) {
 			t.Errorf("%s: %+v", scopes, g)
 		}
 	}
+	c, err := load(`, "read", "send"`, `, "read_chats": ["*"], "read_except": ["user:1", "@Bob_1"], "send_to": ["*"], "send_except": ["folder:Work"]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g, _ := config.GrantOf(c, "agent-secret"); !slices.Equal(g.ReadExcept, []string{"user:1", "@Bob_1"}) || !slices.Equal(g.SendExcept, []string{"folder:Work"}) ||
+		g.Readable("user:1") || !g.Readable("user:2") || !g.Sendable("user:2") {
+		t.Errorf("exceptions: %+v", g)
+	}
 	if c, err := load(`, "contacts"`, ""); err != nil {
 		t.Errorf("contacts, which needs no list: %v", err)
 	} else if g, _ := config.GrantOf(c, "agent-secret"); !g.Can("contacts") {
@@ -145,7 +153,9 @@ func TestChatScopesAndTheirListsGoTogether(t *testing.T) {
 	for _, bad := range [][2]string{
 		{`, "read"`, ""}, {`, "send"`, ""}, {`, "mark"`, ""}, {`, "delete"`, ""}, {`, "organize"`, ""},
 		{"", read}, {"", send},
-		{`, "read"`, `, "read_chats": ["alice"]`}, {`, "send"`, `, "send_to": ["bob"]`}, {`, "send"`, `, "send_to": ["*"]`},
+		{`, "read"`, `, "read_chats": ["alice"]`}, {`, "send"`, `, "send_to": ["bob"]`},
+		{`, "read"`, `, "read_chats": ["*"], "read_except": ["alice"]`}, {`, "send"`, `, "send_to": ["*"], "send_except": ["*"]`},
+		{`, "read"`, `, "read_chats": ["*"], "send_except": ["user:1"]`}, // of a list that is not there
 	} {
 		if _, err := load(bad[0], bad[1]); err == nil {
 			t.Errorf("accepted: scopes%s lists%s", bad[0], bad[1])

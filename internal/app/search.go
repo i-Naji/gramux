@@ -181,7 +181,13 @@ func (s *Service) SearchAll(ctx context.Context, g policy.Grant, account string,
 	if limit == 0 {
 		limit = HistoryPage
 	}
-	page, err := s.Chats.SearchAll(ctx, a, engine.GlobalQuery{Text: q.Text, Kind: q.Kind, Cursor: q.Cursor, Limit: min(limit, MaxHistoryPage), Since: q.Since, Until: q.Until,
+	// Where a page ends is a message that the caller may not be allowed to
+	// know of, so it gets that sealed.
+	from, ok := s.places.open(q.Cursor, a)
+	if !ok {
+		return GlobalView{}, bad("cursor", "is not a cursor this service gave, or is from before it was last started")
+	}
+	page, err := s.Chats.SearchAll(ctx, a, engine.GlobalQuery{Text: q.Text, Kind: q.Kind, Cursor: from, Limit: min(limit, MaxHistoryPage), Since: q.Since, Until: q.Until,
 		Filter: filter})
 	if errors.Is(err, engine.ErrUnknownCursor) {
 		return GlobalView{}, bad("cursor", "is not a cursor this service gave")
@@ -190,7 +196,7 @@ func (s *Service) SearchAll(ctx context.Context, g policy.Grant, account string,
 		return GlobalView{}, err
 	}
 	found = len(page.Messages)
-	view = GlobalView{Messages: []FoundMessage{}, Next: page.Next}
+	view = GlobalView{Messages: []FoundMessage{}, Next: s.places.seal(page.Next, a)}
 	for _, f := range page.Messages {
 		if !g.Readable(f.Chat) {
 			continue

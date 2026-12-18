@@ -31,6 +31,10 @@ func NewToken() (token, hash string, err error) {
 	return token, Hash(token), nil
 }
 
+// DefaultAPIHashFile is where the API hash is kept, beside the configuration,
+// when the configuration names no other file.
+const DefaultAPIHashFile = "api_hash"
+
 // Load reads and checks the file. Relative paths in it are taken from the
 // file's directory.
 func Load(path string) (*Config, error) {
@@ -58,7 +62,10 @@ func Parse(raw []byte, path string) (*Config, error) {
 	if c.Files == "" {
 		c.Files = filepath.Join(filepath.Dir(c.Database), "files")
 	}
-	paths := []*string{&c.Database, &c.Sessions, &c.Files}
+	if c.Engine == EngineGotd && c.APIHashFile == "" {
+		c.APIHashFile = DefaultAPIHashFile
+	}
+	paths := []*string{&c.Database, &c.Sessions, &c.Files, &c.APIHashFile}
 	for i := range c.AccountList {
 		paths = append(paths, &c.AccountList[i].BotToken)
 	}

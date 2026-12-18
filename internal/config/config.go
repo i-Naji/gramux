@@ -233,8 +233,12 @@ type Token struct {
 	// their id in the chat list, such as "user:123"; "*" allows any chat.
 	ReadChats []string `json:"read_chats,omitempty"`
 	// SendTo lists the chats a caller with the send scope may send to, by
-	// id. There is no "*": every recipient is named.
+	// id; "*" allows any chat.
 	SendTo []string `json:"send_to,omitempty"`
+	// ReadExcept and SendExcept are chats that stay out of reach whatever
+	// ReadChats and SendTo say.
+	ReadExcept []string `json:"read_except,omitempty"`
+	SendExcept []string `json:"send_except,omitempty"`
 	// Approve lists the writes that wait for the owner's approval: send,
 	// edit, delete, react. ApproveChats, when set, gates only those chats.
 	Approve      []string `json:"approve,omitempty"`
@@ -248,10 +252,17 @@ type Config struct {
 	Listen    string     `json:"listen"`
 	// AllowRemote permits a listen address that is not loopback. The
 	// service has no TLS of its own: put it behind something that does.
-	AllowRemote bool        `json:"allow_remote,omitempty"`
-	Database    string      `json:"database"`
-	Sessions    string      `json:"sessions,omitempty"`
-	Engine      string      `json:"engine"`
+	AllowRemote bool   `json:"allow_remote,omitempty"`
+	Database    string `json:"database"`
+	Sessions    string `json:"sessions,omitempty"`
+	Engine      string `json:"engine"`
+	// APIID is the gotd engine's Telegram API ID from my.telegram.org. It is
+	// not secret; the hash that goes with it is, so it stays in APIHashFile,
+	// a private file that is "api_hash" beside the configuration unless set.
+	// TELEGRAM_API_ID, TELEGRAM_API_HASH and TELEGRAM_API_HASH_FILE in the
+	// environment take precedence.
+	APIID       int         `json:"api_id,omitempty"`
+	APIHashFile string      `json:"api_hash_file,omitempty"`
 	AccountList []Account   `json:"accounts"`
 	Tokens      []Token     `json:"tokens"`
 	Connection  *Connection `json:"connection,omitempty"`

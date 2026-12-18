@@ -109,7 +109,7 @@ func (s *Service) CatchUp(ctx context.Context, g policy.Grant, account string, q
 	var todo []engine.Chat
 	if slices.Contains(g.ReadChats, "*") {
 		for _, ch := range page.Chats {
-			if !ch.LastDate.Before(since) || !left[ch.ID].IsZero() {
+			if g.Readable(ch.ID) && (!ch.LastDate.Before(since) || !left[ch.ID].IsZero()) {
 				todo = append(todo, ch)
 			}
 		}
@@ -124,7 +124,7 @@ func (s *Service) CatchUp(ctx context.Context, g policy.Grant, account string, q
 			if !ok {
 				ch = engine.Chat{ID: id, Kind: kindOfID(id), LastDate: now}
 			}
-			if chatID.MatchString(id) && (!ch.LastDate.Before(since) || !left[id].IsZero()) {
+			if chatID.MatchString(id) && g.Readable(id) && (!ch.LastDate.Before(since) || !left[id].IsZero()) {
 				todo = append(todo, ch)
 			}
 		}

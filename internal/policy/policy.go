@@ -61,8 +61,12 @@ type Grant struct {
 	// chat list, or "*" for any. An empty list allows none.
 	ReadChats []string
 	// SendTo lists the chats this caller may send to, by their id in the
-	// chat list. There is no "any".
+	// chat list, or "*" for any. An empty list allows none.
 	SendTo []string
+	// ReadExcept and SendExcept are chats that ReadChats and SendTo do not
+	// reach, whatever else those lists say.
+	ReadExcept []string `json:",omitempty"`
+	SendExcept []string `json:",omitempty"`
 	// Approve lists the writes that wait for the owner's approval, and
 	// ApproveChats, when set, the only chats where they wait.
 	Approve      []string `json:",omitempty"`
@@ -94,7 +98,12 @@ func (g Grant) Account(id string) bool {
 	return false
 }
 
+// Source reports whether the grant may search a channel, by its name as
+// ParseSource writes it. An exception to reading holds here as well.
 func (g Grant) Source(ref string) bool {
+	if slices.ContainsFunc(g.ReadExcept, func(c string) bool { return AliasKey(c) == ref }) {
+		return false
+	}
 	if len(g.Sources) == 0 {
 		return true
 	}
@@ -168,26 +177,21 @@ const ScopeDelete = "delete"
 // nothing as read.
 const ScopeRead = "read"
 
-func (g Grant) Readable(chat string) bool {
-	for _, c := range g.ReadChats {
-		if c == "*" || c == chat {
-			return true
-		}
-	}
-	return false
+func (g Grant) Readable(chat string) bool { return reaches(g.ReadChats, g.ReadExcept, chat) }
+
+// reaches reports whether a list takes a chat in and its exceptions do not
+// take it out again.
+func reaches(list, except []string, chat string) bool {
+	return (slices.Contains(list, Every) || slices.Contains(list, chat)) && !slices.Contains(except, chat)
 }
+
+// Every, on a list of chats, stands for all of them, also later ones.
+const Every = "*"
 
 // ScopeSend allows sending text to the chats on the grant's SendTo list.
 const ScopeSend = "send"
 
-func (g Grant) Sendable(chat string) bool {
-	for _, c := range g.SendTo {
-		if c == chat {
-			return true
-		}
-	}
-	return false
-}
+func (g Grant) Sendable(chat string) bool { return reaches(g.SendTo, g.SendExcept, chat) }
 
 // Shows reports whether the grant may see an event: one in a chat by the chat,
 // and an inline query, which is in none, by the person who typed it.
@@ -232,9 +236,14 @@ var chatName = regexp.MustCompile(`^@[A-Za-z0-9_]{4,32}$`)
 // the service; on a grant's lists they stand for the chats they resolve to.
 func IsAlias(chat string) bool { return chat == Me || chatName.MatchString(chat) }
 
+// named is every entry of the grant's lists of chats.
+func (g Grant) named() []string {
+	return slices.Concat(g.ReadChats, g.SendTo, g.ReadExcept, g.SendExcept, g.ApproveChats)
+}
+
 // Lists reports whether an alias, in lower case, is on the grant's Lists.
 func (g Grant) Lists(name string) bool {
-	for _, c := range append(append(slices.Clone(g.ReadChats), g.SendTo...), g.ApproveChats...) {
+	for _, c := range g.named() {
 		if AliasKey(c) == name {
 			return true
 		}
@@ -245,7 +254,7 @@ func (g Grant) Lists(name string) bool {
 // Aliases are the aliases on the grant's chat lists.
 func (g Grant) Aliases() []string {
 	var out []string
-	for _, c := range append(append(slices.Clone(g.ReadChats), g.SendTo...), g.ApproveChats...) {
+	for _, c := range g.named() {
 		if IsAlias(c) && !slices.Contains(out, AliasKey(c)) {
 			out = append(out, AliasKey(c))
 		}
@@ -267,7 +276,7 @@ func IsFolder(c string) bool {
 // Folders are the folders on the grant's chat lists, in lower case.
 func (g Grant) Folders() []string {
 	var out []string
-	for _, c := range append(append(slices.Clone(g.ReadChats), g.SendTo...), g.ApproveChats...) {
+	for _, c := range g.named() {
 		if IsFolder(c) && !slices.Contains(out, AliasKey(c)) {
 			out = append(out, AliasKey(c))
 		}
@@ -316,4 +325,6 @@ func ParseSource(s string) (string, error) {
 	return "", fmt.Errorf("%q is not a channel handle or an invite link", s)
 }
 
+// AliasKey is an entry of a chat list as it is compared: usernames and folder
+// titles mean the same in capitals.
 func AliasKey(alias string) string { return strings.ToLower(alias) }

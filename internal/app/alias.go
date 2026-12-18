@@ -110,56 +110,58 @@ func (s *Service) ResolveLists(ctx context.Context, g policy.Grant, account stri
 	s.ResolveFolders(ctx, g, account)
 }
 
-// unresolved reports whether nobody can tell all the chats a list stands for.
-func (s *Service) unresolved(a engine.Account, list []string) bool {
-	return slices.ContainsFunc(list, func(c string) bool {
+// chatsOf is a list with its names replaced by the chats they stand for. all
+// is false if nobody can tell some of them: such a name stays, and matches no
+// chat. Both come from one look, since a name can be forgotten in between.
+func (s *Service) chatsOf(a engine.Account, list []string) (chats []string, all bool) {
+	chats, all = make([]string, 0, len(list)), true
+	add := func(id string) {
+		if !slices.Contains(chats, id) {
+			chats = append(chats, id)
+		}
+	}
+	for _, c := range list {
 		switch {
 		case policy.IsFolder(c):
+			// A folder stands for its chats; one not read yet, for none.
 			m, ok := s.folderChats(a, c)
-			return !ok || m.problem != ""
+			all = all && ok && m.problem == ""
+			for _, id := range m.chats {
+				add(id)
+			}
 		case policy.IsAlias(c):
-			_, ok := s.aliases.Load(aliasKey{a, policy.AliasKey(c)})
-			return !ok
+			v, ok := s.aliases.Load(aliasKey{a, policy.AliasKey(c)})
+			if all = all && ok; ok {
+				c = v
+			}
+			add(c)
+		default:
+			add(c)
 		}
-		return false
-	})
+	}
+	return chats, all
 }
 
 // withAliases is the grant with each alias on its lists replaced by the
 // chat it resolved to for the account. An alias not resolved yet matches no
 // chat. On the list of chats where writes wait it may be any chat, so there
-// all of them do.
+// all of them do, and as an exception it leaves nothing of its list.
 func (s *Service) withAliases(g policy.Grant, a engine.Account) policy.Grant {
 	if len(g.Aliases()) == 0 && len(g.Folders()) == 0 {
 		return g
 	}
-	swap := func(list []string) []string {
-		out := make([]string, 0, len(list))
-		for _, c := range list {
-			if policy.IsFolder(c) {
-				// A folder stands for its chats; one not read yet, for none.
-				m, _ := s.folderChats(a, c)
-				for _, id := range m.chats {
-					if !slices.Contains(out, id) {
-						out = append(out, id)
-					}
-				}
-				continue
-			}
-			if policy.IsAlias(c) {
-				if v, ok := s.aliases.Load(aliasKey{a, policy.AliasKey(c)}); ok {
-					c = v
-				}
-			}
-			if !slices.Contains(out, c) {
-				out = append(out, c)
-			}
-		}
-		return out
-	}
-	if s.unresolved(a, g.ApproveChats) {
+	var all bool
+	g.ReadChats, _ = s.chatsOf(a, g.ReadChats)
+	g.SendTo, _ = s.chatsOf(a, g.SendTo)
+	if g.ApproveChats, all = s.chatsOf(a, g.ApproveChats); !all {
 		g.ApproveChats = nil
 	}
-	g.ReadChats, g.SendTo, g.ApproveChats = swap(g.ReadChats), swap(g.SendTo), swap(g.ApproveChats)
+	// An exception that nobody can tell could be any chat, so none is allowed.
+	if g.ReadExcept, all = s.chatsOf(a, g.ReadExcept); !all {
+		g.ReadChats = nil
+	}
+	if g.SendExcept, all = s.chatsOf(a, g.SendExcept); !all {
+		g.SendTo = nil
+	}
 	return g
 }

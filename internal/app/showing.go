@@ -212,10 +212,34 @@ func (c *call) readsAll() bool {
 	return c.target == "" || c.bot != "" || c.g.Readable(c.target)
 }
 
+// sees reports whether the caller could read a card posted to the owner by an
+// account: in Saved Messages, or in the owner's chat with the bot. Where that
+// cannot be told, it could.
+func (s *Service) sees(c *call, card engine.Account, owner string) bool {
+	if !c.g.Can(policy.ScopeRead) {
+		return false
+	}
+	chat := owner
+	if card != c.a {
+		id := int64(0)
+		if s.BotID != nil {
+			id = s.BotID(card)
+		}
+		if id == 0 {
+			return len(c.g.ReadChats) > 0
+		}
+		chat = "user:" + strconv.FormatInt(id, 10)
+	}
+	return c.g.Readable(chat)
+}
+
 // surroundings tells what the numbers of a request stand for: the names of its
 // chats, and how the messages begin that it would change. It is left out where
 // it is not at hand, since the numbers are there in any case.
-func (s *Service) surroundings(ctx context.Context, c *call) string {
+//
+// open says that the caller can read the card itself. Then a chat that it may
+// not read is only named there, and the owner looks at it in Telegram.
+func (s *Service) surroundings(ctx context.Context, c *call, open bool) string {
 	if s.Chats == nil || s.Bots[c.a] {
 		return ""
 	}
@@ -245,6 +269,12 @@ func (s *Service) surroundings(ctx context.Context, c *call) string {
 		}
 		if t.replyTo > 0 {
 			named = append(named, t.replyTo)
+		}
+		if open && !c.g.Readable(t.chat) {
+			if len(named) > 0 {
+				out += fmt.Sprintf("[%s may not read %s, so its messages are not shown here: look at message %d there]\n", c.g.Name, t.chat, named[0])
+			}
+			continue
 		}
 		for _, id := range named[:min(len(named), maxNamed)] {
 			ms, err := s.Chats.MessagesByID(ctx, c.a, t.chat, []int{id})

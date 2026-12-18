@@ -20,8 +20,11 @@ type AccessView struct {
 	// used.
 	ReadChats []ChatRef `json:"read_chats,omitempty"`
 	SendTo    []ChatRef `json:"send_to,omitempty"`
-	Bots      []string  `json:"bots,omitempty"`
-	Sources   []string  `json:"sources,omitempty"`
+	// ReadExcept and SendExcept are chats those lists do not reach.
+	ReadExcept []ChatRef `json:"read_except,omitempty"`
+	SendExcept []ChatRef `json:"send_except,omitempty"`
+	Bots       []string  `json:"bots,omitempty"`
+	Sources    []string  `json:"sources,omitempty"`
 	// Account says how to name the account in calls.
 	Account string `json:"account"`
 	// Login says who connects accounts.
@@ -52,6 +55,9 @@ type ChatRef struct {
 	// once read, and Problem to why it stands for fewer or none.
 	Folder  map[string][]string `json:"folder_chats,omitempty"`
 	Problem map[string]string   `json:"folder_problem,omitempty"`
+	// Unknown are the accounts where an exception cannot be told now. Its
+	// list allows nothing there until it can.
+	Unknown []string `json:"blocks_all_on,omitempty"`
 }
 
 // Access describes the grant.
@@ -117,6 +123,18 @@ func (s *Service) Access(g policy.Grant) AccessView {
 		return out
 	}
 	v.ReadChats, v.SendTo = refs(g.ReadChats), refs(g.SendTo)
+	except := func(list []string) []ChatRef {
+		out := refs(list)
+		for i, c := range list {
+			for _, id := range g.Accounts {
+				if _, all := s.chatsOf(engine.Account{Tenant: g.Tenant, User: id}, []string{c}); !all {
+					out[i].Unknown = append(out[i].Unknown, id)
+				}
+			}
+		}
+		return out
+	}
+	v.ReadExcept, v.SendExcept = except(g.ReadExcept), except(g.SendExcept)
 	if !g.Expires.IsZero() {
 		v.Expires = g.Expires.UTC().Format(time.RFC3339)
 	}

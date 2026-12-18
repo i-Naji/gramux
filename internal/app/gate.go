@@ -318,7 +318,7 @@ func (s *Service) hold(ctx context.Context, c *call, payload any, preview string
 	defer stage.drop() // unless the request kept it
 	// The owner may know what the access may not read: the question that goes
 	// to its own client leaves that out.
-	around, told := s.surroundings(ctx, c), ""
+	around, told := s.surroundings(ctx, c, s.sees(c, card, owner)), ""
 	if c.readsAll() {
 		told, around = around, ""
 	}

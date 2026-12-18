@@ -358,6 +358,7 @@ type Change struct {
 type stagedToken struct {
 	path, token string
 	replace     bool
+	secret      bool // not a caller token: another private file, such as the API hash
 }
 
 // NewToken makes a token for the caller called name, to be written with
@@ -378,8 +379,21 @@ func (c *Change) NewToken(name string, replace bool) (hash, path string, err err
 			break
 		}
 	}
-	c.tokens = append(c.tokens, stagedToken{path, token, replace})
+	c.tokens = append(c.tokens, stagedToken{path: path, token: token, replace: replace})
 	return hash, path, nil
+}
+
+// PutSecret writes value to a private file at path with the change, replacing
+// what is there. It is for secrets the configuration names, such as the API
+// hash, that are not caller tokens.
+func (c *Change) PutSecret(path, value string) {
+	for i, t := range c.tokens {
+		if t.path == path {
+			c.tokens = slices.Delete(c.tokens, i, i+1)
+			break
+		}
+	}
+	c.tokens = append(c.tokens, stagedToken{path: path, token: value, replace: true, secret: true})
 }
 
 // Pending reports whether Commit would write anything.
@@ -392,9 +406,10 @@ func (c *Change) Pending() (bool, error) {
 
 // Result says what Commit wrote.
 type Result struct {
-	Wrote  bool   // the configuration was written
-	Backup string // the previous configuration, when there was one
-	Tokens []string
+	Wrote   bool   // the configuration was written
+	Backup  string // the previous configuration, when there was one
+	Tokens  []string
+	Secrets []string // other private files written, such as the API hash
 }
 
 // Commit publishes the verified config last. A failed save restores any
@@ -428,9 +443,12 @@ func (c *Change) Commit() (res Result, err error) {
 	if err = d.checkUnchanged(); err != nil {
 		return Result{}, err
 	}
-	if len(c.tokens) > 0 {
-		if err = PrivateDir(TokenDir(d.Path)); err != nil {
-			return Result{}, err
+	for _, t := range c.tokens {
+		if !t.secret {
+			if err = PrivateDir(TokenDir(d.Path)); err != nil {
+				return Result{}, err
+			}
+			break
 		}
 	}
 	for _, t := range c.tokens {
@@ -462,7 +480,11 @@ func (c *Change) Commit() (res Result, err error) {
 				err = errors.Join(err, fmt.Errorf("restore %s: %w", t.path, undo))
 			}
 		}()
-		res.Tokens = append(res.Tokens, t.path)
+		if t.secret {
+			res.Secrets = append(res.Secrets, t.path)
+		} else {
+			res.Tokens = append(res.Tokens, t.path)
+		}
 	}
 	if !bytes.Equal(raw, d.orig) {
 		now := time.Now

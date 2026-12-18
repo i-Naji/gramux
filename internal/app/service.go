@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -71,6 +72,8 @@ type Service struct {
 	// starts watching the chat instead. Zero means two seconds.
 	AnswerGrace time.Duration
 
+	// places seals the cursors that name a chat.
+	places sealer
 	// doing holds the chats ShowDoing is at work in.
 	doing sync.Map
 	// Bots are the accounts that are bots. Their tools come in stages;
@@ -251,7 +254,7 @@ func (s *Service) Start(ctx context.Context, g policy.Grant, r Request) (job Job
 	if req.Join && !g.Can(policy.ScopeJoin) {
 		return Job{}, false, policy.ErrForbidden
 	}
-	if req.DeliverTo == SavedMessages && !g.Can(policy.ScopeDeliver) {
+	if req.DeliverTo == SavedMessages && (!g.Can(policy.ScopeDeliver) || s.barsSelf(g, req.Account)) {
 		return Job{}, false, policy.ErrForbidden
 	}
 	for _, ref := range req.Sources {
@@ -283,6 +286,12 @@ func (s *Service) Start(ctx context.Context, g policy.Grant, r Request) (job Job
 	}
 	job, err = s.view(ctx, j)
 	return job, created, err
+}
+
+// barsSelf reports whether the account's own chat is an exception to sending.
+func (s *Service) barsSelf(g policy.Grant, account string) bool {
+	self, known := s.aliases.Load(aliasKey{engine.Account{Tenant: g.Tenant, User: account}, policy.Me})
+	return slices.Contains(g.SendExcept, policy.Me) || known && slices.Contains(g.SendExcept, self)
 }
 
 // startJob creates a job, or returns the one under its key. Callers share a

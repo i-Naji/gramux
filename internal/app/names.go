@@ -29,9 +29,14 @@ func (n *names) clock() time.Time {
 // other than that it is gone, goes on standing for its old chat.
 const graceLife = 5 * time.Minute
 
+// maxHold is how long it does so in all. The name may be somebody else's by
+// then, and an exception by that name would leave them out no more.
+const maxHold = 24 * time.Hour
+
 type remembered struct {
 	chat string
 	at   time.Time
+	seen time.Time // when Telegram last said so
 }
 
 // Load returns the chat that a name stood for less than an hour ago.
@@ -63,7 +68,8 @@ func (n *names) Store(key aliasKey, chat string) {
 			delete(n.of, k)
 		}
 	}
-	n.of[key] = remembered{chat, n.clock()}
+	now := n.clock()
+	n.of[key] = remembered{chat, now, now}
 }
 
 // Delete forgets it.
@@ -79,7 +85,7 @@ func (n *names) Hold(key aliasKey) (string, bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	v, ok := n.of[key]
-	if !ok {
+	if !ok || n.clock().Sub(v.seen) >= maxHold {
 		return "", false
 	}
 	v.at = n.clock().Add(graceLife - nameLife)
