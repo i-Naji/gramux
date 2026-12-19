@@ -76,7 +76,7 @@ func (c *cli) accountAdd(args []string) error {
 		return err
 	}
 	if !doc.Exists {
-		return fmt.Errorf("no configuration at %s. Run gramux setup%s first", file, diag.ConfigArg(file, c.getenv))
+		return c.missingConfig(file, *path)
 	}
 	accounts, err := doc.Accounts()
 	if err != nil {
@@ -139,7 +139,7 @@ func (c *cli) accountAdd(args []string) error {
 	if doc.Engine() == config.EngineGotd && a.Session == nil {
 		fmt.Fprintf(c.out, "After (re)starting serve, connect it with: gramux login --account %s%s\n", a.ID, diag.ConfigArg(file, c.getenv))
 	}
-	c.restartNote(doc.Listen())
+	c.restartNote(doc.Path, doc.Listen())
 	return nil
 }
 

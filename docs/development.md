@@ -71,6 +71,13 @@ go test ./cmd/gramux -run 'TestHook|TestSetupOffersHook|TestACommandInDisguise'
 go test ./internal/app -run 'TestOwnerCard|TestPlainQuestion|TestAskTheOwner'
 ```
 
+`gramux service` has a test against the real launchd, systemd or Task Scheduler. It installs a service called `gramux-selftest` for scripted data, restarts, kills and uninstalls it, and leaves a `gramux` service alone. Run it after changes there, on each system:
+
+```sh
+make build
+GRAMUX_TEST_SERVICE="$PWD/bin/gramux" go test ./cmd/gramux -run TestTheRealServiceManager -v
+```
+
 Other command tests need permission to bind a local TCP listener.
 
 ## Releasing

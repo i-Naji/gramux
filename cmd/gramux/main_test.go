@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -139,6 +140,35 @@ func TestTheLiveEngineNeedsItsCredentialsFromTheEnvironment(t *testing.T) {
 	if _, err := build(t.Context(), cfg, func(k string) string { return env[k] }, nil); err == nil {
 		t.Error("an API id that is not a number was accepted")
 	}
+}
+
+func TestTheLiveEngineFindsSavedCredentialsWithoutTheEnvironment(t *testing.T) {
+	path, _ := writeConfig(t, config.EngineGotd)
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.APIID = 4242
+	hashFile := filepath.Join(filepath.Dir(path), "api_hash")
+	if cfg.APIHashFile != hashFile {
+		t.Fatalf("default hash file %q", cfg.APIHashFile)
+	}
+	if err := os.WriteFile(hashFile, []byte("0123456789abcdef0123456789abcdef\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		if _, err := build(t.Context(), cfg, func(string) string { return "" }, nil); err == nil || !strings.Contains(err.Error(), "only you can read") {
+			t.Fatalf("a hash file others can read: %v", err)
+		}
+	}
+	if err := os.Chmod(hashFile, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := build(t.Context(), cfg, func(string) string { return "" }, nil)
+	if err != nil {
+		t.Fatalf("build with saved credentials: %v", err)
+	}
+	inst.close()
 }
 
 func TestTheTokenCommandPrintsATokenAndItsHash(t *testing.T) {

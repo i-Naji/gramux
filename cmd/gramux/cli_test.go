@@ -72,6 +72,8 @@ func (w *world) cli(input string, interactive bool) (*cli, *bytes.Buffer) {
 			},
 		},
 		interactive: interactive, now: time.Now,
+		// Tests never touch the real service manager.
+		services: func() (serviceManager, error) { return nil, errors.New("no service manager in tests") },
 	}, &out
 }
 

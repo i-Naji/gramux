@@ -24,7 +24,7 @@ import (
 
 type setupFlags struct {
 	path, listen, tenant, account, accessName, clientIDs, regName, cursorFile, skillDir string
-	nonInteractive, fixture, live, skill, rotate, replace, dry, start, yes              bool
+	nonInteractive, fixture, live, skill, rotate, replace, dry, start, yes, service     bool
 	auth                                                                                authFlags
 	af                                                                                  accessFlags
 }
@@ -45,6 +45,15 @@ type setup struct {
 	ownerState string
 	regs       []clientReg
 	skillDirs  []string
+	api        setupAPI
+}
+
+// setupAPI is what setup does with the Telegram API ID and hash.
+type setupAPI struct {
+	id               int    // the ID that will be in the configuration
+	idNew            bool   // setup adds or changes it
+	hashFile         string // the private file that holds the hash
+	hashNew, hashHas bool   // setup writes it; it is there already
 }
 
 type clientReg struct {
@@ -72,11 +81,15 @@ func (c *cli) setupCmd(ctx context.Context, args []string) error {
 	fs.BoolVar(&f.replace, "replace-access", false, "change the permissions of existing access")
 	fs.BoolVar(&f.dry, "dry-run", false, "show the plan and write nothing")
 	fs.BoolVar(&f.start, "start", false, "start the service in this terminal afterwards; with --non-interactive only for --fixture")
+	fs.BoolVar(&f.service, "service", false, "afterwards, run the service in the background now and at every login (gramux service install)")
 	fs.BoolVar(&f.yes, "yes", false, "interactive: skip the final confirmation")
 	f.auth.register(fs)
 	f.af.register(fs)
 	if done, err := parse(fs, args); done {
 		return err
+	}
+	if f.start && f.service {
+		return errors.New("--start runs Gramux in this terminal and --service in the background; choose one")
 	}
 	interactive := c.interactive && !f.nonInteractive
 	file, err := c.configPath(f.path)
@@ -87,13 +100,24 @@ func (c *cli) setupCmd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	s := &setup{f: f, file: file, doc: doc, ch: &configfile.Change{Doc: doc, Now: c.now}}
 	var p *prompter
 	if interactive {
 		p = c.prompter()
 		fmt.Fprintln(c.out, "Connect your agent to Telegram.")
 	}
+	if !doc.Exists {
+		if file, err = c.setupWhichConfig(file, f.path, p); err != nil {
+			return err
+		}
+		if doc, err = configfile.Open(file); err != nil {
+			return err
+		}
+	}
+	s := &setup{f: f, file: file, doc: doc, ch: &configfile.Change{Doc: doc, Now: c.now}}
 	if err := c.setupInstance(s, p); err != nil {
+		return err
+	}
+	if err := c.setupAPICreds(s, p); err != nil {
 		return err
 	}
 	if err := c.setupAccess(s, p); err != nil {
@@ -135,6 +159,36 @@ func (c *cli) setupCmd(ctx context.Context, args []string) error {
 		}
 	}
 	return c.applySetup(ctx, s, p)
+}
+
+// setupWhichConfig keeps setup from beginning a second configuration when the
+// default one is missing but another sits beside it: interactively it offers
+// that one, otherwise it stops and names it.
+func (c *cli) setupWhichConfig(file, flag string, p *prompter) (string, error) {
+	if flag != "" || c.getenv(configfile.EnvConfig) != "" {
+		return file, nil
+	}
+	others := configfile.Others(file)
+	if len(others) == 0 {
+		return file, nil
+	}
+	if p == nil {
+		return "", fmt.Errorf("%w. To begin a separate configuration there anyway, pass --config %s", c.missingConfig(file, flag), configfile.Quote(file))
+	}
+	options := make([]string, 0, len(others)+1)
+	for _, o := range others {
+		options = append(options, fmt.Sprintf("Use %s (%s)", o.Path, plural(o.Accounts, "account")))
+	}
+	options = append(options, "Begin a new configuration at "+file)
+	i, err := p.choose(fmt.Sprintf("There is no %s, but there is a Gramux configuration beside it.", filepath.Base(file)), options, 0)
+	if err != nil {
+		return "", err
+	}
+	if i < len(others) {
+		fmt.Fprintf(c.out, "Next time, pass --config %s or set %s to it.\n", configfile.Quote(others[i].Path), configfile.EnvConfig)
+		return others[i].Path, nil
+	}
+	return file, nil
 }
 
 // setupInstance opens or starts the configuration and adds a new account.
@@ -250,9 +304,6 @@ func (c *cli) setupNewLiveAccount(s *setup, p *prompter, required bool) error {
 			return err
 		}
 	}
-	if c.getenv("TELEGRAM_API_ID") == "" || c.getenv("TELEGRAM_API_HASH") == "" {
-		fmt.Fprintln(c.out, "TELEGRAM_API_ID and TELEGRAM_API_HASH are not set in this terminal. You can finish setup without them,\nbut Gramux needs them to start. Get them at https://my.telegram.org/apps.")
-	}
 	tenant := f.tenant
 	if tenant == "" {
 		tenant = "home"
@@ -349,6 +400,108 @@ func (c *cli) setupNewLiveAccount(s *setup, p *prompter, required bool) error {
 	}
 	s.newAccount = &a
 	return s.doc.AddAccount(a)
+}
+
+// setupAPICreds saves the Telegram API ID in the configuration and the hash in
+// a private file beside it, so that gramux serve and the background service
+// need nothing from a terminal. It takes them from the environment, else asks.
+func (c *cli) setupAPICreds(s *setup, p *prompter) error {
+	doc := s.doc
+	if doc.Engine() != config.EngineGotd {
+		return nil
+	}
+	root := doc.Root()
+	var saved int
+	_ = root.Get("api_id", &saved)
+	file := config.DefaultAPIHashFile
+	_ = root.Get("api_hash_file", &file)
+	if !filepath.IsAbs(file) {
+		file = filepath.Join(doc.Dir(), file)
+	}
+	a := setupAPI{id: saved, hashFile: file}
+	if _, err := readAPIHash(file); err == nil {
+		a.hashHas = true
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	envID := strings.TrimSpace(c.getenv("TELEGRAM_API_ID"))
+	envHash := strings.TrimSpace(c.getenv("TELEGRAM_API_HASH"))
+	if named := c.getenv("TELEGRAM_API_HASH_FILE"); envHash == "" && named != "" {
+		// The service would read that one; keep the same.
+		h, err := readAPIHash(named)
+		if err != nil {
+			return fmt.Errorf("TELEGRAM_API_HASH_FILE: %w", err)
+		}
+		envHash = h
+	}
+	if (saved == 0 || !a.hashHas) && envID == "" && envHash == "" && p != nil {
+		fmt.Fprintf(c.out, "\nTelegram asks every program that signs in for an API ID and hash. Open %s,\n"+
+			"sign in with your phone number (the code comes in Telegram) and create an app if asked; any name will do.\n"+
+			"Gramux keeps them, so you type them only this once.\n", apiAppsURL)
+	}
+	switch {
+	case envID != "":
+		if err := checkAPIID(envID); err != nil {
+			return fmt.Errorf("TELEGRAM_API_ID: %w", err)
+		}
+		id, _ := strconv.Atoi(envID)
+		a.idNew = id != saved
+		a.id = id
+	case saved > 0:
+	case p != nil:
+		v, err := p.askValid("api_id", "", checkAPIID)
+		if err != nil {
+			return err
+		}
+		a.id, _ = strconv.Atoi(strings.TrimSpace(v))
+		a.idNew = true
+	}
+	hash := ""
+	switch {
+	case envHash != "":
+		if err := checkAPIHash(envHash); err != nil {
+			return fmt.Errorf("TELEGRAM_API_HASH: %w", err)
+		}
+		if old, err := readAPIHash(file); err != nil || old != envHash {
+			hash = envHash
+		}
+	case a.hashHas:
+	case p != nil:
+		v, err := p.askSecret("api_hash", checkAPIHash)
+		if err != nil {
+			return err
+		}
+		hash = v
+	}
+	if a.idNew {
+		if err := root.Set("api_id", a.id); err != nil {
+			return err
+		}
+	}
+	if hash != "" {
+		s.ch.PutSecret(file, hash)
+		a.hashNew = true
+	}
+	s.api = a
+	return nil
+}
+
+// ready reports whether the service will find both parts.
+func (a setupAPI) ready() bool { return a.id > 0 && (a.hashHas || a.hashNew) }
+
+// describe is the plan's line for the API ID and hash.
+func (a setupAPI) describe() string {
+	if !a.ready() {
+		return "not saved: gramux serve needs TELEGRAM_API_ID and TELEGRAM_API_HASH, or run setup again to save them"
+	}
+	id, hash := "kept", "kept"
+	if a.idNew {
+		id = "saved"
+	}
+	if a.hashNew {
+		hash = "saved"
+	}
+	return fmt.Sprintf("id %d (%s in the configuration); hash %s in %s, owner only", a.id, id, hash, a.hashFile)
 }
 
 // setupClients chooses clients and the skill, and makes one access per
@@ -470,6 +623,9 @@ func (c *cli) preview(s *setup, concise bool) {
 	}
 	if concise {
 		fmt.Fprintf(w, "\nReview changes\n  Config     %s (%s)\n  Accounts   %s\n", s.file, state, strings.Join(s.accounts, ", "))
+		if s.doc.Engine() == config.EngineGotd {
+			fmt.Fprintf(w, "  API        %s\n", s.api.describe())
+		}
 		for _, o := range s.outcomes {
 			fmt.Fprintf(w, "  %-10s %s (%s)\n", o.Token.Name, access.Describe(o.Token), o.State)
 		}
@@ -486,6 +642,9 @@ func (c *cli) preview(s *setup, concise bool) {
 	}
 	fmt.Fprintf(w, "\nPlan\n  configuration  %s (%s)\n", s.file, state)
 	fmt.Fprintf(w, "  service        %s (engine %s)\n", diag.BaseURL(s.doc.Listen()), s.doc.Engine())
+	if s.doc.Engine() == config.EngineGotd {
+		fmt.Fprintf(w, "  telegram api   %s\n", s.api.describe())
+	}
 	if s.newAccount != nil {
 		fmt.Fprintf(w, "  new account    %s/%s: %s\n", s.newAccount.Tenant, s.newAccount.ID, describeAccount(*s.newAccount, s.doc.Engine()))
 	}
@@ -536,6 +695,9 @@ func (c *cli) applySetup(ctx context.Context, s *setup, p *prompter) error {
 		for _, t := range res.Tokens {
 			fmt.Fprintf(c.out, "Token written to %s (readable only by you).\n", t)
 		}
+		for _, f := range res.Secrets {
+			fmt.Fprintf(c.out, "API hash written to %s (readable only by you).\n", f)
+		}
 	}
 	failed := false
 	planned := s.regs
@@ -564,10 +726,10 @@ func (c *cli) applySetup(ctx context.Context, s *setup, p *prompter) error {
 	}
 	if failed {
 		fmt.Fprintln(c.out, "\nSome steps failed; see above. The configuration is saved.")
-		c.nextSteps(ctx, s, res.Wrote || len(res.Tokens) > 0, c.running(s.doc.Listen()))
+		c.nextSteps(ctx, s, res.Wrote || len(res.Tokens) > 0 || len(res.Secrets) > 0, c.running(s.doc.Listen()))
 		return errQuiet
 	}
-	return c.finishSetup(ctx, s, p, res.Wrote || len(res.Tokens) > 0)
+	return c.finishSetup(ctx, s, p, res.Wrote || len(res.Tokens) > 0 || len(res.Secrets) > 0)
 }
 
 func (c *cli) nextSteps(ctx context.Context, s *setup, changed, running bool) {
@@ -585,10 +747,14 @@ func (c *cli) nextSteps(ctx context.Context, s *setup, changed, running bool) {
 	}
 	switch {
 	case running && changed:
-		step("restart the running service so it reads the new configuration: stop it, then gramux serve%s", cfgArg)
+		if c.isInstalled(s.file) {
+			step("restart the running service so it reads the new configuration: gramux service restart")
+		} else {
+			step("restart the running service so it reads the new configuration: stop it, then gramux serve%s", cfgArg)
+		}
 	case !running:
-		if live && (c.getenv("TELEGRAM_API_ID") == "" || c.getenv("TELEGRAM_API_HASH") == "") {
-			step("export TELEGRAM_API_ID and TELEGRAM_API_HASH (from https://my.telegram.org/apps) in this terminal")
+		if live && !s.api.ready() {
+			step("save the Telegram API ID and hash (from %s): run gramux setup%s again, or export TELEGRAM_API_ID and TELEGRAM_API_HASH", apiAppsURL, cfgArg)
 		}
 		step("start the service and keep it running: gramux serve%s", cfgArg)
 		fmt.Fprintln(c.out, "  Then, in a second terminal:")
@@ -653,6 +819,15 @@ func (c *cli) finishSetup(ctx context.Context, s *setup, p *prompter, changed bo
 	live := s.doc.Engine() == config.EngineGotd
 	start := s.f.start
 	qr := live && s.newAccount != nil && s.newAccount.Session == nil && !s.newAccount.IsBot() && s.ownerState != "elsewhere" && s.newAccount.Mode != "light" && s.newAccount.Tenant == s.tenant
+	if !running && !start && (live || s.f.service) {
+		done, err := c.setupService(ctx, s, p, qr)
+		if done || err != nil {
+			return err
+		}
+	}
+	if s.f.service && running {
+		fmt.Fprintf(c.out, "\nA service already answers at %s; stop it, then run gramux service install%s.\n", diag.BaseURL(s.doc.Listen()), diag.ConfigArg(s.file, c.getenv))
+	}
 	if !running && !start && p != nil {
 		question := "Start Gramux in this terminal now"
 		if qr {
@@ -679,6 +854,54 @@ func (c *cli) finishSetup(ctx context.Context, s *setup, p *prompter, changed bo
 		fmt.Fprintln(c.out, s.firstPrompt(diag.ConfigArg(s.file, c.getenv)))
 		return c.offerHook(ctx, s, p, base)
 	})
+}
+
+// setupService offers to run a live instance as a background service, which
+// keeps running when the terminal closes and starts again at login. done is
+// true when the service runs and setup has nothing left to start.
+func (c *cli) setupService(ctx context.Context, s *setup, p *prompter, qr bool) (done bool, err error) {
+	want := s.f.service
+	if !want && p != nil && s.api.ready() {
+		if _, err := c.serviceManager(); err == nil {
+			want, err = p.yes("\nRun Gramux in the background, now and at every login (recommended)", true)
+			if err != nil {
+				return false, err
+			}
+		}
+	}
+	if !want {
+		return false, nil
+	}
+	m, err := c.serviceManager()
+	if err != nil {
+		return false, err
+	}
+	cfg, err := config.Load(s.file)
+	if err != nil {
+		return false, err
+	}
+	fmt.Fprintln(c.out)
+	base, err := c.installService(ctx, m, cfg, s.file)
+	if err != nil {
+		if p == nil {
+			return false, err
+		}
+		fmt.Fprintf(c.out, "The background service did not start: %v\nYou can still run Gramux in this terminal.\n", err)
+		return false, nil
+	}
+	arg := diag.ConfigArg(s.file, c.getenv)
+	switch {
+	case qr && p == nil:
+		// A QR code needs someone to scan it, and may ask a password.
+		fmt.Fprintf(c.out, "\nConnect %s by QR code: gramux login --account %s%s\n", s.newAccount.ID, s.newAccount.ID, arg)
+	case qr:
+		if err := c.setupLogin(ctx, s, cfg, base); err != nil {
+			return true, fmt.Errorf("sign-in failed: %w. The service keeps running; retry with gramux login --account %s%s", err, s.newAccount.ID, arg)
+		}
+	}
+	fmt.Fprintf(c.out, "\nGramux is running in the background. gramux service stop stops it; gramux status%s shows how it is.\n", arg)
+	fmt.Fprintln(c.out, s.firstPrompt(diag.ConfigArg(s.file, c.getenv)))
+	return true, c.offerHook(ctx, s, p, base)
 }
 
 // Use the local owner credential for the selected tenant. In particular,

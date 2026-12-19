@@ -125,7 +125,7 @@ func (c *cli) changeAlerts(path, name string, a *config.Alert, replace bool) err
 	} else {
 		fmt.Fprintf(c.out, "Alert %s: %s.\n", name, describeAlert(*a))
 	}
-	c.restartNote(doc.Listen())
+	c.restartNote(doc.Path, doc.Listen())
 	return nil
 }
 

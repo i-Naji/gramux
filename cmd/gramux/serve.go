@@ -193,11 +193,12 @@ func within(d time.Duration, f func()) bool {
 	}
 }
 
-func (c *cli) serveCmd(ctx context.Context, args []string) error {
+func (c *cli) serveCmd(ctx context.Context, args []string) (err error) {
 	fs := c.flags("serve", c.out)
 	path := fs.String("config", "", "configuration file")
 	format := fs.String("log-format", "text", "log format: text or json")
 	level := fs.String("log-level", "info", "log level: debug, info, warn or error")
+	logTo := fs.String("log-file", "", "write the log to this file, and keep it and one older to 10 MB each (default: standard error)")
 	if done, err := parse(fs, args); done {
 		return err
 	}
@@ -207,13 +208,30 @@ func (c *cli) serveCmd(ctx context.Context, args []string) error {
 	}
 	opts := &slog.HandlerOptions{Level: lv}
 	var h slog.Handler
+	out := c.errOut
+	if *logTo != "" {
+		f, err := openLog(*logTo, maxLog)
+		if err != nil {
+			return fmt.Errorf("--log-file: %w", err)
+		}
+		defer func() { _ = f.Close() }()
+		out = f
+	}
 	switch *format {
 	case "text":
-		h = slog.NewTextHandler(c.errOut, opts)
+		h = slog.NewTextHandler(out, opts)
 	case "json":
-		h = slog.NewJSONHandler(c.errOut, opts)
+		h = slog.NewJSONHandler(out, opts)
 	default:
 		return fmt.Errorf("--log-format %q: want text or json", *format)
+	}
+	if *logTo != "" {
+		// Nobody sees the terminal of a background service.
+		defer func() {
+			if err != nil {
+				slog.New(h).Error("gramux serve ended", "err", err)
+			}
+		}()
 	}
 	cfg, file, err := c.loadConfig(*path)
 	if err != nil {

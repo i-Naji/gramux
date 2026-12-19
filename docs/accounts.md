@@ -8,7 +8,7 @@ Set `GRAMUX_CONFIG` to the file's absolute path in both terminals and run `gramu
 
 ## Sign in
 
-The [first steps](start.md) show a first login with a QR code. `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` must be set in the terminal that runs Gramux.
+The [first steps](start.md) show a first login with a QR code. `gramux setup` asks for the API ID and hash once and keeps them.
 
 For a separate installation, keep the database and tokens in their own directory. Set the same config path in every terminal that manages that installation.
 

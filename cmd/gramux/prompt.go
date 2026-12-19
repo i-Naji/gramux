@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
+
+	"golang.org/x/term"
 )
 
 // errCancelled ends setup before anything is written.
@@ -16,13 +19,44 @@ var errCancelled = errors.New("setup cancelled; nothing was written")
 type prompter struct {
 	r   *bufio.Reader
 	out io.Writer
+	// hidden reads a line without echoing it, when input is a terminal.
+	hidden func() (string, error)
 }
 
 func (c *cli) prompter() *prompter {
 	if c.reader == nil {
 		c.reader = bufio.NewReader(c.in)
 	}
-	return &prompter{c.reader, c.out}
+	p := &prompter{r: c.reader, out: c.out}
+	if f, ok := c.in.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+		p.hidden = func() (string, error) {
+			raw, err := term.ReadPassword(int(f.Fd()))
+			fmt.Fprintln(p.out)
+			return string(raw), err
+		}
+	}
+	return p
+}
+
+// askSecret is askValid without showing what is typed, where it can.
+func (p *prompter) askSecret(q string, check func(string) error) (string, error) {
+	if p.hidden == nil {
+		return p.askValid(q, "", check)
+	}
+	for range 3 {
+		fmt.Fprintf(p.out, "%s (not shown): ", q)
+		a, err := p.hidden()
+		if err != nil {
+			return "", errCancelled
+		}
+		a = strings.TrimSpace(a)
+		if err := check(a); err != nil {
+			fmt.Fprintln(p.out, err)
+			continue
+		}
+		return a, nil
+	}
+	return "", errors.New("no valid answer; setup stopped and nothing was written")
 }
 
 // ask returns the answer, or def for an empty one. End of input cancels.

@@ -16,6 +16,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/i-Naji/gramux/internal/diag"
 )
 
 // bridge is the stdio launcher: it reads MCP messages, one JSON object per
@@ -302,6 +304,9 @@ func forward(ctx context.Context, client *http.Client, url, token, session, vers
 	}
 	res, err := client.Do(req)
 	if err != nil {
+		if diag.Refused(err) {
+			return nil, fmt.Errorf("Gramux is not running at %s. Start it with gramux service start, or gramux serve in a terminal, and try again", req.URL.Host)
+		}
 		return nil, err
 	}
 	defer func() { _ = res.Body.Close() }()
@@ -329,6 +334,9 @@ func forward(ctx context.Context, client *http.Client, url, token, session, vers
 			Error struct{ Message string } `json:"error"`
 		}
 		if json.Unmarshal(body, &failed) == nil && failed.Error.Message != "" {
+			if res.StatusCode == http.StatusUnauthorized && !strings.Contains(failed.Error.Message, "expired") {
+				return nil, fmt.Errorf("the service answered %d: %s. The running service does not know this agent's token: it may run another configuration than the one that made it, or the access was revoked", res.StatusCode, failed.Error.Message)
+			}
 			return nil, fmt.Errorf("the service answered %d: %s", res.StatusCode, failed.Error.Message)
 		}
 		return nil, fmt.Errorf("the service answered %d", res.StatusCode)

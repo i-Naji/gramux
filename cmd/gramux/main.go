@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -96,10 +97,23 @@ With a paired owner bot, you can opt into Telegram permission prompts.
 Without a terminal, or with --non-interactive, everything comes from flags and
 nothing is registered or installed unless named. A live account is never chosen
 for you: name it with --account.`,
+	"service": `gramux service install [--config FILE]   run gramux serve at login, as your user
+gramux service start|stop|restart|status|uninstall
+
+  TELEGRAM_API_ID=... TELEGRAM_API_HASH=... gramux service install
+      writes the hash once to ~/.config/gramux/api_hash (owner only); the
+      service reads it from there, so the unit holds no secret.
+  macOS: a LaunchAgent (~/Library/LaunchAgents/gramux.plist), log in ~/Library/Logs/gramux.log
+  Linux: a systemd user unit; run loginctl enable-linger to start before login.
+  Windows: a Task Scheduler task that runs at your logon (no admin needed);
+      the launcher and log are in %LOCALAPPDATA%\gramux.`,
 	"serve": `gramux serve [--config FILE] [--log-format text|json] [--log-level debug|info|warn|error]
+             [--log-file FILE]
 
 Runs the service in the foreground until interrupted. For real accounts it needs
-TELEGRAM_API_ID and TELEGRAM_API_HASH in its environment each time. It takes the database and
+the Telegram API ID and hash that gramux setup saved, or TELEGRAM_API_ID and
+TELEGRAM_API_HASH in its environment. --log-file FILE writes the log there and
+keeps it and one older file to 10 MB each. It takes the database and
 its session files for itself, so a second service on them does not start. A
 database is checked before it is opened. SIGHUP makes it read the accesses in the configuration again; an
 invalid file changes nothing. Other changes take effect when serve restarts.
@@ -179,7 +193,8 @@ session and its access grants. Preview with --dry-run. Without a terminal,
 pass --yes to confirm. The Telegram login stays open.`,
 	"access": `gramux access list [--config FILE]
 gramux access add NAME --account IDS [--profile read-only|reply|research|custom]
-                  [--chats IDS | --all-chats] [--send-to IDS] [--sources LIST]
+                  [--chats IDS | --all-chats] [--send-to IDS | --send-to-all]
+                  [--except IDS] [--read-except IDS] [--send-except IDS] [--sources LIST]
                   [--scopes LIST] [--bots LIST] [--allow-join] [--allow-deliver]
                   [--allow-files] [--allow-owner] [--owner-bot ID] [--allow-admin]
                   [--approve LIST] [--approve-chats IDS] [--approval-bot ID]
@@ -187,12 +202,23 @@ gramux access add NAME --account IDS [--profile read-only|reply|research|custom]
                   [--max-deletes-per-day N]
                   [--expires TIME] [--rotate] [--replace-access] [--dry-run]
                   [--tenant T]
+gramux access grant NAME [--chats IDS | --all-chats] [--send-to IDS | --send-to-all]
+                    [--except IDS] [--read-except IDS] [--send-except IDS]
+                    [--allow-files] [--tenant T] [--dry-run]
+gramux access ungrant NAME [--chats IDS] [--send-to IDS] [--files] [--tenant T] [--dry-run]
 gramux access revoke NAME [--tenant T] [--force]
+
+grant and ungrant change one part of an access and keep the rest: its expiry,
+limits, approvals and other permissions. add --replace-access sets all of it.
+
+An agent reaches only the chats you name, or, with --all-chats and --send-to-all,
+every chat but those in --except. An exception always wins. Taking a chat away
+from an agent that reaches every chat, or a folder, makes it an exception.
 
 Each access is a token for one agent. Its hash goes in the configuration and the
 token in tokens/NAME.token beside it, readable only by you. read-only lists
 chats and reads, searches and waits in the named chats. reply also sends to the
-named recipients. research searches the named public channels. When a name is in
+recipients. research searches the named public channels. When a name is in
 several tenants, --tenant says which access is meant.
 
 Changing an access's token, name or permissions ends what it asked for before:
@@ -280,6 +306,8 @@ type cli struct {
 	interactive bool
 	now         func() time.Time
 	reader      *bufio.Reader
+	// services, when set, replaces the system's service manager (tests).
+	services func() (serviceManager, error)
 }
 
 func main() {
@@ -339,6 +367,8 @@ func (c *cli) dispatch(ctx context.Context, args []string) error {
 		return nil
 	case "serve":
 		return c.serveCmd(ctx, args[1:])
+	case "service":
+		return c.serviceCmd(ctx, args[1:])
 	case "compact":
 		return c.compactCmd(ctx, args[1:])
 	case "backup":
@@ -488,9 +518,48 @@ func (c *cli) loadConfig(flag string) (*config.Config, string, error) {
 	}
 	cfg, err := config.Load(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, path, fmt.Errorf("no configuration at %s; run gramux setup%s, or pass --config FILE", path, diag.ConfigArg(path, c.getenv))
+		return nil, path, c.missingConfig(path, flag)
 	}
 	return cfg, path, err
+}
+
+// missingConfig is the error of a configuration that is not at path. When
+// path is the default and other configurations sit beside it, it names them
+// rather than sending the user to setup, which would begin a second one.
+func (c *cli) missingConfig(path, flag string) error {
+	if hint := c.otherConfigs(path, flag); hint != "" {
+		return fmt.Errorf("no configuration at %s. %s", path, hint)
+	}
+	return fmt.Errorf("no configuration at %s; run gramux setup%s, or pass --config FILE", path, diag.ConfigArg(path, c.getenv))
+}
+
+// otherConfigs says which configurations are beside a default path that has
+// none, or "" when the path was chosen or nothing is there.
+func (c *cli) otherConfigs(path, flag string) string {
+	if flag != "" || c.getenv(configfile.EnvConfig) != "" {
+		return ""
+	}
+	others := configfile.Others(path)
+	switch len(others) {
+	case 0:
+		return ""
+	case 1:
+		o := others[0]
+		q := configfile.Quote(o.Path)
+		return fmt.Sprintf("%s beside it is a Gramux configuration with %s: pass --config %s, or set %s=%s", filepath.Base(o.Path), plural(o.Accounts, "account"), q, configfile.EnvConfig, q)
+	}
+	names := make([]string, len(others))
+	for i, o := range others {
+		names[i] = fmt.Sprintf("%s (%s)", filepath.Base(o.Path), plural(o.Accounts, "account"))
+	}
+	return fmt.Sprintf("Gramux configurations beside it: %s. Pass --config FILE, or set %s", strings.Join(names, ", "), configfile.EnvConfig)
+}
+
+func plural(n int, what string) string {
+	if n == 1 {
+		return "1 " + what
+	}
+	return fmt.Sprintf("%d %ss", n, what)
 }
 
 // tokenFrom returns the token of --token-file, else GRAMUX_TOKEN.

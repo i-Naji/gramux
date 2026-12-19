@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/i-Naji/gramux/internal/diag"
@@ -17,6 +18,9 @@ func (c *cli) statusCmd(ctx context.Context, args []string) error {
 	file, err := c.configPath(*path)
 	if err != nil {
 		return err
+	}
+	if c.elsewhere(file, *path) {
+		return errQuiet
 	}
 	lines, failed := diag.Summary(ctx, file, 2*time.Second, c.getenv)
 	for _, l := range lines {
@@ -46,6 +50,9 @@ func (c *cli) doctorCmd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if c.elsewhere(file, *path) {
+		return errQuiet
+	}
 	o.ConfigPath, o.Getenv = file, c.getenv
 	if o.TokenFile != "" {
 		if o.TokenFile, err = absPath(o.TokenFile); err != nil {
@@ -60,4 +67,19 @@ func (c *cli) doctorCmd(ctx context.Context, args []string) error {
 	}
 	fmt.Fprintln(c.out, "\nAll required checks passed.")
 	return nil
+}
+
+// elsewhere reports, and says, that the default configuration is missing while
+// another one sits beside it. Checking the missing one would only advise
+// setup, which would begin a second configuration.
+func (c *cli) elsewhere(file, flag string) bool {
+	if _, err := os.Stat(file); err == nil {
+		return false
+	}
+	hint := c.otherConfigs(file, flag)
+	if hint == "" {
+		return false
+	}
+	fmt.Fprintf(c.out, "config     %s: not there\nfound      %s\n", file, hint)
+	return true
 }

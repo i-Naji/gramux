@@ -71,6 +71,21 @@ func withName(r access.Request, name string) access.Request {
 	return r
 }
 
+// askExcept asks for the exceptions to every chat. "none" is none of them.
+func askExcept(p *prompter, q, def string) (string, error) {
+	v, err := p.askValid(q+" (user:123, @username or folder:Title, comma separated; none for no exception)", def, func(v string) error {
+		if v == "" || v == "none" {
+			return nil
+		}
+		_, err := access.Token(access.Request{Name: "x", Accounts: []string{"x"}, ReadChats: []string{"*"}, ReadExcept: access.SplitList(v)}, "")
+		return err
+	})
+	if v == "none" {
+		v = ""
+	}
+	return v, err
+}
+
 func (c *cli) askAccess(af *accessFlags, p *prompter, fixture bool) error {
 	var err error
 	if af.profile == "" {
@@ -129,7 +144,10 @@ func (c *cli) askAccess(af *accessFlags, p *prompter, fixture bool) error {
 				return errors.New("then name the chats; setup stopped and nothing was written")
 			}
 			af.allChats, af.chats = true, ""
-			return nil
+			if af.except == "" && af.readExcept == "" {
+				af.readExcept, err = askExcept(p, "Chats it must never read", telegramService)
+			}
+			return err
 		}
 		af.chats = v
 		if af.files {
@@ -143,14 +161,37 @@ func (c *cli) askAccess(af *accessFlags, p *prompter, fixture bool) error {
 		if af.sendTo != "" {
 			return nil
 		}
-		v, err := p.askValid("Chats it may send to (each by id or @username, or me for your Saved Messages; comma separated)", "", func(v string) error {
-			if v == "" || v == "*" {
-				return errors.New("name each recipient; there is no 'every chat' for sending")
+		if af.sendToAll {
+			return nil
+		}
+		v, err := p.askValid("Chats it may send to (user:123, @username, me for Saved Messages, or * for all; comma separated)", "", func(v string) error {
+			if v == "" {
+				return errors.New("name each recipient, or * for every chat")
+			}
+			if v == "*" {
+				return nil
 			}
 			_, err := access.Token(access.Request{Name: "x", Accounts: []string{"x"}, ReadChats: []string{"user:1"}, SendTo: access.SplitList(v), Profile: access.Reply}, "")
 			return err
 		})
-		af.sendTo = v
+		if err != nil {
+			return err
+		}
+		if v != "*" {
+			af.sendTo = v
+			return nil
+		}
+		ok, err := p.yes("Let the agent write to every chat and person as you, without asking you each time", false)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errors.New("then name the recipients; setup stopped and nothing was written")
+		}
+		af.sendToAll = true
+		if af.except == "" && af.sendExcept == "" {
+			af.sendExcept, err = askExcept(p, "Chats it must never write to", af.readExcept)
+		}
 		return err
 	}
 	sourcesQ := func() error {

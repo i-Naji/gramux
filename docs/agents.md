@@ -31,7 +31,32 @@ gramux access list
 | `@name` | A public username. Gramux looks it up once an hour, so if the name changes hands, the access goes to the new holder. Prefer IDs for chats that matter |
 | `folder:Work` | The chats that are in that Telegram folder now |
 
-To let an agent read every chat, also later ones, use `--all-chats`. There is no such choice for sending.
+### Everything except some chats
+
+Name chats and the agent reaches only those. Or start from every chat, also later ones, and name the exceptions:
+
+```sh
+# Nothing except these
+gramux access add helper --account main --profile reply --chats user:123,folder:Work --send-to user:123
+# Everything except these
+gramux access add helper --account main --profile reply --all-chats --send-to-all --except user:777000,@boss,folder:Private
+```
+
+| Option | What it does |
+|---|---|
+| `--all-chats` | Read every chat |
+| `--send-to-all` | Send to every chat and person. Add `--approve send` to [see each message first](owner-bot.md#approve-writes) |
+| `--except` | Chats it may neither read nor send to |
+| `--read-except`, `--send-except` | Chats it may only not read, or only not send to |
+
+An exception always wins, also over a chat you name or a folder that holds it. Exceptions take the same names as above.
+
+- If Gramux can't tell what an exception stands for, such as a username that is gone or a folder that takes in contacts, it can't rule out any chat, so that list allows nothing until it can. The agent's `access` tool shows this as `blocks_all_on`. IDs never have this problem.
+- `user:777000` is Telegram's own chat, where login codes arrive. Keep it out when an agent may read every chat; `gramux setup` suggests it.
+- An exception covers a chat, not a person: what they write in a group that the agent reads is still there. An agent that may see the chat list also still sees the names of excepted chats.
+- A group that Telegram turns into a supergroup gets a new ID. Use its `@name` or a folder, or add the new ID.
+- Bots are a separate list, `--bots`, that exceptions don't change. So are research channels, `--sources`, but there an exception by the channel's `@name` holds too; one by its ID doesn't.
+- When you approve something in an excepted chat, the card doesn't quote its messages if the agent could read the card.
 
 A chat you move in or out of a folder counts within a minute. If Telegram can't be asked, the last known list stays in force for up to five minutes, and then the folder stands for no chat. For folders that take in whole kinds of chats, Gramux works the list out itself. It doesn't know who is a contact, so there it counts only the people named in the folder. The agent's `access` tool lists the chats in each folder and explains any omissions. No agent can change a folder that an access uses.
 
@@ -46,7 +71,19 @@ A chat you move in or out of a folder counts within a minute. If Telegram can't 
 
 ### Change or end an access
 
-Repeat the command with all the permissions you want and `--replace-access`. What you leave out is gone, including an expiry. `--rotate` makes a new token. Every change first saves the old configuration as `config.json.bak-DATE-TIME`.
+To add or take away one thing, and keep the rest as it is, including an expiry and approvals:
+
+```sh
+gramux access grant helper --chats user:456 --send-to me --allow-files
+gramux access ungrant helper --chats user:123 --files
+gramux access grant helper --all-chats --except user:777000
+```
+
+If the agent may read every chat or a folder, `ungrant --chats user:123` makes that chat an exception, and `grant --chats user:123` ends the exception.
+
+Each prints the access before and after, fails if a running service couldn't be told, so that you can repeat it, and says when the agent's client needs connecting again to see new tools.
+
+To set all of an access at once, repeat `access add` with all the permissions you want and `--replace-access`. What you leave out is gone, including an expiry. `--rotate` makes a new token. Every change first saves the old configuration as `config.json.bak-DATE-TIME`.
 
 ```sh
 gramux access revoke helper

@@ -22,13 +22,16 @@ Doctor reports `ok`, `warn`, `fail`, `unavailable`, `unauthorized` or `skipped`.
 
 | Symptom | Next step |
 |---|---|
-| `nothing is listening` | Run `gramux serve` with the same `--config` and keep it running |
+| `nothing is listening`, or `Gramux is not running` from an agent | `gramux service start` if you installed the service, else run `gramux serve` with the same `--config` and keep it running |
+| `no configuration at …/config.json. live.json beside it is a Gramux configuration` | Your configuration has another name. Pass `--config` with it, or set `GRAMUX_CONFIG`. `gramux setup` without it offers that file |
+| `Gramux has no Telegram API ID and hash` | Run `gramux setup` once: it asks for them and keeps them, the ID in the configuration and the hash in the private file `api_hash` beside it |
+| `401` and `does not know this agent's token` from an agent | The running service uses another configuration than the one that made the token, or the access was revoked. `gramux status --config FILE` for each file shows which one has it |
 | `[unauthorized] mcp` right after setup, or after `access add` said that the service still uses the old permissions | Restart `gramux serve` |
 | `agent credential: does not hold the token` | Use the token file made for that access, or `gramux access add NAME --rotate …` |
 | `account_not_connected` from a tool | `gramux login --account ID`, or check the in-place session and restart serve |
 | `other_user` from a tool or `gramux login`, or `gramux import --force` in the log | The account signed in as another Telegram user than before. Sign in as the one it was, or [give the account to the new one](accounts.md#give-an-account-to-another-telegram-user) |
 | `429` at `/mcp/session` | One token has 32 sessions open. Close some, or wait: a session ends after 30 minutes without a call |
-| `forbidden` from a tool | The request is outside that access. Widen it with `gramux access add NAME --replace-access …` |
+| `forbidden` from a tool | The request is outside that access. Add what it needs with `gramux access grant NAME --chats user:123` (or `--send-to`, `--allow-files`). If the agent's `access` tool shows `blocks_all_on`, an [exception](agents.md#everything-except-some-chats) can't be looked up |
 | A client lists no Telegram tools | Check that `--tools` matches the access (`gramux access list` shows the default) and that serve is running |
 | `a service already answers` from serve | One service is already running. Use `gramux status` |
 | `in use by process N` from serve or import | That process has the database or the session file. Stop it first. The lock ends with its process, so the `.lock` file never needs deleting. Do not delete it while the service runs: a second process could then take a new one |
@@ -81,7 +84,20 @@ A release archive holds `gramux`, this documentation, the files below in `deploy
 
 **systemd** (`deploy/gramux.service`). The unit runs as a dynamic user with `/var/lib/gramux` (`StateDirectory=gramux`) as the only place it can write, so write the paths in `config.json` under it, or leave them relative: they are relative to the configuration file. The API hash is a systemd credential (`LoadCredential`, from `/etc/gramux/api_hash`); the API id goes in `/etc/gramux/env` as `TELEGRAM_API_ID=…`. The unit sets `NoNewPrivileges`, `ProtectSystem=strict`, `MemoryMax=1G`, `TimeoutStopSec=20` and reloads on `systemctl reload gramux`, which sends SIGHUP: see [Reload permissions](#reload-permissions). The steps to install it are at the top of the file. Stop the service before you use `gramux import`.
 
-**launchd** has an example in `deploy/com.gramux.plist`. Edit the paths before loading it. Keep the file private because it holds the API hash.
+**The built-in way** is `gramux service`, which writes and starts the unit for you. `gramux setup` offers it at the end, so you usually don't type this:
+
+```sh
+gramux service install
+gramux service status | start | stop | restart | uninstall
+```
+
+It takes the API ID from the configuration (`api_id`) and the hash from the private file beside it (`api_hash`, or the file `api_hash_file` names), where `gramux setup` keeps them; `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` in the terminal also work, and the hash is then written to that file. The unit and the LaunchAgent hold no secret. Install waits until the service answers and says where its log is when it doesn't. It refuses to run while another `gramux serve` answers on the configured address, and it neither replaces nor removes a service called `gramux` that it did not make. If a new install fails or you press Ctrl-C, the previous service comes back.
+
+- **macOS:** a LaunchAgent at `~/Library/LaunchAgents/gramux.plist`, logs in `~/Library/Logs/gramux.log`. The log keeps to 10 MB and one older file, `gramux.log.1`. It starts at login. `stop` unloads it until `start` or the next login.
+- **Linux:** a `systemd --user` unit at `~/.config/systemd/user/gramux.service`. Run `loginctl enable-linger $USER` to start it before login and keep it running after logout. Logs are in `journalctl --user -u gramux`.
+- **Windows:** a Task Scheduler task, `gramux`, that runs at your logon. It needs no admin rights and runs as you. The launcher `%LOCALAPPDATA%\gramux\run-gramux.cmd` sets the environment, and the log is `%LOCALAPPDATA%\gramux\gramux.log`, kept to 10 MB and one older file. What keeps gramux from starting at all is in `gramux.log.start`. The launcher starts gramux again about five seconds after it exits with an error or is killed. After ten failures in a row, each within ten minutes of its start, it stops and writes why to the log; fix the cause and run `gramux service restart`. The service does not run before you log on.
+
+The examples below remain for hand-written setups. **launchd** has one in `deploy/com.gramux.plist`: edit the paths before loading it, and keep it private if it holds the API hash. Prefer `TELEGRAM_API_HASH_FILE` over putting the hash in the file.
 
 **Container** (`Dockerfile`). The image is distroless and static, runs as user 65532 and has one volume, `/data`, with the configuration (`/data/config.json`, from `GRAMUX_CONFIG`), tokens, database, sessions and files. Inside a container the service has to listen on all addresses, so the configuration needs `"listen": "0.0.0.0:8787"` and `"allow_remote": true`; publish the port to the loopback only (`-p 127.0.0.1:8787:8787`) and put a TLS proxy in front of anything wider. The image's health check is `gramux health`, which asks the service's own `/readyz` at the address in the configuration and exits 1 when it does not answer 200. It prints one line and works in scripts too. Run it once with the same volume to create the configuration and log in: `docker run -it -v gramux:/data -e TELEGRAM_API_ID -e TELEGRAM_API_HASH gramux setup`, then change `listen` and add `allow_remote` in `/data/config.json`.
 
@@ -134,7 +150,7 @@ Setup writes ordinary configuration files, which you can still edit by hand. `gr
 | database, sessions, files | Paths, relative to the configuration file |
 | engine | `fixture` or `gotd` |
 | accounts | `{tenant, id}`, plus `session` (`tdata`, `tdata_account`, `passcode_file`, `string_file`) and `mode` |
-| tokens | `name`, `sha256`, `tenant`, `accounts`, `scopes`, and the lists `read_chats`, `send_to`, `sources`, `bots` |
+| tokens | `name`, `sha256`, `tenant`, `accounts`, `scopes`, and the lists `read_chats`, `send_to` (`"*"` is every chat), `read_except`, `send_except`, `sources`, `bots` |
 | connection.idle_minutes | Disconnect idle normal accounts after N minutes (default 20; 0 stays connected) |
 | retention | How long things are kept: see [Retention](#retention) |
 | `retention` | Retention settings for jobs, approvals, messages, audit entries, actions and files |

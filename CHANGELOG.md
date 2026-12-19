@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- `gramux setup` asks for the Telegram API ID and hash once and keeps them, the ID in the configuration (`api_id`) and the hash in the private file `api_hash` beside it. `gramux serve` and the background service need nothing from the terminal.
+- `gramux setup` offers to run Gramux in the background, now and at every login (`gramux service install`), waits until it answers, then shows the QR code. `--service` does it without asking.
+- `gramux access grant` and `gramux access ungrant` add or take away chats, recipients and downloads, and keep the rest of the access. If a running service couldn't be told, they fail, and the same command again tells it.
+- An access can reach every chat except some: `--except`, `--read-except` and `--send-except`, or `read_except` and `send_except` in the configuration. An exception always wins, and one that can't be looked up blocks its whole list.
+- The cursor of a search across chats no longer names the chat where the page ended, which could be one that the agent may not read. Cursors end when Gramux restarts.
+- An access can send to every chat with `--send-to-all`, or `"*"` in `send_to`. Setup asks for it, and for the exceptions.
+- `gramux service` runs Gramux through launchd, systemd or Task Scheduler. It leaves a service that it did not make alone, and brings the previous one back when an install fails or is interrupted.
+- `gramux serve --log-file FILE` keeps its log to 10 MB and one older file. The service uses it on macOS and Windows.
+- When `config.json` is missing but another configuration is beside it, commands name that file instead of advising setup, and setup offers it rather than beginning a second configuration. A token file that belongs to such a configuration is named as its, not one to delete.
+- An agent whose service is stopped is told how to start it; one whose token the service doesn't know is told why that can be.
+
 ## 0.1.1
 
 First public binaries for Linux, macOS and Windows, on amd64 and arm64.

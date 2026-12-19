@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/configfile"
 	"github.com/i-Naji/gramux/internal/private"
 	"github.com/i-Naji/gramux/internal/private/privatetest"
@@ -303,13 +304,32 @@ func TestSetupRegistersClientsAndSkill(t *testing.T) {
 func TestFirstRunWithNoKnownChatIDs(t *testing.T) {
 	w := newWorld(t)
 	state := w.fakeClient("codex")
-	// Telegram, main, QR, read only, chat list, no skill, save, no start.
-	c, out := w.cli("\n\n\n\n\nn\ny\nn\n", true)
+	// Telegram, main, QR, API ID and hash, read only, chat list, no skill, save, no start.
+	c, out := w.cli("\n\n\n12345\n"+testAPIHash+"\n\n\nn\ny\nn\n", true)
 	if err := c.run(t.Context(), []string{"setup", "--client", "codex", "--config", w.cfg, "--listen", "127.0.0.1:0"}); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	contains(t, out.String(), "QR code", "chat list and public lookup (no messages)", "gramux login --account main", "include their IDs",
-		"An owner bot lets you answer agent questions and permission prompts in Telegram.")
+		"An owner bot lets you answer agent questions and permission prompts in Telegram.", "my.telegram.org/apps")
+	if strings.Contains(out.String(), testAPIHash) {
+		t.Fatal("setup printed the API hash")
+	}
+	cfg, err := config.Load(w.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.APIID != 12345 {
+		t.Fatalf("api_id = %d", cfg.APIID)
+	}
+	if got := strings.TrimSpace(fileText(t, filepath.Join(filepath.Dir(w.cfg), "api_hash"))); got != testAPIHash {
+		t.Fatalf("api_hash file holds %q", got)
+	}
+	if checkPrivateFile(filepath.Join(filepath.Dir(w.cfg), "api_hash")) != fileFine {
+		t.Fatal("the api_hash file is not private")
+	}
+	if strings.Contains(out.String(), "export TELEGRAM_API_ID") {
+		t.Fatal("setup still asks for exports after saving the credentials")
+	}
 	if strings.Contains(out.String(), "Tenant (") || strings.Contains(out.String(), "Accounts the agent may use") {
 		t.Fatal("redundant account prompt")
 	}
@@ -361,5 +381,116 @@ func TestABotAccountIsAddedWithAPrivateTokenFile(t *testing.T) {
 		if _, err := w.run(args...); err == nil {
 			t.Errorf("%v accepted", args)
 		}
+	}
+}
+
+const testAPIHash = "0123456789abcdef0123456789abcdef"
+
+func TestSetupSavesTheAPICredentialsFromTheEnvironment(t *testing.T) {
+	w := newWorld(t)
+	w.env["TELEGRAM_API_ID"] = "777"
+	w.env["TELEGRAM_API_HASH"] = testAPIHash
+	out := w.must("setup", "--live", "--non-interactive", "--config", w.cfg, "--account", "main", "--qr", "--chats", "me", "--listen", "127.0.0.1:0")
+	contains(t, out, "id 777 (saved in the configuration)", "API hash written to")
+	cfg, err := config.Load(w.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.APIID != 777 || cfg.APIHashFile != filepath.Join(filepath.Dir(w.cfg), "api_hash") {
+		t.Fatalf("api_id %d, api_hash_file %s", cfg.APIID, cfg.APIHashFile)
+	}
+	// The service now finds both without the environment.
+	creds, err := apiCredentials(cfg, func(string) string { return "" })
+	if err != nil || !creds.complete() || creds.ID != 777 || creds.Hash != testAPIHash {
+		t.Fatalf("credentials %+v, %v", creds, err)
+	}
+	// A rerun with the same values writes nothing.
+	out = w.must("setup", "--non-interactive", "--config", w.cfg, "--account", "main", "--chats", "me")
+	contains(t, out, "id 777 (kept in the configuration); hash kept")
+}
+
+func TestSetupRefusesABotTokenAsTheAPIHash(t *testing.T) {
+	w := newWorld(t)
+	w.env["TELEGRAM_API_ID"] = "777"
+	w.env["TELEGRAM_API_HASH"] = "123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11"
+	_, err := w.run("setup", "--live", "--non-interactive", "--config", w.cfg, "--account", "main", "--qr", "--chats", "me")
+	if err == nil || !strings.Contains(err.Error(), "bot token") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := os.Stat(w.cfg); err == nil {
+		t.Fatal("setup wrote a configuration")
+	}
+}
+
+func TestAConfigurationUnderAnotherNameIsFoundNotReplaced(t *testing.T) {
+	w := newWorld(t)
+	other := filepath.Join(w.home, ".config", "gramux", "live.json")
+	w.must("setup", "--fixture", "--non-interactive", "--config", other, "--chats", "me")
+	def := filepath.Join(w.home, ".config", "gramux", "config.json")
+
+	out, err := w.run("status")
+	if err == nil {
+		t.Fatal("status passed without the default configuration")
+	}
+	contains(t, out, "live.json beside it is a Gramux configuration with 1 account", "--config "+configfile.Quote(other))
+	if strings.Contains(out, "gramux setup") {
+		t.Fatal("status sends the user to setup although a configuration is beside the default")
+	}
+	if _, err := w.run("serve"); err == nil || !strings.Contains(err.Error(), "live.json beside it") {
+		t.Fatalf("serve: %v", err)
+	}
+	if _, err := w.run("access", "list"); err == nil || !strings.Contains(err.Error(), "live.json beside it") {
+		t.Fatalf("access list: %v", err)
+	}
+	// Setup stops rather than begin a second configuration there.
+	if _, err := w.run("setup", "--fixture", "--non-interactive", "--chats", "me"); err == nil || !strings.Contains(err.Error(), "pass --config") {
+		t.Fatalf("setup: %v", err)
+	}
+	if _, err := os.Stat(def); err == nil {
+		t.Fatal("setup began a second configuration")
+	}
+	// Asked, it uses the one that is there.
+	c, buf := w.cli("1\n\n\n\n\n\n", true)
+	if err := c.run(t.Context(), []string{"setup", "--fixture", "--chats", "me", "--yes"}); err != nil {
+		t.Fatalf("%v\n%s", err, buf)
+	}
+	contains(t, buf.String(), "Use "+other, "Next time, pass --config")
+	if _, err := os.Stat(def); err == nil {
+		t.Fatal("interactive setup began a second configuration")
+	}
+	// Named explicitly, a second configuration there would share the other one's
+	// tokens, and setup says whose they are rather than asking to delete them.
+	_, err = w.run("setup", "--fixture", "--non-interactive", "--config", def, "--chats", "me")
+	if err == nil || !strings.Contains(err.Error(), "in live.json, beside this configuration") || strings.Contains(err.Error(), "remove it") {
+		t.Fatalf("second configuration: %v", err)
+	}
+}
+
+func TestAccessGrantAddsOneThingAndKeepsTheRest(t *testing.T) {
+	w := newWorld(t)
+	w.must("setup", "--fixture", "--non-interactive", "--config", w.cfg, "--chats", "me", "--listen", freeAddr(t))
+	w.must("access", "add", "helper", "--account", "U1", "--chats", "user:1", "--expires", "2030-01-01T00:00:00Z", "--config", w.cfg)
+	before := w.token("helper")
+
+	out := w.must("access", "grant", "helper", "--chats", "user:2", "--send-to", "me", "--allow-files", "--config", w.cfg)
+	contains(t, out, "before:", "after:", "Its tools are now")
+	after := w.token("helper")
+	if !slices.Equal(after.ReadChats, []string{"user:1", "user:2"}) || !slices.Equal(after.SendTo, []string{"me"}) {
+		t.Fatalf("after grant: %+v", after)
+	}
+	if after.ExpiresAt != before.ExpiresAt || after.SHA256 != before.SHA256 {
+		t.Fatal("grant lost the expiry or changed the token")
+	}
+
+	w.must("access", "ungrant", "helper", "--chats", "user:1", "--files", "--config", w.cfg)
+	less := w.token("helper")
+	if !slices.Equal(less.ReadChats, []string{"user:2"}) || slices.Contains(less.Scopes, "files") || !slices.Contains(less.Scopes, "send") {
+		t.Fatalf("after ungrant: %+v", less)
+	}
+	if _, err := w.run("access", "grant", "nobody", "--chats", "me", "--config", w.cfg); err == nil || !strings.Contains(err.Error(), "no access called nobody") {
+		t.Fatalf("grant to a missing access: %v", err)
+	}
+	if _, err := w.run("access", "grant", "helper", "--config", w.cfg); err == nil {
+		t.Fatal("a grant of nothing passed")
 	}
 }

@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -94,12 +93,16 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 	var apiID int
 	var apiHash string
 	if cfg.Engine == config.EngineGotd {
-		id, err := strconv.Atoi(getenv("TELEGRAM_API_ID"))
-		apiHash = getenv("TELEGRAM_API_HASH")
-		if err != nil || id <= 0 || apiHash == "" {
-			return nil, errors.New("set TELEGRAM_API_ID (a number) and TELEGRAM_API_HASH in this terminal first; you get them at https://my.telegram.org/apps")
+		// A background service sees no terminal's variables, so the ID and the
+		// hash may come from the configuration and its private hash file.
+		creds, err := apiCredentials(cfg, getenv)
+		if err != nil {
+			return nil, err
 		}
-		apiID = id
+		if !creds.complete() {
+			return nil, errNoAPI
+		}
+		apiID, apiHash = creds.ID, creds.Hash
 		if err := private.MkdirAll(cfg.Sessions); err != nil {
 			return nil, err
 		}

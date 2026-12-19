@@ -38,20 +38,22 @@ func anyOwner(path string, tokens []config.Token) string {
 }
 
 // takeEffect has a running service read its accesses again, with the token of
-// an owner that it knows, and says whether the change counts now.
-func (c *cli) takeEffect(ctx context.Context, file, listen, owner string) {
+// an owner that it knows, and says whether the change counts now. It returns
+// false when a service of this configuration goes on with the old accesses.
+func (c *cli) takeEffect(ctx context.Context, file, listen, owner string) bool {
 	base := diag.BaseURL(listen)
 	if !c.running(listen) {
 		fmt.Fprintf(c.out, "\nNo service answers at %s. It takes the change when it starts. If one is running elsewhere or is busy, the old access still works there until it restarts.\n", base)
-		return
+		return true
 	}
 	r, err := reloadAt(ctx, base, owner)
 	if err == nil && !sameFile(r.File, file) {
-		err = fmt.Errorf("it serves another configuration, %s", r.File)
+		fmt.Fprintf(c.out, "\nSaved, but the service at %s serves another configuration, %s, so nothing changed there. A service of this one takes the change when it starts.\n", base, r.File)
+		return true
 	}
 	if err != nil {
-		fmt.Fprintf(c.out, "\nSaved, but the service at %s still uses the old permissions (%v). Restart gramux serve to apply them.\n", base, err)
-		return
+		fmt.Fprintf(c.out, "\nSaved, but the service at %s still uses the old permissions (%v). %s to apply them.\n", base, err, c.restartHow(file))
+		return false
 	}
 	fmt.Fprintf(c.out, "\nThe change takes effect now, in the service at %s.\n", base)
 	if r.Clients+r.Sessions+r.Approvals+r.Jobs > 0 {
@@ -61,8 +63,9 @@ func (c *cli) takeEffect(ctx context.Context, file, listen, owner string) {
 		fmt.Fprintf(c.out, "Look at its log: %s.\n", r.Problem)
 	}
 	if len(r.Restart) > 0 {
-		fmt.Fprintf(c.out, "Restart gramux serve for what else changed in the file: %s.\n", strings.Join(r.Restart, ", "))
+		fmt.Fprintf(c.out, "%s for what else changed in the file: %s.\n", c.restartHow(file), strings.Join(r.Restart, ", "))
 	}
+	return true
 }
 
 func reloadAt(ctx context.Context, base, owner string) (app.Reloaded, error) {

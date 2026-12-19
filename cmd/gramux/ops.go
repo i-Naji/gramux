@@ -18,12 +18,15 @@ import (
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/configfile"
 	"github.com/i-Naji/gramux/internal/diag"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // accessFlags are the choices of what an agent may do.
 type accessFlags struct {
 	profile, chats, sendTo, sources, bots, scopes string
 	allChats, join, deliver, files, owner, admin  bool
+	sendToAll                                     bool
+	except, readExcept, sendExcept                string
 	approve, approveChats                         string
 	caps                                          caps.Limits
 	expires                                       string
@@ -34,6 +37,8 @@ func (f *accessFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.chats, "chats", "", "chats the agent may read: ids such as user:123, public @usernames, or me for your Saved Messages")
 	fs.BoolVar(&f.allChats, "all-chats", false, "let the agent read every chat (deliberate choice)")
 	fs.StringVar(&f.sendTo, "send-to", "", "reply: every chat the agent may send to: ids, public @usernames, or me for your Saved Messages")
+	fs.BoolVar(&f.sendToAll, "send-to-all", false, "reply: let the agent send to every chat and person (deliberate choice; consider --approve send)")
+	registerExcept(fs, &f.except, &f.readExcept, &f.sendExcept)
 	fs.StringVar(&f.sources, "sources", "", "research: public channels it may search, such as @channel")
 	fs.StringVar(&f.bots, "bots", "", "custom with interact: bots it may talk to, as @name")
 	fs.StringVar(&f.scopes, "scopes", "", "custom: scopes, such as chats,read,contacts")
@@ -51,11 +56,40 @@ func (f *accessFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.expires, "expires", "", "the access stops working after this long (24h, 7d) or at this time (RFC 3339)")
 }
 
+func registerExcept(fs *flag.FlagSet, both, read, send *string) {
+	fs.StringVar(both, "except", "", "chats it may neither read nor send to, whatever else it may: ids, @usernames or folder:Title")
+	fs.StringVar(read, "read-except", "", "chats it may not read")
+	fs.StringVar(send, "send-except", "", "chats it may not send to")
+}
+
+// everyChat takes the choice of every chat from its own flag and refuses a "*"
+// among the names: that is easy to write without meaning it.
+func everyChat(all bool, allFlag, names, namesFlag, doing string) ([]string, error) {
+	list := access.SplitList(names)
+	switch {
+	case all && len(list) > 0:
+		return nil, fmt.Errorf("--%s and --%s: choose one", allFlag, namesFlag)
+	case all:
+		return []string{policy.Every}, nil
+	case slices.Contains(list, policy.Every):
+		return nil, fmt.Errorf("%s every chat is a deliberate choice: pass --%s instead of *", doing, allFlag)
+	}
+	return list, nil
+}
+
+// exceptions are those of each list: the ones for both and its own.
+func exceptions(both, own string, chats []string) []string {
+	if len(chats) == 0 {
+		return access.SplitList(own)
+	}
+	return access.SplitList(both + "," + own)
+}
+
 func (f accessFlags) request(name, tenant string, accounts []string) (access.Request, error) {
 	r := access.Request{
 		Name: name, Tenant: tenant, Accounts: accounts, Profile: f.profile,
-		ReadChats: access.SplitList(f.chats), SendTo: access.SplitList(f.sendTo), Sources: access.SplitList(f.sources),
-		Bots: access.SplitList(f.bots), Scopes: access.SplitList(f.scopes), Join: f.join, Deliver: f.deliver, Files: f.files, Owner: f.owner, Admin: f.admin,
+		Sources: access.SplitList(f.sources),
+		Bots:    access.SplitList(f.bots), Scopes: access.SplitList(f.scopes), Join: f.join, Deliver: f.deliver, Files: f.files, Owner: f.owner, Admin: f.admin,
 		Approve: access.SplitList(f.approve), ApproveChats: access.SplitList(f.approveChats), Caps: f.caps,
 	}
 	if f.expires != "" {
@@ -65,15 +99,17 @@ func (f accessFlags) request(name, tenant string, accounts []string) (access.Req
 		}
 		r.Expires = at
 	}
-	if f.allChats {
-		if len(r.ReadChats) > 0 {
-			return r, errors.New("--all-chats and --chats: choose one")
-		}
-		r.ReadChats = []string{"*"}
+	var err error
+	if r.ReadChats, err = everyChat(f.allChats, "all-chats", f.chats, "chats", "reading"); err != nil {
+		return r, err
 	}
-	if slices.Contains(r.ReadChats, "*") && !f.allChats {
-		return r, errors.New("reading every chat is a deliberate choice: pass --all-chats instead of *")
+	if r.SendTo, err = everyChat(f.sendToAll, "send-to-all", f.sendTo, "send-to", "sending to"); err != nil {
+		return r, err
 	}
+	if f.except != "" && len(r.ReadChats)+len(r.SendTo) == 0 {
+		return r, errors.New("--except goes with chats it may read or send to, such as --all-chats")
+	}
+	r.ReadExcept, r.SendExcept = exceptions(f.except, f.readExcept, r.ReadChats), exceptions(f.except, f.sendExcept, r.SendTo)
 	return r, nil
 }
 
@@ -118,7 +154,7 @@ func ensureAccess(ch *configfile.Change, r access.Request, rotate, replace bool)
 	}
 	if !found {
 		if _, err := os.Lstat(file); err == nil {
-			return accessOutcome{}, fmt.Errorf("%s exists but the configuration has no access %s; remove the file or choose another name", file, r.Name)
+			return accessOutcome{}, tokenInUse(ch.Doc.Path, file, r.Name)
 		}
 		hash, _, err := ch.NewToken(r.Name, false)
 		if err != nil {
@@ -209,7 +245,7 @@ func ensureOwner(ch *configfile.Change, tenant string, added *config.Account) (n
 	}
 	if file, _ := configfile.TokenPath(ch.Doc.Path, name); file != "" {
 		if _, err := os.Lstat(file); err == nil {
-			return "", "", fmt.Errorf("%s exists but the configuration has no access %s; remove it first", file, name)
+			return "", "", tokenInUse(ch.Doc.Path, file, name)
 		}
 	}
 	hash, _, err := ch.NewToken(name, false)
@@ -305,8 +341,39 @@ func (c *cli) running(listen string) bool {
 
 // restartNote tells the person that a running service still has the old
 // configuration.
-func (c *cli) restartNote(listen string) {
+func (c *cli) restartNote(file, listen string) {
 	if c.running(listen) {
-		fmt.Fprintf(c.out, "\nThe service at %s is running with the previous configuration. Restart gramux serve to use the change.\n", diag.BaseURL(listen))
+		fmt.Fprintf(c.out, "\nThe service at %s is running with the previous configuration. %s to use the change.\n", diag.BaseURL(listen), c.restartHow(file))
 	}
+}
+
+// restartHow says how to restart the service of a configuration: through the
+// service manager when gramux service install set it up for that one, else by
+// hand.
+func (c *cli) restartHow(file string) string {
+	if c.isInstalled(file) {
+		return "Run gramux service restart"
+	}
+	return "Restart gramux serve"
+}
+
+// tokenInUse explains a token file in the way of a new access. Configurations
+// in one folder share its tokens/, so the file usually belongs to another of
+// them, which is then the one to use; deleting it would lock that one out.
+func tokenInUse(configPath, file, name string) error {
+	for _, o := range configfile.Others(configPath) {
+		doc, err := configfile.Open(o.Path)
+		if err != nil {
+			continue
+		}
+		t, ok, err := doc.Token("", name)
+		if err != nil || !ok {
+			continue
+		}
+		if st, _, _ := configfile.CheckToken(o.Path, name, t.SHA256); st == configfile.TokenMatches {
+			return fmt.Errorf("%s is the token of access %s in %s, beside this configuration, and configurations in one folder share their tokens. "+
+				"Use that configuration (--config %s), or put a new one in a folder of its own", file, name, filepath.Base(o.Path), configfile.Quote(o.Path))
+		}
+	}
+	return fmt.Errorf("%s exists, but no configuration in this folder has an access %s that it matches. It may be left from an earlier setup: move it aside, not into the trash, and retry", file, name)
 }

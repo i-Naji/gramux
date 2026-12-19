@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -79,8 +80,25 @@ func TestTheStdioLauncherSaysWhenTheServiceRefuses(t *testing.T) {
 		t.Fatalf("not JSON: %q", out.String())
 	}
 	e, _ := m["error"].(map[string]any)
-	if m["id"] != float64(7) || e == nil || !strings.Contains(e["message"].(string), "401") {
+	if m["id"] != float64(7) || e == nil || !strings.Contains(e["message"].(string), "401") || !strings.Contains(e["message"].(string), "another configuration") {
 		t.Errorf("answer to a refused message: %v", m)
+	}
+}
+
+func TestTheStdioLauncherSaysHowToStartAStoppedService(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close() // nothing listens there now
+	in := strings.NewReader(`{"jsonrpc":"2.0","id":3,"method":"tools/list"}` + "\n")
+	var out strings.Builder
+	if err := bridge(context.Background(), in, &out, "http://"+addr+"/mcp", "t"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "Gramux is not running at "+addr) || !strings.Contains(out.String(), "gramux service start") {
+		t.Errorf("answer when nothing listens: %s", out.String())
 	}
 }
 
