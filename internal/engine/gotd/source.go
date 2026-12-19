@@ -71,6 +71,11 @@ func (s AuthSource) Storage(ctx context.Context) (session.Storage, error) {
 	if err != nil {
 		return nil, err
 	}
+	return memory(ctx, data)
+}
+
+// memory is a session storage that holds data and forgets what is stored.
+func memory(ctx context.Context, data *session.Data) (session.Storage, error) {
 	mem := new(session.StorageMemory)
 	if err := (&session.Loader{Storage: mem}).Save(ctx, data); err != nil {
 		return nil, err

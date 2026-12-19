@@ -6,7 +6,7 @@
 
 | Command | What it does |
 |---|---|
-| `gramux status` | Accounts, access, service, bot connections and hooks |
+| `gramux status` | Accounts, access, service, ended logins, bot connections and hooks |
 | `gramux health` | Exit code 0 when the running service is ready |
 | `gramux doctor` | Check every step. Add `--access NAME` if you have several agents |
 | `gramux doctor --login-state` | Also ask each account's login state |
@@ -28,7 +28,7 @@ Doctor reports `ok`, `warn`, `fail`, `unavailable`, `unauthorized` or `skipped`.
 | `401` and `does not know this agent's token` from an agent | The running service uses another configuration than the one that made the token, or the access was revoked. `gramux status --config FILE` for each file shows which one has it |
 | `[unauthorized] mcp` right after setup, or after `access add` said that the service still uses the old permissions | Restart `gramux serve` |
 | `agent credential: does not hold the token` | Use the token file made for that access, or `gramux access add NAME --rotate …` |
-| `account_not_connected` from a tool | `gramux login --account ID`, or check the in-place session and restart serve |
+| `account_not_connected` from a tool, or `problem` in `gramux status` | Telegram doesn't accept the account's login. The message says why and what to do; see [When a login ends](accounts.md#when-a-login-ends) |
 | `other_user` from a tool or `gramux login`, or `gramux import --force` in the log | The account signed in as another Telegram user than before. Sign in as the one it was, or [give the account to the new one](accounts.md#give-an-account-to-another-telegram-user) |
 | `429` at `/mcp/session` | One token has 32 sessions open. Close some, or wait: a session ends after 30 minutes without a call |
 | `forbidden` from a tool | The request is outside that access. Add what it needs with `gramux access grant NAME --chats user:123` (or `--send-to`, `--allow-files`). If the agent's `access` tool shows `blocks_all_on`, an [exception](agents.md#everything-except-some-chats) can't be looked up |

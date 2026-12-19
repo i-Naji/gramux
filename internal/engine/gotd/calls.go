@@ -81,6 +81,7 @@ type Calls struct {
 	// lost is set once Telegram ended the session: no call can succeed
 	// after that, and one cut off as the connection closes says why.
 	lost bool
+	why  string // Telegram's word for it
 }
 
 // pacer is the pace of the sends to one chat, and when it was last used.
@@ -357,9 +358,9 @@ func (c *Calls) guard(next tg.Invoker) telegram.InvokeFunc {
 		id := typeIDOf(input)
 		class := classOf[id]
 		c.mu.Lock()
-		if c.lost {
+		if why := c.why; c.lost {
 			c.mu.Unlock()
-			return fmt.Errorf("%w: Telegram ended the session", engine.ErrNotAuthorized)
+			return &engine.Refusal{Kind: engine.ErrNotAuthorized, Reason: why}
 		}
 		now, budget, noRetry := c.limits.Now(), c.limits.Budget, ctx.Value(onceKey{}) != nil
 		if dl, ok := ctx.Deadline(); ok {
@@ -496,7 +497,9 @@ func (c *Calls) after(class string, err error) {
 	}
 	if rpc, ok := tgerr.As(err); ok && (telegram.IsAuthLost(err) || rpc.Code == 401) {
 		c.mu.Lock()
-		c.lost = true
+		if c.lost = true; c.why == "" {
+			c.why = rpc.Type
+		}
 		f := c.authLost
 		c.mu.Unlock()
 		if f != nil {

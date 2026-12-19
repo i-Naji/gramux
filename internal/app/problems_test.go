@@ -35,6 +35,9 @@ func TestAProblemSaysWhatToDoNext(t *testing.T) {
 		{policy.ErrForbidden, "forbidden", "", "do not retry", 0, ""},
 		{policy.ErrAccessEnded, "forbidden", "", "do not retry", 0, ""},
 		{fmt.Errorf("x: %w", &engine.OtherUser{Account: u1, Was: 5, Is: 6}), "other_user", "", "gramux import --force --account U1 --tenant T1", 0, ""},
+		{fmt.Errorf("x: %w", &engine.LoginEnded{Account: u1, Reason: "USER_DEACTIVATED", Source: engine.OwnLogin}), "account_not_connected", "USER_DEACTIVATED", "will not help", 0, ""},
+		{&engine.LoginEnded{Account: u1, Reason: engine.NeverSignedIn, Source: engine.OwnLogin}, "account_not_connected", "", "Tell them: Sign in: gramux login --account U1", 0, ""},
+		{&engine.Refusal{Kind: engine.ErrNotAuthorized, Reason: "SESSION_REVOKED"}, "account_not_connected", "SESSION_REVOKED", "only the owner", 0, ""},
 	} {
 		p := app.Explain(c.err)
 		if p.Code != c.code || p.Telegram != c.telegram || p.RetryAfter != c.retry || p.Field != c.field || !strings.Contains(p.Action, c.action) {
@@ -53,6 +56,11 @@ func TestAProblemSaysWhatToDoNext(t *testing.T) {
 				t.Errorf("another user: %q does not say %q", text, want)
 			}
 		}
+	}
+	// Where the owner keeps the configuration is not the agent's to know.
+	ended := &engine.LoginEnded{Account: u1, Reason: "SESSION_REVOKED", Source: engine.OwnLogin, ConfigArg: " --config /home/x/live.json"}
+	if p := app.Explain(ended); strings.Contains(p.Text(), "live.json") || !strings.Contains(ended.Advice(), "live.json") {
+		t.Errorf("an ended login: %q, for the owner %q", p.Text(), ended.Advice())
 	}
 	// Internals are not shown.
 	p := app.Explain(errors.New("dial tcp 10.0.0.7:443: connection refused"))

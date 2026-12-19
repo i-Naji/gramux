@@ -70,6 +70,28 @@ Either one:
 
 The clearing comes before the new session is written, so if the command is cut off, run it again.
 
+## When a login ends
+
+Telegram can end a login at any time. Gramux then remembers why, answers agents at once, shows it in `gramux status` and `gramux doctor`, and tells you once through your [owner bot](owner-bot.md) if you have one.
+
+| What happened | What to do |
+|---|---|
+| Signed out, ended from another device, or expired | Sign in again (below) |
+| The same login was used in two places at once | Sign in again. Closing the other app is not enough: Telegram has ended the login for both. A QR login of its own avoids it |
+| The account was deleted | Signing in again doesn't help. `gramux account remove ID` |
+| Telegram banned the account | Open Telegram's own app to see how to appeal |
+
+How to sign in again depends on where the login came from:
+
+| Login | How |
+|---|---|
+| QR code | `gramux login --account ID` |
+| Telegram Desktop's `tdata`, used in place | Sign in again in Telegram Desktop |
+| Session string file, used in place | Put a new session string in the file |
+| Imported copy | Stop Gramux, then `gramux import --force --account ID` with the new session |
+
+The two used in place need no restart: Gramux sees the new login at the next call. Without a new one it tries the old login again once an hour. Telegram often says only that a login is no longer valid, not why; Gramux then says just that.
+
 ## Connection modes
 
 Sessions used in place and imported ones default to light mode, and QR logins to normal. Override this per account with `"mode":"normal"` or `"mode":"light"`. Finish QR login in normal mode before switching it to light.

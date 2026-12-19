@@ -28,10 +28,11 @@ type scriptedConn struct {
 	mu       sync.Mutex
 	signedIn bool
 	scanned  bool
-	revoked  bool  // the owner ended this session from another device
-	user     int64 // who signs in; 0 is user 1
-	kept     int   // how often the account was found to be the right user
-	dropped  int   // how often a login was ended again
+	lost     string // why there is no authorization, in Telegram's words
+	revoked  bool   // the owner ended this session from another device
+	user     int64  // who signs in; 0 is user 1
+	kept     int    // how often the account was found to be the right user
+	dropped  int    // how often a login was ended again
 	keepErr  error
 	asked    int    // how often the account was asked who it is
 	onExport func() // runs as Telegram says who signed in
@@ -90,6 +91,9 @@ func (c *scriptedConn) Status(context.Context) (*auth.Status, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.asked++
+	if c.lost != "" {
+		return nil, tgerr.New(401, c.lost)
+	}
 	if !c.signedIn {
 		return &auth.Status{}, nil
 	}

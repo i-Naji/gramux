@@ -126,7 +126,7 @@ func (l *Live) serveBot(ctx context.Context, a engine.Account, c Conn) error {
 	early := s.bufferBot()
 	defer s.clearBuffer()
 	refuse := func(err error) error { s.refuse(err, false); return err }
-	st, err := c.Status(ctx)
+	st, _, err := statusOf(ctx, c)
 	if err != nil {
 		return classify(err)
 	}

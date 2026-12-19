@@ -19,10 +19,11 @@ import (
 // phone number. Accounts are told apart by a number that /admin/status
 // explains. A nil Meter counts nothing.
 type Meter struct {
-	// Queue, Open, WAL and ChatList are read when asked; any may be nil.
+	// Queue, WAL, ChatList and Ended are read when asked; any may be nil.
 	Queue    func(ctx context.Context) int
 	WAL      func() int64
 	ChatList func(ctx context.Context, a engine.Account) string
+	Ended    func(a engine.Account) *engine.LoginEnded
 
 	mu       sync.Mutex
 	calls    map[[3]string]*stat // tool, outcome

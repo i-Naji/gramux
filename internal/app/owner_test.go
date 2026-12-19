@@ -193,6 +193,21 @@ func TestAnAlertReachesTheOwner(t *testing.T) {
 	}
 }
 
+// The owner hears of an ended login once, through a bot that works.
+func TestTheOwnerIsToldOfAnEndedLogin(t *testing.T) {
+	w, f := ownerWorld(t)
+	w.svc.LoginEnded(&engine.LoginEnded{Account: engine.Account{Tenant: "T1", User: "U1"}, Reason: "USER_DEACTIVATED", Source: engine.DesktopLogin})
+	testkit.Eventually(t, "the owner was told", func() bool { n, _ := f.sent(); return n == 1 })
+	if _, text := f.sent(); !strings.Contains(text, "U1") || !strings.Contains(text, "deleted") || !strings.Contains(text, "gramux account remove U1") {
+		t.Errorf("told: %q", text)
+	}
+	// A tenant without a bot has nobody to tell.
+	w.svc.LoginEnded(&engine.LoginEnded{Account: engine.Account{Tenant: "T9", User: "U1"}, Reason: "SESSION_REVOKED"})
+	if n, _ := f.sent(); n != 1 {
+		t.Errorf("%d messages", n)
+	}
+}
+
 // stumbling panics on the first look at its change feed.
 type stumbling struct {
 	*fake.Engine

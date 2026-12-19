@@ -22,6 +22,16 @@ type AccountStatus struct {
 	FloodWaits int       `json:"flood_waits_last_hour"`
 	Reconnects int       `json:"reconnects"`
 	ChatList   string    `json:"chat_list,omitempty"`
+	// Ended is set while Telegram does not accept the account's login.
+	Ended *LoginEnded `json:"login_ended,omitempty"`
+}
+
+// LoginEnded says why an account has no login and what its owner can do.
+type LoginEnded struct {
+	Reason  string    `json:"reason"` // NEVER_SIGNED_IN or Telegram's word
+	Since   time.Time `json:"since"`
+	Message string    `json:"message"`
+	Action  string    `json:"action"`
 }
 
 // StatusView is the answer of /admin/status.
@@ -53,6 +63,11 @@ func (m *Meter) status(r *http.Request, svc *app.Service, g policy.Grant) (Statu
 			}
 			if m.ChatList != nil {
 				s.ChatList = m.ChatList(r.Context(), a)
+			}
+			if m.Ended != nil {
+				if e := m.Ended(a); e != nil {
+					s.Ended = &LoginEnded{Reason: e.Reason, Since: e.Since, Message: e.Message(), Action: e.Advice()}
+				}
 			}
 		}
 		out.Accounts = append(out.Accounts, s)

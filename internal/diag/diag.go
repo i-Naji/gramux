@@ -329,61 +329,109 @@ func accountChecks(ctx context.Context, o Options, cfg *config.Config, base stri
 		out = append(out, Check{Name: "open actions", Status: Warn, Detail: fmt.Sprintf("%d writes have an unknown outcome or were sent in part", stats.Open),
 			Next: "gramux action list" + ConfigArg(o.ConfigPath, o.Getenv)})
 	}
-	var status struct {
-		Accounts []struct {
-			Account   string `json:"account"`
-			Connected bool   `json:"connected"`
-			LastError string `json:"last_error"`
-			Floods    int    `json:"flood_waits_last_hour"`
-			ChatList  string `json:"chat_list"`
-		} `json:"accounts"`
-	}
-	if code, err := getJSON(ctx, base+"/admin/status", token, o.Timeout, &status); err == nil && code == http.StatusOK {
-		for _, a := range status.Accounts {
-			// Bot connections are tracked by the bot reader, not the user connection meter.
-			if slices.ContainsFunc(cfg.AccountList, func(b config.Account) bool { return b.Tenant == tenant && b.ID == a.Account && b.IsBot() }) {
-				continue
-			}
-			c := Check{Name: "status " + a.Account, Status: OK, Detail: "connected"}
-			if !a.Connected {
-				c.Status, c.Detail = Warn, "not connected now (an idle account connects when used)"
-			}
-			if a.LastError != "" {
-				c.Detail += ", last error " + a.LastError
-			}
-			if a.Floods > 0 {
-				c.Detail += fmt.Sprintf(", %d flood waits in the last hour", a.Floods)
-			}
-			if a.ChatList != "" {
-				c.Detail += ", chat list " + a.ChatList
-			}
-			out = append(out, c)
-		}
-	}
 	out = append(out, botChecks(o, Bots(ctx, base, token, o.Timeout))...)
-	if !o.LoginState {
-		return append(out, Check{Name: "login state", Status: Skipped, Detail: "pass --login-state to ask (it may connect idle accounts)"})
+	isBot := func(id string) bool {
+		return slices.ContainsFunc(cfg.AccountList, func(b config.Account) bool { return b.Tenant == tenant && b.ID == id && b.IsBot() })
 	}
-	for _, id := range listed.Accounts {
-		var st struct {
-			State string `json:"state"`
+	// What the agent cannot work without fails the report.
+	needs := func(id string) bool {
+		if o.Account != "" {
+			return id == o.Account
 		}
-		code, err := getJSON(ctx, base+"/admin/accounts/"+url.PathEscape(id)+"/login", token, o.Timeout, &st)
-		c := Check{Name: "login " + id}
-		switch {
-		case err != nil:
-			c.Status, c.Detail = Unavailable, err.Error()
-		case code != http.StatusOK:
-			c.Status, c.Detail = Fail, fmt.Sprintf("answered %d", code)
-		case st.State == "authorized":
-			c.Status, c.Detail = OK, "authorized"
-		default:
-			c.Status, c.Detail = Warn, st.State
-			c.Next = "gramux login --account " + id + ConfigArg(o.ConfigPath, o.Getenv)
+		return slices.Contains(agent.Accounts, id)
+	}
+	var logins []Check
+	if o.LoginState {
+		// First: asking can connect an account, and shows whether its login
+		// still counts.
+		for _, id := range listed.Accounts {
+			logins = append(logins, loginCheck(ctx, o, base, token, id, needs(id)))
+		}
+	} else {
+		logins = []Check{{Name: "login state", Status: Skipped, Detail: "pass --login-state to ask (it may connect idle accounts)"}}
+	}
+	for _, a := range accountStates(ctx, base, token, o.Timeout) {
+		// Bot connections are tracked by the bot reader, not the user connection meter.
+		if isBot(a.Account) {
+			continue
+		}
+		c := Check{Name: "status " + a.Account, Status: OK, Detail: "connected"}
+		switch e := a.Ended; {
+		case e != nil && e.Reason == engine.NeverSignedIn:
+			c.Status, c.Detail, c.Next = Warn, e.Message, e.Action
+		case e != nil:
+			c.Status, c.Detail, c.Next, c.Required = Fail, e.Line(), e.Action, needs(a.Account)
+		case !a.Connected:
+			c.Status, c.Detail = Warn, "not connected now (an idle account connects when used)"
+		}
+		if a.LastError != "" && a.Ended == nil {
+			c.Detail += ", last error " + a.LastError
+		}
+		if a.Floods > 0 {
+			c.Detail += fmt.Sprintf(", %d flood waits in the last hour", a.Floods)
+		}
+		if a.ChatList != "" {
+			c.Detail += ", chat list " + a.ChatList
 		}
 		out = append(out, c)
 	}
-	return out
+	return append(out, logins...)
+}
+
+// loginCheck asks where an account's login stands.
+func loginCheck(ctx context.Context, o Options, base, token, id string, needed bool) Check {
+	var st engine.LoginState
+	code, err := getJSON(ctx, base+"/admin/accounts/"+url.PathEscape(id)+"/login", token, o.Timeout, &st)
+	c := Check{Name: "login " + id}
+	switch {
+	case err != nil:
+		c.Status, c.Detail = Unavailable, err.Error()
+	case code != http.StatusOK:
+		c.Status, c.Detail = Fail, fmt.Sprintf("answered %d", code)
+	case st.State == engine.LoginDone:
+		c.Status, c.Detail = OK, "authorized"
+	case st.State == engine.LoginFailed:
+		c.Status, c.Detail, c.Required = Fail, st.Reason, needed
+	case st.State == engine.LoginNone:
+		c.Status, c.Detail, c.Required = Fail, "not signed in", needed
+		c.Next = "gramux login --account " + id + ConfigArg(o.ConfigPath, o.Getenv)
+	default:
+		c.Status, c.Detail = Warn, st.State
+		c.Next = "gramux login --account " + id + ConfigArg(o.ConfigPath, o.Getenv)
+	}
+	return c
+}
+
+// accountState is what /admin/status says of an account.
+type accountState struct {
+	Account   string `json:"account"`
+	Connected bool   `json:"connected"`
+	LastError string `json:"last_error"`
+	Floods    int    `json:"flood_waits_last_hour"`
+	ChatList  string `json:"chat_list"`
+	Ended     *ended `json:"login_ended"`
+}
+
+type ended struct {
+	Reason  string    `json:"reason"`
+	Since   time.Time `json:"since"`
+	Message string    `json:"message"`
+	Action  string    `json:"action"`
+}
+
+// Line says what happened, when Gramux noticed, and Telegram's word for it.
+func (e *ended) Line() string {
+	return fmt.Sprintf("%s (%s, seen %s)", e.Message, e.Reason, e.Since.Local().Format("2006-01-02 15:04"))
+}
+
+func accountStates(ctx context.Context, base, token string, timeout time.Duration) []accountState {
+	var got struct {
+		Accounts []accountState `json:"accounts"`
+	}
+	if code, err := getJSON(ctx, base+"/admin/status", token, timeout, &got); err != nil || code != http.StatusOK {
+		return nil
+	}
+	return got.Accounts
 }
 
 func getJSON(ctx context.Context, u, token string, timeout time.Duration, v any) (int, error) {
@@ -586,7 +634,7 @@ func Summary(ctx context.Context, path string, timeout time.Duration, getenv fun
 	add("service    %s: running, storage %s", base, r.Detail)
 	seen := map[string]bool{}
 	for _, a := range cfg.AccountList {
-		if !a.IsBot() || seen[a.Tenant] {
+		if seen[a.Tenant] {
 			continue
 		}
 		_, token := OwnerToken(path, cfg.Tokens, func(t config.Token) bool { return t.Tenant == a.Tenant && slices.Contains(t.Accounts, a.ID) })
@@ -594,6 +642,13 @@ func Summary(ctx context.Context, path string, timeout time.Duration, getenv fun
 			continue
 		}
 		seen[a.Tenant] = true
+		for _, st := range accountStates(ctx, base, token, timeout) {
+			if st.Ended == nil {
+				continue
+			}
+			add("problem    %s/%s: %s", a.Tenant, st.Account, st.Ended.Line())
+			add("           → %s", st.Ended.Action)
+		}
 		for _, check := range botChecks(Options{ConfigPath: path, Getenv: getenv}, Bots(ctx, base, token, timeout)) {
 			add("%-10s %s/%s · %s", "bot", a.Tenant, strings.TrimPrefix(check.Name, "bot "), check.Detail)
 		}

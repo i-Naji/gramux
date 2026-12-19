@@ -247,6 +247,41 @@ func (s *Service) sendAlerts(ctx context.Context, a engine.Account, q *alertQueu
 	}
 }
 
+// loginEndedTries is how often the news of an ended login is tried: the owner
+// bot may still be connecting.
+const loginEndedTries = 8
+
+// LoginEnded tells the owner that Telegram ended an account's login. Agents
+// that need the account learn it when they call; the owner would not.
+func (s *Service) LoginEnded(e *engine.LoginEnded) {
+	a := e.Account
+	log := s.Log
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	log.Warn("login ended", "account", a.String(), "reason", e.Reason)
+	if _, has := s.OwnerBots[a.Tenant]; !has {
+		return
+	}
+	text := "Gramux can't use your account " + a.User + ": " + e.Message() + ".\n\n" + e.Advice() + "."
+	err := s.Work.Go("tell the owner of an ended login", func(ctx context.Context) {
+		id, pause := randomID(), 2*time.Second
+		for range loginEndedTries {
+			err := s.tellOwner(ctx, a.Tenant, text, id)
+			if err == nil || ctx.Err() != nil {
+				return
+			}
+			pause = max(pause, time.Duration(retryAfter(err))*time.Second)
+			log.Warn("the owner was not told of the ended login", "account", a.String(), "err", err, "retry_in", pause)
+			sleepCtx(ctx, pause)
+			pause = min(2*pause, 5*time.Minute)
+		}
+	})
+	if err != nil {
+		log.Warn("the owner was not told of the ended login", "account", a.String(), "err", err)
+	}
+}
+
 // tellOwner sends the owner of a tenant a message from the service itself,
 // through the tenant's owner bot. Its parts go out under id and the numbers
 // after it, so that it can be sent again.

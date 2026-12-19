@@ -24,6 +24,7 @@ import (
 	"github.com/i-Naji/gramux/internal/caps"
 	"github.com/i-Naji/gramux/internal/chats"
 	"github.com/i-Naji/gramux/internal/config"
+	"github.com/i-Naji/gramux/internal/diag"
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/engine/fake"
 	"github.com/i-Naji/gramux/internal/engine/gotd"
@@ -259,6 +260,8 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 		inst.live.Engine.OnConnect = meter.Connection
 		inst.live.OnUpdate = meter.Update
 		inst.live.OnCall = meter.Telegram
+		inst.live.OnEnded, inst.live.ConfigArg = svc.LoginEnded, inst.configArg()
+		meter.Ended = inst.live.Ended
 		meter.ChatList = inst.live.ChatListState
 	}
 	inst.mcp = mcpapi.New(svc)
@@ -271,6 +274,14 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 		inst.handler = mux
 	}
 	return inst, nil
+}
+
+// configArg names the configuration for a command, unless it is the default.
+func (i *instance) configArg() string {
+	if i.file == "" {
+		return ""
+	}
+	return diag.ConfigArg(i.file, nil)
 }
 
 func mayResearch(t config.Token) bool { return slices.Contains(t.Scopes, policy.ScopeResearch) }

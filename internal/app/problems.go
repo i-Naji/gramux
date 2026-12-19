@@ -175,6 +175,7 @@ func Explain(err error) Problem {
 	var refused *engine.Refusal
 	var flood engine.FloodWait
 	var other *engine.OtherUser
+	var ended *engine.LoginEnded
 	var part *PartlySent
 	var unlisted *notListed
 	switch {
@@ -189,6 +190,18 @@ func Explain(err error) Problem {
 		}
 	case errors.As(err, &other):
 		p.Action = "do not retry: this is for the owner, who can sign in as the user it was. " + other.Advice()
+	case errors.As(err, &ended):
+		mine := *ended
+		mine.ConfigArg = "" // where the configuration is, is not the agent's to know
+		p.Message = ended.Message()
+		p.Action = "do not retry: only the owner can settle this. Tell them: " + mine.Advice()
+		if ended.Reason != engine.NeverSignedIn {
+			p.Telegram = ended.Reason
+		}
+	case errors.As(err, &refused) && errors.Is(err, engine.ErrNotAuthorized):
+		// The call that learned of it; the next one also names the account.
+		e := engine.LoginEnded{Reason: refused.Reason}
+		p.Message, p.Action = e.Message(), "do not retry: only the owner can settle this. "+e.Advice()
 	case errors.Is(err, engine.ErrReserved):
 		p.Message = "that belongs to the approval of writes: the chat with one of the service's own bots, or a card in Saved Messages and what is there while it waits. Only the owner acts there"
 		p.Action = "do not retry, and do not look for another way; notify_owner and ask_owner reach the owner"

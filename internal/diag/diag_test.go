@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/configfile"
+	"github.com/i-Naji/gramux/internal/private"
 )
 
 func TestBotConnectionAndPairing(t *testing.T) {
@@ -81,5 +83,55 @@ func TestHintsLeaveOutTheDefaultConfiguration(t *testing.T) {
 	}
 	if got := ConfigArg("/other dir/live.json", env); got != " --config "+configfile.Quote("/other dir/live.json") {
 		t.Errorf("other path: %q", got)
+	}
+}
+
+// An ended login fails the report of an agent that works on the account, with
+// what to do about it.
+func TestDoctorNamesAnEndedLogin(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/admin/accounts":
+			_, _ = w.Write([]byte(`{"accounts":["main","spare"]}`))
+		case "/admin/status":
+			_, _ = w.Write([]byte(`{"accounts":[
+				{"account":"main","login_ended":{"reason":"USER_DEACTIVATED","since":"2026-12-22T01:00:00Z","message":"it was deleted","action":"remove it"}},
+				{"account":"spare","login_ended":{"reason":"SESSION_REVOKED","since":"2026-12-22T01:00:00Z","message":"it was ended","action":"sign in"}}]}`))
+		case "/admin/accounts/main/login":
+			_, _ = w.Write([]byte(`{"state":"failed","reason":"it was deleted. remove it"}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer srv.Close()
+	path := filepath.Join(t.TempDir(), "config.json")
+	file, err := configfile.TokenPath(path, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := private.MkdirAll(filepath.Dir(file)); err != nil {
+		t.Fatal(err)
+	}
+	if err := private.Write(file, []byte("gmx_x")); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{
+		AccountList: []config.Account{{Tenant: "home", ID: "main"}, {Tenant: "home", ID: "spare"}},
+		Tokens:      []config.Token{{Name: "owner", Tenant: "home", SHA256: config.Hash("gmx_x"), Accounts: []string{"main", "spare"}, Scopes: []string{"accounts"}}},
+	}
+	agent := config.Token{Name: "helper", Tenant: "home", Accounts: []string{"main"}}
+	got := map[string]Check{}
+	for _, c := range accountChecks(context.Background(), Options{ConfigPath: path, LoginState: true, Timeout: time.Second}, cfg, srv.URL, agent) {
+		got[c.Name] = c
+	}
+	seen := time.Date(2026, 12, 22, 1, 0, 0, 0, time.UTC).Local().Format("2006-01-02 15:04")
+	if c := got["status main"]; c.Status != Fail || !c.Required || !strings.Contains(c.Detail, "it was deleted (USER_DEACTIVATED, seen "+seen+")") || c.Next != "remove it" {
+		t.Errorf("the agent's account: %+v", c)
+	}
+	if c := got["status spare"]; c.Status != Fail || c.Required {
+		t.Errorf("another account: %+v", c)
+	}
+	if c := got["login main"]; c.Status != Fail || !c.Required || !strings.Contains(c.Detail, "deleted") {
+		t.Errorf("its login: %+v", c)
 	}
 }

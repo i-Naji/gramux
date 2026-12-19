@@ -53,6 +53,11 @@ type Live struct {
 	// of the request, never its content. Either may be nil.
 	OnUpdate func(a engine.Account)
 	OnCall   func(a engine.Account, method string, flood bool)
+	// OnEnded is called once when Telegram ends an account's login, until the
+	// account is signed in again. It must not block. It may be nil.
+	OnEnded func(e *engine.LoginEnded)
+	// ConfigArg goes with the commands that the owner is told to run.
+	ConfigArg string
 
 	AppID   int
 	AppHash string
@@ -119,8 +124,10 @@ type liveAccount struct {
 	scanned chan struct{} // latch: Telegram said the code was accepted
 	wake    chan struct{} // latch: someone wants the account connected
 
-	mu      sync.Mutex
-	revoked bool
+	mu     sync.Mutex
+	ended  endedState
+	key    []byte    // the key of the borrowed authorization used last
+	looked time.Time // when that was last compared with its source
 	// refused is why the last connection was not the account's, for those who
 	// want the account. A login that was refused is told once: the next one
 	// may be someone else's.
@@ -255,6 +262,9 @@ func (s *liveAccount) retry(settled bool) {
 	if settled || !s.refusedOnce {
 		s.refused, s.refusedOnce = nil, false
 	}
+	if settled {
+		s.ended = endedState{n: s.ended.n}
+	}
 }
 
 // refusal is why the account is refused, if it is.
@@ -297,7 +307,7 @@ func (l *Live) drop(ctx context.Context, a engine.Account, c Conn) {
 func (l *Live) serveUser(ctx context.Context, a engine.Account, c Conn) error {
 	s := l.account(a, true)
 	s.retry(false)
-	st, err := c.Status(ctx)
+	st, reason, err := statusOf(ctx, c)
 	if err != nil {
 		return classify(err)
 	}
@@ -328,7 +338,7 @@ func (l *Live) serveUser(ctx context.Context, a engine.Account, c Conn) error {
 	user, light := st.User, l.Light[a]
 	if light && !st.Authorized {
 		// Only the app the authorization belongs to can sign in again.
-		return fmt.Errorf("%w: the authorization %s shares has ended", engine.ErrNotAuthorized, a)
+		return l.ended(ctx, a, reason)
 	}
 	if st.Authorized {
 		if user == nil {
@@ -341,6 +351,7 @@ func (l *Live) serveUser(ctx context.Context, a engine.Account, c Conn) error {
 		login.st = engine.LoginState{State: engine.LoginDone}
 	} else {
 		user = nil
+		l.ended(ctx, a, reason)
 		// A notice left over from an earlier connection is not for this one.
 		select {
 		case <-s.scanned:
@@ -417,7 +428,7 @@ func (l *Live) serveUser(ctx context.Context, a engine.Account, c Conn) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case lost := <-revoked:
-			return fmt.Errorf("Telegram ended the session of %s: %w", a, classify(lost))
+			return l.lost(ctx, a, lost)
 		}
 	}
 	loop, err := client.StartUpdates(ctx, RunOptions{})
@@ -436,7 +447,7 @@ func (l *Live) serveUser(ctx context.Context, a engine.Account, c Conn) error {
 	case <-ctx.Done():
 		err = ctx.Err()
 	case lost := <-revoked:
-		err = fmt.Errorf("Telegram ended the session of %s: %w", a, classify(lost))
+		err = l.lost(ctx, a, lost)
 	case err = <-ended:
 		if err == nil {
 			err = errors.New("gotd: the update loop ended")
@@ -451,6 +462,12 @@ func (l *Live) serveUser(ctx context.Context, a engine.Account, c Conn) error {
 		l.log().Warn("update loop stopped with an error", "account", a.String(), "err", stopErr)
 	}
 	return err
+}
+
+// lost is the end of a connection whose authorization Telegram ended.
+func (l *Live) lost(ctx context.Context, a engine.Account, err error) error {
+	reason, _ := authLost(err)
+	return l.ended(ctx, a, reason)
 }
 
 // session returns the login of the account's current connection.
@@ -472,6 +489,8 @@ func (l *Live) wakeUp(ctx context.Context, a engine.Account) (*Login, error) {
 	if l.onDemand(a) {
 		l.Engine.Usage.Use(ctx, a)
 	}
+	seen, stop := l.Engine.Hub.Subscribe(ConnectKey(a))
+	defer stop()
 	login, err := l.session(a)
 	if err != nil {
 		return nil, err
@@ -484,12 +503,18 @@ func (l *Live) wakeUp(ctx context.Context, a engine.Account) (*Login, error) {
 	if login != nil || !l.onDemand(a) {
 		return login, nil
 	}
+	// A light account is signed in elsewhere, so there is no login to wait for.
+	e, n := l.stands(a)
+	if e != nil && l.Light[a] {
+		return nil, e
+	}
 	l.signal(a)
 	deadline := time.Now().Add(l.connectWait())
-	seen, stop := l.Engine.Hub.Subscribe(ConnectKey(a))
-	defer stop()
 	for login == nil && time.Now().Before(deadline) {
 		if err := s.refusal(); err != nil {
+			return nil, err
+		}
+		if err := s.again(n); err != nil && l.Light[a] {
 			return nil, err
 		}
 		var werr error
@@ -528,6 +553,10 @@ func (l *Live) LoginStatus(ctx context.Context, a engine.Account) (engine.LoginS
 		return l.botLogin(ctx, a, false)
 	}
 	login, err := l.wakeUp(ctx, a)
+	var ended *engine.LoginEnded
+	if errors.As(err, &ended) {
+		return engine.LoginState{State: engine.LoginFailed, Reason: ended.Message() + ". " + ended.Advice()}, nil
+	}
 	if err != nil || login == nil {
 		return connecting, err
 	}
@@ -565,7 +594,12 @@ type liveConn struct {
 func (c liveConn) API() *tg.Client { return c.c.API() }
 func (c liveConn) QR() qrlogin.QR  { return c.c.QR() }
 func (c liveConn) Status(ctx context.Context) (*auth.Status, error) {
-	return c.c.Auth().Status(ctx)
+	// Not Auth().Status, which leaves out why there is no authorization.
+	me, err := c.c.Self(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &auth.Status{Authorized: true, User: me}, nil
 }
 func (c liveConn) Password(ctx context.Context, password string) (*tg.AuthAuthorization, error) {
 	return c.c.Auth().Password(ctx, password)
@@ -618,24 +652,31 @@ func (l *Live) Demand(ctx context.Context, a engine.Account) error {
 	if !l.onDemand(a) {
 		state.mu.Lock()
 		defer state.mu.Unlock()
-		if state.refused != nil {
+		switch {
+		case state.refused != nil:
 			return state.refused
+		case state.ended.err != nil:
+			return state.ended.err
 		}
 		return fmt.Errorf("%w: %s has no live client", engine.ErrNotAuthorized, a)
 	}
-	l.signal(a)
-	deadline := time.Now().Add(l.connectWait())
+	e, n := l.stands(a)
+	if e != nil {
+		return e
+	}
 	seen, stop := l.Engine.Hub.Subscribe(ConnectKey(a))
 	defer stop()
+	l.signal(a)
+	deadline := time.Now().Add(l.connectWait())
 	for !l.Engine.Connected(a) {
 		state.mu.Lock()
-		revoked, refused := state.revoked, state.refused
+		refused := state.refused
 		state.mu.Unlock()
 		if refused != nil {
 			return refused
 		}
-		if revoked {
-			return engine.ErrNotAuthorized
+		if err := state.again(n); err != nil {
+			return err
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("%w: %s did not connect within %v", engine.ErrNotAuthorized, a, l.connectWait())
@@ -706,12 +747,19 @@ func (l *Live) Keep(ctx context.Context, a engine.Account, dial func(ctx context
 		default:
 		}
 		l.log().Warn("connection ended", "account", a.String(), "err", err)
-		if l.Light[a] && errors.Is(err, engine.ErrNotAuthorized) {
-			s.mu.Lock()
-			s.revoked = true
-			s.mu.Unlock()
-			s.woke()
-			return
+		if l.noteEnd(ctx, a, err) && l.Light[a] {
+			// Another connection would get the same answer. Who asks again
+			// after a while, or with a new login, wakes it. A signal can be left
+			// over from before.
+			for e, _ := l.stands(a); e != nil; e, _ = l.stands(a) {
+				select {
+				case <-ctx.Done():
+					return
+				case <-s.wake:
+				}
+			}
+			pause = time.Second
+			continue
 		}
 		if time.Since(began) > time.Minute {
 			pause = time.Second
@@ -777,7 +825,21 @@ func (l *Live) wanted(a engine.Account) bool {
 // session file, or a source used in place.
 func (l *Live) storage(ctx context.Context, a engine.Account) (session.Storage, error) {
 	if src, ok := l.Sources[a]; ok {
-		return src.Storage(ctx)
+		data, err := src.Data()
+		if err != nil {
+			err = fmt.Errorf("%w: %w", engine.ErrNotAuthorized, err)
+			s := l.account(a, true)
+			s.mu.Lock()
+			s.refused = err // until a connection gets further than this
+			s.mu.Unlock()
+			s.woke()
+			return nil, err
+		}
+		s := l.account(a, true)
+		s.mu.Lock()
+		s.key = data.AuthKeyID
+		s.mu.Unlock()
+		return memory(ctx, data)
 	}
 	return &sessionFile{file: session.FileStorage{Path: l.SessionPath(a)}}, nil
 }
