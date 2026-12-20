@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -81,7 +82,10 @@ func TestAnAccessCommandTakesEffectAtOnce(t *testing.T) {
 		}
 	}
 	third := w.secret("reader")
-	out = w.must("access", "revoke", "reader", "--config", w.cfg)
+	out, err = w.run("access", "revoke", "reader", "--config", w.cfg)
+	if !errors.Is(err, errQuiet) {
+		t.Errorf("a revocation that the service does not know of: %v", err)
+	}
 	if contains(t, out, "still", "Restart gramux serve"); strings.Contains(out, "takes effect now") || w.answers(third) != 200 {
 		t.Errorf("without a reload:\n%s", out)
 	}

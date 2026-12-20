@@ -2,10 +2,12 @@ package gotd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
 
+	"github.com/gotd/td/telegram/auth"
 	"github.com/gotd/td/telegram/auth/qrlogin"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
@@ -139,7 +141,7 @@ func (l *Login) Password(ctx context.Context, password string) (engine.LoginStat
 	}
 	a, err := l.CheckPassword(ctx, password)
 	switch {
-	case tgerr.Is(err, "PASSWORD_HASH_INVALID"):
+	case errors.Is(err, auth.ErrPasswordInvalid):
 		l.st = engine.LoginState{State: engine.LoginPassword, Reason: "password_invalid"}
 		return l.st, nil
 	case err != nil:

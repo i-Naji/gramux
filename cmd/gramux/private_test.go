@@ -39,3 +39,11 @@ func TestASessionFileThatOthersCanReadIsRefused(t *testing.T) {
 		}
 	}
 }
+
+func TestAQRLoginIsNotLight(t *testing.T) {
+	path, _ := writeConfig(t, config.EngineGotd)
+	err := run(context.Background(), []string{"account", "add", "x", "--qr", "--mode", "light", "--config", path}, &bytes.Buffer{}, func(string) string { return "" })
+	if err == nil || !strings.Contains(err.Error(), "normal mode") {
+		t.Errorf("a QR login in light mode: %v", err)
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gotd/td/bin"
+	"github.com/gotd/td/telegram/auth"
 	"github.com/gotd/td/telegram/auth/qrlogin"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
@@ -73,7 +74,7 @@ func newLogin(t *testing.T) *loginRig {
 		Now: clock,
 		CheckPassword: func(_ context.Context, password string) (*tg.AuthAuthorization, error) {
 			if password != "correct horse" {
-				return nil, tgerr.New(400, "PASSWORD_HASH_INVALID")
+				return nil, auth.ErrPasswordInvalid // as gotd says it
 			}
 			r.srv.mu.Lock()
 			r.srv.passwordOK = true

@@ -276,7 +276,9 @@ func (c *cli) accessAdd(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		c.takeEffect(ctx, file, doc.Listen(), anyOwner(file, tokens))
+		if !c.takeEffect(ctx, file, doc.Listen(), anyOwner(file, tokens)) && got.State != "new" {
+			return errQuiet // what it had, or its old token, still works there
+		}
 	}
 	return nil
 }
@@ -366,6 +368,8 @@ func (c *cli) revoked(ctx context.Context, doc *configfile.Doc, name, owner stri
 		fmt.Fprintf(c.out, "Previous configuration saved as %s.\n", res.Backup)
 	}
 	fmt.Fprintln(c.out, "Client registrations that used it stay until you remove them: gramux mcp remove CLIENT.")
-	c.takeEffect(ctx, file, doc.Listen(), owner)
+	if !c.takeEffect(ctx, file, doc.Listen(), owner) && fileErr == nil {
+		return errQuiet // it still works at the service
+	}
 	return fileErr
 }

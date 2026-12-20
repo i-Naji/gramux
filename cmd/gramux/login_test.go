@@ -187,3 +187,23 @@ func TestALoginAsAnotherUserSaysHowToGiveTheAccountAway(t *testing.T) {
 		t.Errorf("login: %v", err)
 	}
 }
+
+// The owner's token and passwords go to no address that others can listen to,
+// and the token of a configuration only to its own service.
+func TestTheLoginCommandGuardsItsToken(t *testing.T) {
+	path, _ := writeConfig(t, config.EngineFixture)
+	for address, want := range map[string]string{
+		"http://192.0.2.7:8787": "unencrypted",
+		"http://example.com":    "unencrypted",
+		"example.com":           "not an address",
+		"ftp://127.0.0.1":       "not an address",
+		"https://example.com":   "needs an owner token",
+		"http://127.0.0.1:1":    "needs an owner token",
+		"http://localhost:1":    "needs an owner token",
+	} {
+		err := run(t.Context(), []string{"login", "--config", path, "--account", "U1", "--url", address}, &bytes.Buffer{}, func(string) string { return "" })
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", address, err, want)
+		}
+	}
+}

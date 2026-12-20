@@ -85,6 +85,9 @@ func (f authFlags) account(tenant, id string) (config.Account, error) {
 	if f.mode != "" && f.mode != "light" && f.mode != "normal" {
 		return a, fmt.Errorf("--mode %q: light or normal", f.mode)
 	}
+	if f.qr && f.mode == "light" {
+		return a, errors.New("a QR login is made in normal mode: leave out --mode light. Once it is signed in, \"mode\": \"light\" can be set in the configuration")
+	}
 	if f.tdata == "" && (f.passcode != "" || f.tdataAccount != 0) {
 		return a, errors.New("--passcode-file and --tdata-account go with --tdata")
 	}

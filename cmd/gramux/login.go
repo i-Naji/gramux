@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -214,10 +216,23 @@ func askPassword(out io.Writer) func() (string, error) {
 	}
 }
 
+// safeURL refuses an address to which the owner's token and passwords would go
+// unencrypted over a network.
+func safeURL(address string) error {
+	u, err := url.Parse(address)
+	if err != nil || u.Host == "" || u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("--url %q is not an address such as http://127.0.0.1:8787", address)
+	}
+	if ip := net.ParseIP(u.Hostname()); u.Scheme == "https" || u.Hostname() == "localhost" || ip != nil && ip.IsLoopback() {
+		return nil
+	}
+	return fmt.Errorf("--url %s: your token and password would cross the network unencrypted. Use https, or run login on the computer that runs Gramux", address)
+}
+
 func (c *cli) loginCmd(ctx context.Context, args []string) error {
 	fs := c.flags("login", c.out)
 	path := fs.String("config", "", "configuration file; supplies the address and the owner token file")
-	url := fs.String("url", "", "address of the running service (default from the configuration, else http://127.0.0.1:8787)")
+	address := fs.String("url", "", "address of the running service (default from the configuration, else http://127.0.0.1:8787)")
 	account := fs.String("account", "", "account id, as in the configuration")
 	tokenFile := fs.String("token-file", "", "file holding a token with the accounts scope")
 	repair := fs.Bool("repair", false, "bot accounts: forget the paired owner and pair again")
@@ -231,16 +246,23 @@ func (c *cli) loginCmd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	base := *url
+	base := *address
+	if base != "" {
+		if err := safeURL(base); err != nil {
+			return err
+		}
+	}
 	var configArg string
 	// The configuration supplies what was not given.
 	if file, err := c.configPath(*path); err == nil {
 		if cfg, err := config.Load(file); err == nil {
 			configArg = diag.ConfigArg(file, c.getenv)
+			own := diag.BaseURL(cfg.Listen)
 			if base == "" {
-				base = diag.BaseURL(cfg.Listen)
+				base = own
 			}
-			if token == "" {
+			// The token of this configuration goes to its own service only.
+			if token == "" && strings.TrimRight(base, "/") == own {
 				token = ownerToken(file, cfg, *account)
 			}
 		} else if *path != "" {
@@ -251,7 +273,7 @@ func (c *cli) loginCmd(ctx context.Context, args []string) error {
 		base = "http://127.0.0.1:8787"
 	}
 	if token == "" {
-		return errors.New("login needs an owner token: --token-file FILE, GRAMUX_TOKEN, or an owner token file from gramux setup")
+		return errors.New("login needs an owner token: --token-file FILE, GRAMUX_TOKEN, or an owner token file from gramux setup, which is used only for the address in the configuration")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()

@@ -783,11 +783,7 @@ func (c *cli) nextSteps(ctx context.Context, s *setup, changed, running bool) {
 		}
 	}
 	step("check everything: gramux doctor%s --access %s", cfgArg, agent)
-	if len(s.regs) == 0 {
-		step("connect Claude Code (or codex, cursor or manual): gramux mcp add claude --access %s%s", agent, cfgArg)
-	} else {
-		step("%s", s.firstPrompt(cfgArg))
-	}
+	step("%s", s.firstPrompt(cfgArg)) // or how to connect a client, without one
 	if running && !changed {
 		fmt.Fprintln(c.out, "\nThe service is running; checking it now:")
 		checks := diag.Doctor(ctx, diag.Options{ConfigPath: s.file, Access: agent, Getenv: c.getenv})
@@ -806,7 +802,7 @@ func sessionSaved(s *setup, a config.Account) bool {
 
 func (s *setup) firstPrompt(configArg string) string {
 	if len(s.regs) == 0 {
-		return "In a second terminal, connect Claude Code (or codex, cursor or manual): gramux mcp add claude --access " + s.outcomes[0].Token.Name + configArg
+		return "Connect Claude Code (or codex, cursor or manual): gramux mcp add claude --access " + s.outcomes[0].Token.Name + configArg
 	}
 	prefix := "Open a new agent session and ask "
 	switch {
