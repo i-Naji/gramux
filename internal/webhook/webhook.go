@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 	"github.com/i-Naji/gramux/internal/recovery"
 )
 
@@ -32,20 +33,14 @@ type Hook struct {
 	URL     string
 	Secret  []byte
 	Account engine.Account
-	// Chats are the chats whose changes are posted; "*" is every chat.
+	// Chats are the chats whose changes are posted; "*" is every chat but the one
+	// with login codes, as policy.Takes has it.
 	Chats []string
 	// Kinds are the kinds of change posted; none is every kind.
 	Kinds []string
 }
 
-func (h Hook) keeps(chat string) bool {
-	for _, c := range h.Chats {
-		if c == "*" || c == chat {
-			return true
-		}
-	}
-	return false
-}
+func (h Hook) keeps(chat string) bool { return policy.Takes(h.Chats, chat) }
 
 func (h Hook) wants(c engine.Change) bool {
 	if c.Kind == engine.ChangeGap && c.Chat == "" {

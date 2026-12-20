@@ -5,6 +5,7 @@
 - When Telegram ends a login, Gramux remembers why: signed out, used in two places, deleted, banned. Agents get the reason at once instead of waiting 30 seconds, `gramux status` and `gramux doctor` show it with what to do, and your owner bot tells you once. An account that uses Telegram Desktop's login or a session file in place takes up a new login by itself, without a restart.
 - `gramux import --session-file` also takes the `.session` files of Telethon and Pyrogram, not only session strings.
 - A session or passcode file that others can read is refused by setup, `account add` and `import`, as bot token files are. `serve` and `doctor` only warn about one that is already in use.
+- Telegram's own chat (`user:777000`), where login codes arrive, is no longer part of every chat or of a folder, for accesses, alerts and webhooks. Who reads such a code can take the account over. To open it, name it itself.
 - `gramux access revoke` and `access add --replace-access` fail when a running service could not be told, since the old access still works there until it restarts.
 - `gramux login` sends the owner's token and your two-step password only to this computer or over https, and the token from the configuration only to that configuration's own service. A wrong two-step password is asked for again instead of ending in an error.
 - `--qr --mode light` is refused: such an account could never sign in.

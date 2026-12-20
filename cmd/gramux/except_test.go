@@ -13,7 +13,7 @@ func TestEveryChatExceptSomeFromTheCommandLine(t *testing.T) {
 	at := func(args ...string) []string { return append(args, "--config", w.cfg) }
 
 	out := w.must(at("access", "add", "helper", "--account", "U1", "--profile", "reply", "--all-chats", "--send-to-all", "--except", "user:1,@Bob_1", "--send-except", "user:3")...)
-	contains(t, out, "reads every chat except user:1, @Bob_1", "sends to every chat except user:1, @Bob_1, user:3", "login codes", "--approve send")
+	contains(t, out, "reads every chat except user:1, @Bob_1", "sends to every chat except user:1, @Bob_1, user:3", "login codes arrive there", "--approve send")
 	tok := w.token("helper")
 	if !slices.Equal(tok.ReadChats, []string{"*"}) || !slices.Equal(tok.SendTo, []string{"*"}) || !slices.Equal(tok.ReadExcept, []string{"user:1", "@Bob_1"}) {
 		t.Fatalf("%+v", tok)
@@ -52,8 +52,7 @@ func TestSetupAsksForTheExceptionsToEveryChat(t *testing.T) {
 	if !slices.Equal(tok.ReadChats, []string{"*"}) || !slices.Equal(tok.SendTo, []string{"*"}) || !slices.Equal(tok.ReadExcept, []string{"user:1"}) || !slices.Equal(tok.SendExcept, []string{"user:1"}) {
 		t.Fatalf("%+v\n%s", tok, out)
 	}
-	// Telegram's own chat is the exception offered.
-	contains(t, out.String(), "Chats it must never read", "["+telegramService+"]")
+	contains(t, out.String(), "Chats it must never read")
 }
 
 // An ungrant that the service missed takes effect when it is given again.

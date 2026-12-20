@@ -145,7 +145,7 @@ func (c *cli) askAccess(af *accessFlags, p *prompter, fixture bool) error {
 			}
 			af.allChats, af.chats = true, ""
 			if af.except == "" && af.readExcept == "" {
-				af.readExcept, err = askExcept(p, "Chats it must never read", telegramService)
+				af.readExcept, err = askExcept(p, "Chats it must never read", "")
 			}
 			return err
 		}

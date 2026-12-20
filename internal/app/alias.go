@@ -142,6 +142,16 @@ func (s *Service) chatsOf(a engine.Account, list []string) (chats []string, all 
 	return chats, all
 }
 
+// allowed is a list of what is allowed with its names replaced. The chat with
+// login codes is only in it when it is named itself, not through a folder.
+func (s *Service) allowed(a engine.Account, list []string) []string {
+	chats, _ := s.chatsOf(a, list)
+	if slices.Contains(list, policy.LoginCodes) {
+		return chats
+	}
+	return slices.DeleteFunc(chats, func(c string) bool { return c == policy.LoginCodes })
+}
+
 // withAliases is the grant with each alias on its lists replaced by the
 // chat it resolved to for the account. An alias not resolved yet matches no
 // chat. On the list of chats where writes wait it may be any chat, so there
@@ -151,8 +161,7 @@ func (s *Service) withAliases(g policy.Grant, a engine.Account) policy.Grant {
 		return g
 	}
 	var all bool
-	g.ReadChats, _ = s.chatsOf(a, g.ReadChats)
-	g.SendTo, _ = s.chatsOf(a, g.SendTo)
+	g.ReadChats, g.SendTo = s.allowed(a, g.ReadChats), s.allowed(a, g.SendTo)
 	if g.ApproveChats, all = s.chatsOf(a, g.ApproveChats); !all {
 		g.ApproveChats = nil
 	}

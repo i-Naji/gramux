@@ -182,7 +182,17 @@ func (g Grant) Readable(chat string) bool { return reaches(g.ReadChats, g.ReadEx
 // reaches reports whether a list takes a chat in and its exceptions do not
 // take it out again.
 func reaches(list, except []string, chat string) bool {
-	return (slices.Contains(list, Every) || slices.Contains(list, chat)) && !slices.Contains(except, chat)
+	return Takes(list, chat) && !slices.Contains(except, chat)
+}
+
+// LoginCodes is Telegram's own chat, in which it sends the codes that sign in
+// to the account. Who reads one can take the account over, so nothing that
+// stands for many chats takes it in: it has to be named itself.
+const LoginCodes = "user:777000"
+
+// Takes reports whether a list of chats, with its names resolved, takes one in.
+func Takes(list []string, chat string) bool {
+	return slices.Contains(list, chat) || chat != LoginCodes && slices.Contains(list, Every)
 }
 
 // Every, on a list of chats, stands for all of them, also later ones.

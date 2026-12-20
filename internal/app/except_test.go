@@ -235,3 +235,19 @@ func TestAnExceptionByNameDoesNotOutliveItsAnswer(t *testing.T) {
 		t.Errorf("after a day without an answer: %v", err)
 	}
 }
+
+// A folder of the owner's can hold Telegram's own chat, and an agent may be the
+// one that sorts chats into folders. That does not open the login codes.
+func TestAFolderDoesNotOpenLoginCodes(t *testing.T) {
+	w := sendWorld(t)
+	w.eng.FolderList = []engine.Folder{{ID: 2, Title: "Work", Include: []string{"user:501", policy.LoginCodes}}}
+	g := everyone()
+	g.ReadChats = []string{"folder:Work"}
+	w.svc.ResolveLists(ctx, g, "U1")
+	if _, err := w.svc.ChatRead(ctx, g, "U1", "user:501", app.HistoryQuery{}); err != nil {
+		t.Errorf("a chat of the folder: %v", err)
+	}
+	if _, err := w.svc.ChatRead(ctx, g, "U1", policy.LoginCodes, app.HistoryQuery{}); !errors.Is(err, policy.ErrForbidden) {
+		t.Errorf("the login codes: %v", err)
+	}
+}

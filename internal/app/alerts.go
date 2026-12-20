@@ -11,11 +11,12 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 	"github.com/i-Naji/gramux/internal/recovery"
 )
 
-// AlertRule is an owner's rule: a new message from someone else in Chats
-// ("*" for any) that comes from one of From, holds one of Keywords, or
+// AlertRule is an owner's rule: a new message from someone else in Chats, as
+// policy.Takes has it, that comes from one of From, holds one of Keywords, or
 // mentions the account is pushed to the owner through the owner bot. With
 // none of From, Keywords and Mentions every new message in Chats is.
 type AlertRule struct {
@@ -29,7 +30,7 @@ type AlertRule struct {
 
 // match says why a message matches the rule, or "".
 func (r AlertRule) match(chat string, m engine.ChatMessage) string {
-	if m.Out || !slices.Contains(r.Chats, "*") && !slices.Contains(r.Chats, chat) {
+	if m.Out || !policy.Takes(r.Chats, chat) {
 		return ""
 	}
 	if len(r.From) == 0 && len(r.Keywords) == 0 && !r.Mentions {
@@ -75,7 +76,7 @@ func (s *Service) alertLoop(ctx context.Context, a engine.Account, rules []Alert
 	}
 	keep := func(chat string) bool {
 		for _, r := range rules {
-			if slices.Contains(r.Chats, "*") || slices.Contains(r.Chats, chat) {
+			if policy.Takes(r.Chats, chat) {
 				return true
 			}
 		}

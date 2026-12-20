@@ -174,14 +174,11 @@ func (c *cli) accessGrant(ctx context.Context, verb string, args []string) error
 	return nil
 }
 
-// telegramService is the chat in which Telegram sends login codes.
-const telegramService = "user:777000"
-
 // warnEvery says what an access to every chat takes in that its owner may not
 // think of.
 func warnEvery(w io.Writer, t config.Token) {
-	if slices.Contains(t.ReadChats, policy.Every) && !slices.Contains(t.ReadExcept, telegramService) {
-		fmt.Fprintf(w, "Every chat includes Telegram's own, %s, where login codes arrive. To keep it out: --except %s.\n", telegramService, telegramService)
+	if slices.Contains(t.ReadChats, policy.Every) && !slices.Contains(t.ReadChats, policy.LoginCodes) {
+		fmt.Fprintf(w, "Telegram's own chat, %s, stays closed: login codes arrive there. Only naming it opens it.\n", policy.LoginCodes)
 	}
 	if slices.Contains(t.SendTo, policy.Every) && !slices.Contains(t.Approve, policy.ClassSend) {
 		fmt.Fprintln(w, "It can write to anyone as this account without asking you. --approve send makes each message wait for your approval.")

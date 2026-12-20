@@ -39,7 +39,7 @@ Name chats and the agent reaches only those. Or start from every chat, also late
 # Nothing except these
 gramux access add helper --account main --profile reply --chats user:123,folder:Work --send-to user:123
 # Everything except these
-gramux access add helper --account main --profile reply --all-chats --send-to-all --except user:777000,@boss,folder:Private
+gramux access add helper --account main --profile reply --all-chats --send-to-all --except @boss,folder:Private
 ```
 
 | Option | What it does |
@@ -52,7 +52,7 @@ gramux access add helper --account main --profile reply --all-chats --send-to-al
 An exception always wins, also over a chat you name or a folder that holds it. Exceptions take the same names as above.
 
 - If Gramux can't tell what an exception stands for, such as a username that is gone or a folder that takes in contacts, it can't rule out any chat, so that list allows nothing until it can. The agent's `access` tool shows this as `blocks_all_on`. IDs never have this problem.
-- `user:777000` is Telegram's own chat, where login codes arrive. Keep it out when an agent may read every chat; `gramux setup` suggests it.
+- `user:777000` is Telegram's own chat, where login codes arrive. Every chat and folders leave it out. It opens only if you name it itself.
 - An exception covers a chat, not a person: what they write in a group that the agent reads is still there. An agent that may see the chat list also still sees the names of excepted chats.
 - A group that Telegram turns into a supergroup gets a new ID. Use its `@name` or a folder, or add the new ID.
 - Bots are a separate list, `--bots`, that exceptions don't change. So are research channels, `--sources`, but there an exception by the channel's `@name` holds too; one by its ID doesn't.
@@ -76,7 +76,7 @@ To add or take away one thing, and keep the rest as it is, including an expiry a
 ```sh
 gramux access grant helper --chats user:456 --send-to me --allow-files
 gramux access ungrant helper --chats user:123 --files
-gramux access grant helper --all-chats --except user:777000
+gramux access grant helper --all-chats --except @boss
 ```
 
 If the agent may read every chat or a folder, `ungrant --chats user:123` makes that chat an exception, and `grant --chats user:123` ends the exception.
