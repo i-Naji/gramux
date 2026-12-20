@@ -367,23 +367,31 @@ func (c *cli) setupNewLiveAccount(s *setup, p *prompter, required bool) error {
 			return err
 		}
 		auth.tdataAccount, _ = strconv.Atoi(n)
-		if auth.passcode, err = p.ask("File holding Telegram Desktop's local passcode (empty if none)", ""); err != nil {
+		if auth.passcode, err = p.askValid("File holding Telegram Desktop's local passcode (empty if none)", "", func(v string) error {
+			if v == "" {
+				return nil
+			}
+			fp, err := absPath(v)
+			if err != nil {
+				return err
+			}
+			return refuseOpen("the file", fp)
+		}); err != nil {
 			return err
 		}
+		fmt.Fprintln(c.out, sharedLogin)
 	case 2:
 		if auth.sessionStr, err = p.askValid("Path of the session string file", "", func(v string) error {
 			fp, err := absPath(v)
 			if err != nil {
 				return err
 			}
-			if fi, err := os.Stat(fp); err != nil || !fi.Mode().IsRegular() {
-				return fmt.Errorf("%s is not a file", fp)
-			}
-			return nil
+			_, err = authFlags{sessionStr: fp}.account(tenant, id)
+			return err
 		}); err != nil {
 			return err
 		}
-		fmt.Fprintln(c.out, "Using a session in place shares it with the app it came from; if both connect at once Telegram may end it.")
+		fmt.Fprintln(c.out, sharedLogin)
 	case 3:
 		fmt.Fprintln(c.out, "Save the token from @BotFather in a file that only you can read. Gramux reads it when it connects.")
 		if auth.botToken, err = p.askValid("Path of the bot token file", "", func(v string) error {
@@ -401,6 +409,9 @@ func (c *cli) setupNewLiveAccount(s *setup, p *prompter, required bool) error {
 	s.newAccount = &a
 	return s.doc.AddAccount(a)
 }
+
+// sharedLogin is what to know before a login is borrowed from another app.
+const sharedLogin = "This shares one login with the app it came from. If both connect at once, Telegram may end it for both. A QR login of its own avoids that."
 
 // setupAPICreds saves the Telegram API ID in the configuration and the hash in
 // a private file beside it, so that gramux serve and the background service

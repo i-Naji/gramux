@@ -3,6 +3,8 @@
 ## Unreleased
 
 - When Telegram ends a login, Gramux remembers why: signed out, used in two places, deleted, banned. Agents get the reason at once instead of waiting 30 seconds, `gramux status` and `gramux doctor` show it with what to do, and your owner bot tells you once. An account that uses Telegram Desktop's login or a session file in place takes up a new login by itself, without a restart.
+- `gramux import --session-file` also takes the `.session` files of Telethon and Pyrogram, not only session strings.
+- A session or passcode file that others can read is refused by setup, `account add` and `import`, as bot token files are. `serve` and `doctor` only warn about one that is already in use.
 - `gramux setup` asks for the Telegram API ID and hash once and keeps them, the ID in the configuration (`api_id`) and the hash in the private file `api_hash` beside it. `gramux serve` and the background service need nothing from the terminal.
 - `gramux setup` offers to run Gramux in the background, now and at every login (`gramux service install`), waits until it answers, then shows the QR code. `--service` does it without asking.
 - `gramux access grant` and `gramux access ungrant` add or take away chats, recipients and downloads, and keep the rest of the access. If a running service couldn't be told, they fail, and the same command again tells it.

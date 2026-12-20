@@ -23,12 +23,13 @@ import (
 	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/filelock"
 	"github.com/i-Naji/gramux/internal/identity"
+	"github.com/i-Naji/gramux/internal/private"
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 )
 
 // importSession writes an existing Telegram authorization as an account's
-// session file: one from Telegram Desktop's tdata folder, or a session string
-// of Telethon, Pyrogram, GramJS or gogram. The credential is read from a
+// session file: one from Telegram Desktop's tdata folder, a .session file of
+// Telethon or Pyrogram, or a session string of those, GramJS or gogram. The credential is read from a
 // file, never from the command line, and is never printed.
 //
 // With --force it replaces a session, which may be of another Telegram user:
@@ -42,7 +43,7 @@ func (c *cli) importSession(ctx context.Context, args []string) error {
 	path := flags.String("config", "", "configuration file")
 	tenant := flags.String("tenant", "", "tenant owning the account")
 	accountID := flags.String("account", "", "account id, as in the configuration")
-	stringFile := flags.String("session-file", "", "file holding a session string (Telethon, Pyrogram, GramJS, gogram)")
+	stringFile := flags.String("session-file", "", "a .session file of Telethon or Pyrogram, or a file holding a session string (Telethon, Pyrogram, GramJS, gogram)")
 	tdata := flags.String("tdata", "", "Telegram Desktop's tdata folder")
 	passcodeFile := flags.String("passcode-file", "", "file holding Telegram Desktop's local passcode, if it has one")
 	which := flags.Int("tdata-account", 0, "which account of the tdata folder, from 0")
@@ -105,18 +106,16 @@ func (c *cli) importSession(ctx context.Context, args []string) error {
 	switch {
 	case forgetOnly:
 	case *stringFile != "":
-		raw, err := os.ReadFile(*stringFile)
-		if err != nil {
+		if data, from, err = readSession(ctx, *stringFile); err != nil {
 			return err
 		}
-		if data, err = session.StringSession(strings.TrimSpace(string(raw))); err != nil {
-			return errors.New("the file does not hold a session string of a known library")
-		}
-		from = "session string"
 	default:
 		var passcode []byte
 		if *passcodeFile != "" {
-			raw, err := os.ReadFile(*passcodeFile)
+			if err := refuseOpen("--passcode-file", *passcodeFile); err != nil {
+				return err
+			}
+			raw, err := private.Read(*passcodeFile)
 			if err != nil {
 				return err
 			}

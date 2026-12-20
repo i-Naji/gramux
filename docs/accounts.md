@@ -33,6 +33,23 @@ gramux setup --non-interactive --live --account work --session-file ~/private/wo
 
 ## Import an existing session
 
+There are two ways to use a login that another app made:
+
+| | Use it in place | Import it (copy) |
+|---|---|---|
+| Command | `gramux account add work --tdata FOLDER` or `--session-file FILE` | `gramux import --account main --tdata FOLDER` or `--session-file FILE` |
+| Gramux | reads the original at each connection and never changes it | keeps a copy of its own |
+| If you delete the original | stops working | goes on working |
+| Before | nothing | the account is in Gramux, and Gramux is stopped |
+
+| You have | In place | Import |
+|---|---|---|
+| Telegram Desktop's `tdata` folder, with or without a passcode | yes | yes |
+| Session string of Telethon, Pyrogram, GramJS or gogram, in a file | yes | yes |
+| `.session` file of Telethon or Pyrogram | no: its app writes to it | yes |
+
+Whoever has such a file has the whole Telegram account, so Gramux refuses a session or passcode file that others can read (`chmod 600 FILE`). It only warns about one that an account already uses.
+
 An external session and an imported copy both reuse an existing authorization. Avoid running two clients with that authorization at once. QR login creates a separate authorization. To import a copy, stop the service first and choose one source for a managed account.
 
 ```sh

@@ -12,7 +12,6 @@ import (
 	"github.com/i-Naji/gramux/internal/access"
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/configfile"
-	"github.com/i-Naji/gramux/internal/private"
 )
 
 // authFlags choose how a new account is authorized.
@@ -71,11 +70,8 @@ func (f authFlags) account(tenant, id string) (config.Account, error) {
 		if err != nil {
 			return a, err
 		}
-		switch checkPrivateFile(file) {
-		case fileNotRegular:
-			return a, fmt.Errorf("--bot-token-file %s is not a file", file)
-		case fileShared:
-			return a, fmt.Errorf("--bot-token-file %s can be read by others; run %s first", file, private.Advice(file))
+		if err := refuseOpen("--bot-token-file", file); err != nil {
+			return a, err
 		}
 		a.Kind, a.BotToken, a.Mode = config.KindBot, file, ""
 		for _, u := range access.SplitList(f.allowUsers) {
@@ -109,8 +105,8 @@ func (f authFlags) account(tenant, id string) (config.Account, error) {
 			return a, err
 		}
 		if pass != "" {
-			if fi, err := os.Stat(pass); err != nil || !fi.Mode().IsRegular() {
-				return a, fmt.Errorf("--passcode-file %s is not a file", pass)
+			if err := refuseOpen("--passcode-file", pass); err != nil {
+				return a, err
 			}
 		}
 		a.Session = &config.SessionSource{TData: dir, TDataAccount: f.tdataAccount, PasscodeFile: pass}
@@ -119,8 +115,11 @@ func (f authFlags) account(tenant, id string) (config.Account, error) {
 		if err != nil {
 			return a, err
 		}
-		if fi, err := os.Stat(file); err != nil || !fi.Mode().IsRegular() {
-			return a, fmt.Errorf("--session-file %s is not a file", file)
+		if err := refuseOpen("--session-file", file); err != nil {
+			return a, err
+		}
+		if isSQLite(file) {
+			return a, fmt.Errorf("%s is a .session file that Telethon or Pyrogram writes to while it runs, so it is not used in place. Add the account with --qr, then copy the login in while Gramux is stopped: gramux import --account %s --session-file %s", file, id, configfile.Quote(file))
 		}
 		a.Session = &config.SessionSource{StringFile: file}
 	}

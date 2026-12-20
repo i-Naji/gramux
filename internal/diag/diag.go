@@ -25,6 +25,7 @@ import (
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/configfile"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/private"
 	"github.com/i-Naji/gramux/internal/version"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -266,6 +267,7 @@ func Doctor(ctx context.Context, o Options) []Check {
 		}
 	}
 
+	out = append(out, sharedFiles(cfg)...)
 	base := BaseURL(cfg.Listen)
 	health := Probe(ctx, base, "/healthz", o.Timeout)
 	serveNext := cmd + " serve" + cfgFlag + "   (in another terminal, then run doctor again)"
@@ -295,6 +297,23 @@ func Doctor(ctx context.Context, o Options) []Check {
 		account = access.Account(t)
 	}
 	out = append(out, mcpCheck(ctx, base, token, tools, account, o.Timeout, t))
+	return out
+}
+
+// sharedFiles warns of files that open an account and that others can read.
+// Gramux takes no such file any more, but goes on with one that it has.
+func sharedFiles(cfg *config.Config) []Check {
+	var out []Check
+	for _, a := range cfg.AccountList {
+		if a.Session == nil {
+			continue
+		}
+		for _, file := range []string{a.Session.StringFile, a.Session.PasscodeFile} {
+			if file != "" && errors.Is(private.Check(file), private.ErrShared) {
+				out = append(out, Check{Name: "session file " + a.ID, Status: Warn, Detail: file + " can be read by others, and it opens the account", Next: private.Advice(file)})
+			}
+		}
+	}
 	return out
 }
 

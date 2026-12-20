@@ -156,6 +156,11 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 		}
 		inst.live.Sources = map[engine.Account]gotd.AuthSource{}
 		for a, src := range cfg.SessionSources() {
+			for _, file := range []string{src.StringFile, src.PasscodeFile} {
+				if file != "" && errors.Is(private.Check(file), private.ErrShared) {
+					log.Warn("others can read a file that opens a Telegram account", "account", a.String(), "file", file, "run", private.Advice(file))
+				}
+			}
 			inst.live.Sources[a] = gotd.AuthSource{
 				TData: src.TData, TDataAccount: src.TDataAccount, PasscodeFile: src.PasscodeFile, StringFile: src.StringFile,
 			}
