@@ -11,10 +11,11 @@
 - `--qr --mode light` is refused: such an account could never sign in.
 - `gramux setup` asks for the Telegram API ID and hash once and keeps them, the ID in the configuration (`api_id`) and the hash in the private file `api_hash` beside it. `gramux serve` and the background service need nothing from the terminal.
 - `gramux setup` offers to run Gramux in the background, now and at every login (`gramux service install`), waits until it answers, then shows the QR code. `--service` does it without asking.
-- `gramux access grant` and `gramux access ungrant` add or take away chats, recipients and downloads, and keep the rest of the access. If a running service couldn't be told, they fail, and the same command again tells it.
-- An access can reach every chat except some: `--except`, `--read-except` and `--send-except`, or `read_except` and `send_except` in the configuration. An exception always wins, and one that can't be looked up blocks its whole list.
+- Change one thing of an access and keep the rest: `gramux access allow`, `remove`, `block`, `unblock` and `renew`. For example `gramux access allow helper read all`, then `gramux access block helper @boss`. If a running service couldn't be told, they fail, and the same command again tells it.
+- A block (`--block`, or `read_blocks` and `send_blocks` in the configuration) keeps a chat or bot out whatever else is allowed. One that can't be looked up closes its whole list.
+- `gramux access list` is a table, and `gramux access show NAME` tells all of one access and whether the running service uses it.
 - The cursor of a search across chats no longer names the chat where the page ended, which could be one that the agent may not read. Cursors end when Gramux restarts.
-- An access can send to every chat with `--send-to-all`, or `"*"` in `send_to`. Setup asks for it, and for the exceptions.
+- An access can send to every chat with `--send-to-all`, or `"*"` in `send_to`. Setup asks for it, and what to block.
 - `gramux service` runs Gramux through launchd, systemd or Task Scheduler. It leaves a service that it did not make alone, and brings the previous one back when an install fails or is interrupted.
 - `gramux serve --log-file FILE` keeps its log to 10 MB and one older file. The service uses it on macOS and Windows.
 - When `config.json` is missing but another configuration is beside it, commands name that file instead of advising setup, and setup offers it rather than beginning a second configuration. A token file that belongs to such a configuration is named as its, not one to delete.

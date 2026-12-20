@@ -235,10 +235,10 @@ type Token struct {
 	// SendTo lists the chats a caller with the send scope may send to, by
 	// id; "*" allows any chat.
 	SendTo []string `json:"send_to,omitempty"`
-	// ReadExcept and SendExcept are chats that stay out of reach whatever
+	// ReadBlocks and SendBlocks are chats that stay out of reach whatever
 	// ReadChats and SendTo say.
-	ReadExcept []string `json:"read_except,omitempty"`
-	SendExcept []string `json:"send_except,omitempty"`
+	ReadBlocks []string `json:"read_blocks,omitempty"`
+	SendBlocks []string `json:"send_blocks,omitempty"`
 	// Approve lists the writes that wait for the owner's approval: send,
 	// edit, delete, react. ApproveChats, when set, gates only those chats.
 	Approve      []string `json:"approve,omitempty"`

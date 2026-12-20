@@ -261,6 +261,7 @@ func build(ctx context.Context, cfg *config.Config, getenv func(string) string, 
 		return n
 	}
 	svc.Observe = meter.Call
+	meter.Grants = authority.All
 	if inst.live != nil {
 		inst.live.Engine.OnConnect = meter.Connection
 		inst.live.OnUpdate = meter.Update

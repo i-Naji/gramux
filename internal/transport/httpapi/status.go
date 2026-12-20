@@ -38,6 +38,15 @@ type LoginEnded struct {
 type StatusView struct {
 	Accounts    []AccountStatus `json:"accounts"`
 	OpenActions int             `json:"open_actions"`
+	// Accesses are those of the caller's tenant as the service has them.
+	Accesses []AccessStatus `json:"accesses,omitempty"`
+}
+
+// AccessStatus tells one access apart from an older form of itself.
+type AccessStatus struct {
+	Name    string    `json:"name"`
+	Digest  string    `json:"digest"` // of what it allows
+	Expires time.Time `json:"expires_at,omitzero"`
 }
 
 // status builds the answer for a caller: its tenant and its accounts only.
@@ -48,6 +57,13 @@ func (m *Meter) status(r *http.Request, svc *app.Service, g policy.Grant) (Statu
 		return out, err
 	}
 	out.OpenActions = open
+	if m != nil && m.Grants != nil {
+		for _, a := range m.Grants() {
+			if a.Tenant == g.Tenant {
+				out.Accesses = append(out.Accesses, AccessStatus{a.Name, policy.GrantDigest(a), a.Expires})
+			}
+		}
+	}
 	for _, id := range g.Accounts {
 		a := engine.Account{Tenant: g.Tenant, User: id}
 		if !svc.Accounts[a] {

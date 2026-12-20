@@ -37,8 +37,9 @@ type Request struct {
 	ReadChats []string
 	// SendTo are chat ids as well, or "*" for every chat.
 	SendTo []string
-	// ReadExcept and SendExcept are chats those lists do not reach.
-	ReadExcept, SendExcept []string
+	// ReadBlocks and SendBlocks are chats it never reaches, whatever else it
+	// may.
+	ReadBlocks, SendBlocks []string
 	Sources                []string // research: @handle, t.me or invite links
 	Bots                   []string // interact: @name
 	Scopes                 []string // custom
@@ -69,12 +70,13 @@ func Token(r Request, hash string) (config.Token, error) {
 	if err := checkChats("send recipients", r.SendTo, true); err != nil {
 		return t, err
 	}
-	if err := checkExcept("read", r.ReadChats, r.ReadExcept); err != nil {
+	if err := checkBlocks("read", r.ReadChats, r.ReadBlocks); err != nil {
 		return t, err
 	}
-	if err := checkExcept("send to", r.SendTo, r.SendExcept); err != nil {
+	if err := checkBlocks("send to", r.SendTo, r.SendBlocks); err != nil {
 		return t, err
 	}
+	t.ReadBlocks, t.SendBlocks = slices.Clone(r.ReadBlocks), slices.Clone(r.SendBlocks)
 	var scopes []string
 	switch r.Profile {
 	case ReadOnly, "":
@@ -171,7 +173,7 @@ func Token(r Request, hash string) (config.Token, error) {
 		if len(r.ReadChats) == 0 {
 			return t, errors.New("these scopes need the chats they reach; name them")
 		}
-		t.ReadChats, t.ReadExcept = slices.Clone(r.ReadChats), slices.Clone(r.ReadExcept)
+		t.ReadChats = slices.Clone(r.ReadChats)
 		if !has(policy.ScopeRead) {
 			return t, errors.New("a list of chats to read goes with the read scope")
 		}
@@ -182,7 +184,7 @@ func Token(r Request, hash string) (config.Token, error) {
 		if len(r.SendTo) == 0 {
 			return t, errors.New("sending needs its recipients, or * for every chat")
 		}
-		t.SendTo, t.SendExcept = slices.Clone(r.SendTo), slices.Clone(r.SendExcept)
+		t.SendTo = slices.Clone(r.SendTo)
 		if !has(policy.ScopeSend) {
 			return t, errors.New("a list of recipients goes with the send scope")
 		}
@@ -217,31 +219,32 @@ func checkChats(what string, chats []string, star bool) error {
 			}
 			continue
 		}
-		if policy.IsAlias(c) || policy.IsFolder(c) {
-			continue // me, the account's Saved Messages, a public @username, or folder:Title
-		}
-		if !chatID.MatchString(c) {
-			return fmt.Errorf("%s: %q is not a chat id such as user:123, chat:123 or channel:123, me, a @username, or folder:Title", what, c)
+		if err := checkChat(c); err != nil || c == "*" {
+			if err == nil {
+				err = errors.New("* does not go here; name the chats")
+			}
+			return fmt.Errorf("%s: %w", what, err)
 		}
 	}
 	return nil
 }
 
-// checkExcept checks the exceptions to a list of chats.
-func checkExcept(what string, chats, except []string) error {
-	if len(except) == 0 {
+// checkChat checks how one entry of a list of chats is written. "*" passes
+// where the caller lets it.
+func checkChat(c string) error {
+	if c == policy.Every || policy.IsAlias(c) || policy.IsFolder(c) || chatID.MatchString(c) {
 		return nil
 	}
-	if len(chats) == 0 {
-		return fmt.Errorf("exceptions go with chats it may %s, such as * for every chat", what)
-	}
-	if err := checkChats("exceptions", except, false); err != nil {
+	return fmt.Errorf("%q is not a chat id such as user:123, chat:123 or channel:123, me, a @username, or folder:Title", c)
+}
+
+// checkBlocks checks the chats that an access is kept from.
+func checkBlocks(what string, chats, blocks []string) error {
+	if err := checkChats("blocked chats", blocks, false); err != nil {
 		return err
 	}
-	for _, c := range except {
-		if has(chats, c) {
-			return fmt.Errorf("%s is both a chat it may %s and an exception; leave it out of one", c, what)
-		}
+	if bad := both(blocks, chats); len(bad) > 0 {
+		return fmt.Errorf("%s is both a chat it may %s and a blocked one; leave it out of one", bad[0], what)
 	}
 	return nil
 }
@@ -279,7 +282,7 @@ func Describe(t config.Token) string {
 	case has(policy.ScopeAccounts) && len(t.Scopes) == 1:
 		parts = append(parts, "owner: connects accounts")
 	case slices.Equal(t.Scopes, []string{policy.ScopeChats}):
-		return "chat list and public lookup (no messages)"
+		parts = append(parts, "chat list and public lookup (no messages)")
 	case ReadOnlyScopes(t.Scopes):
 		parts = append(parts, "read-only")
 	case has(policy.ScopeSend) && len(t.Scopes) == 3 && has(policy.ScopeChats) && has(policy.ScopeRead):
@@ -288,10 +291,16 @@ func Describe(t config.Token) string {
 		parts = append(parts, "scopes "+strings.Join(t.Scopes, ","))
 	}
 	if len(t.ReadChats) > 0 {
-		parts = append(parts, "reads "+listBut(t.ReadChats, t.ReadExcept))
+		parts = append(parts, "reads "+list(t.ReadChats))
+	}
+	if len(t.ReadBlocks) > 0 {
+		parts = append(parts, "never reads "+strings.Join(t.ReadBlocks, ", "))
 	}
 	if len(t.SendTo) > 0 {
-		parts = append(parts, "sends to "+listBut(t.SendTo, t.SendExcept))
+		parts = append(parts, "sends to "+list(t.SendTo))
+	}
+	if len(t.SendBlocks) > 0 {
+		parts = append(parts, "never sends to "+strings.Join(t.SendBlocks, ", "))
 	}
 	if t.Sources != nil {
 		parts = append(parts, "sources "+list(*t.Sources))
@@ -303,7 +312,7 @@ func Describe(t config.Token) string {
 		parts = append(parts, "can message and ask you through your bot")
 	}
 	if slices.Contains(t.Scopes, policy.ScopeAdmin) {
-		parts = append(parts, "can manage contacts, folders, groups, topics and the profile")
+		parts = append(parts, "can manage contacts, folders, groups, topics and the profile, and sign out your other devices")
 	}
 	if len(t.Approve) > 0 {
 		where := ""
@@ -312,17 +321,8 @@ func Describe(t config.Token) string {
 		}
 		parts = append(parts, "your approval needed to "+strings.Join(t.Approve, ", ")+where)
 	}
-	if c := t.Caps; c != nil {
-		var limits []string
-		for _, l := range []struct {
-			n    int
-			what string
-		}{{c.PerHour, "messages an hour"}, {c.PerDay, "messages a day"}, {c.NewPerDay, "new people a day"}, {c.Deletes, "deletions a day"}} {
-			if l.n > 0 {
-				limits = append(limits, fmt.Sprintf("%d %s", l.n, l.what))
-			}
-		}
-		parts = append(parts, "at most "+strings.Join(limits, ", "))
+	if l := Limits(t); l != "" {
+		parts = append(parts, "at most "+l)
 	}
 	if t.ExpiresAt != "" {
 		parts = append(parts, "expires "+t.ExpiresAt)
@@ -330,17 +330,26 @@ func Describe(t config.Token) string {
 	return strings.Join(parts, "; ")
 }
 
-// listBut is a list with its exceptions, all of them: one that is cut short
-// would leave the reader to guess what is safe.
-func listBut(items, except []string) string {
-	if len(except) == 0 {
-		return list(items)
+// Limits are the limits an access has of its own, or "".
+func Limits(t config.Token) string {
+	c := capsOf(t)
+	var limits []string
+	for _, l := range []struct {
+		n    int
+		what string
+	}{{c.PerHour, "messages an hour"}, {c.PerDay, "messages a day"}, {c.NewPerDay, "new people a day"}, {c.Deletes, "deletions a day"}} {
+		if l.n > 0 {
+			limits = append(limits, fmt.Sprintf("%d %s", l.n, l.what))
+		}
 	}
-	return list(items) + " except " + strings.Join(except, ", ")
+	return strings.Join(limits, ", ")
 }
 
 func list(items []string) string {
-	if len(items) == 1 && items[0] == "*" {
+	if slices.Contains(items, policy.Every) {
+		if slices.Contains(items, policy.LoginCodes) {
+			return "every chat, also login codes (" + policy.LoginCodes + ")"
+		}
 		return "every chat"
 	}
 	named := make([]string, len(items))
@@ -410,7 +419,7 @@ func Same(a, b config.Token) bool {
 		slices.Equal(norm(a.Accounts), norm(b.Accounts)) && slices.Equal(norm(a.Scopes), norm(b.Scopes)) &&
 		slices.Equal(src(a.Sources), src(b.Sources)) && slices.Equal(norm(a.Bots), norm(b.Bots)) &&
 		slices.Equal(norm(a.ReadChats), norm(b.ReadChats)) && slices.Equal(norm(a.SendTo), norm(b.SendTo)) &&
-		slices.Equal(norm(a.ReadExcept), norm(b.ReadExcept)) && slices.Equal(norm(a.SendExcept), norm(b.SendExcept)) &&
+		slices.Equal(norm(a.ReadBlocks), norm(b.ReadBlocks)) && slices.Equal(norm(a.SendBlocks), norm(b.SendBlocks)) &&
 		slices.Equal(norm(a.Approve), norm(b.Approve)) && slices.Equal(norm(a.ApproveChats), norm(b.ApproveChats)) &&
 		a.ExpiresAt == b.ExpiresAt && capsOf(a) == capsOf(b)
 }

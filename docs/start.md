@@ -47,19 +47,19 @@ Ask the agent:
 
 > List my chats with unread messages, with their IDs.
 
-Pick one, and give its ID to this command. The list replaces the old one, so keep `me` in it:
+Pick one, and give its ID to this command:
 
 ```sh
-gramux access add claude --account main --chats me,user:123 --replace-access
+gramux access allow claude read user:123
 ```
 
 When it says that the change takes effect now, ask:
 
 > Summarize the last day in user:123.
 
-The messages stay unread. `forbidden` means that the chat isn't on the list: `gramux access list` shows it.
+The messages stay unread. `forbidden` means that the chat isn't on the list: `gramux access show claude` shows it. `gramux access remove claude read user:123` takes it off again.
 
-That's all you need. [Agents and permissions](agents.md) explains how to let an agent reply.
+That's all you need. [Agents and permissions](agents.md) explains how to let an agent reply, or read everything but some chats.
 
 ## Next time
 
@@ -88,7 +88,7 @@ Stop Gramux with `gramux service stop` (or Ctrl-C where `gramux serve` runs). Th
 gramux account add mybot --bot-token-file ~/.config/gramux/mybot.token
 ```
 
-Let the agent use it. Put your own list from step 4 after `--chats`, because the command replaces the whole access:
+Let the agent use it. This command sets the whole access anew, so put your own list from step 4 after `--chats`:
 
 ```sh
 gramux access add claude --account main --chats me,user:123 --allow-owner --owner-bot mybot --replace-access

@@ -71,13 +71,13 @@ func withName(r access.Request, name string) access.Request {
 	return r
 }
 
-// askExcept asks for the exceptions to every chat. "none" is none of them.
-func askExcept(p *prompter, q, def string) (string, error) {
-	v, err := p.askValid(q+" (user:123, @username or folder:Title, comma separated; none for no exception)", def, func(v string) error {
+// askBlocks asks for the chats to block. "none" is none of them.
+func askBlocks(p *prompter, q, def string) (string, error) {
+	v, err := p.askValid(q+" (user:123, @username or folder:Title, comma separated; none to block none)", def, func(v string) error {
 		if v == "" || v == "none" {
 			return nil
 		}
-		_, err := access.Token(access.Request{Name: "x", Accounts: []string{"x"}, ReadChats: []string{"*"}, ReadExcept: access.SplitList(v)}, "")
+		_, err := access.Token(access.Request{Name: "x", Accounts: []string{"x"}, ReadChats: []string{"*"}, ReadBlocks: access.SplitList(v)}, "")
 		return err
 	})
 	if v == "none" {
@@ -144,8 +144,8 @@ func (c *cli) askAccess(af *accessFlags, p *prompter, fixture bool) error {
 				return errors.New("then name the chats; setup stopped and nothing was written")
 			}
 			af.allChats, af.chats = true, ""
-			if af.except == "" && af.readExcept == "" {
-				af.readExcept, err = askExcept(p, "Chats it must never read", "")
+			if af.block == "" && af.blockRead == "" {
+				af.blockRead, err = askBlocks(p, "Chats to block for reading", "")
 			}
 			return err
 		}
@@ -189,8 +189,8 @@ func (c *cli) askAccess(af *accessFlags, p *prompter, fixture bool) error {
 			return errors.New("then name the recipients; setup stopped and nothing was written")
 		}
 		af.sendToAll = true
-		if af.except == "" && af.sendExcept == "" {
-			af.sendExcept, err = askExcept(p, "Chats it must never write to", af.readExcept)
+		if af.block == "" && af.blockSend == "" {
+			af.blockSend, err = askBlocks(p, "Chats to block for sending", af.blockRead)
 		}
 		return err
 	}

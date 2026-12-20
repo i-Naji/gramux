@@ -347,6 +347,9 @@ func (s *Service) BotRead(ctx context.Context, g policy.Grant, account, bot stri
 		limit = botPage
 	}
 	limit = min(limit, maxBotPage)
+	if err := s.botOpen(ctx, c); err != nil {
+		return BotView{}, err
+	}
 	info, err := s.Chats.ResolveBot(ctx, a, name)
 	if err != nil {
 		return BotView{}, err
@@ -415,6 +418,9 @@ func (s *Service) BotSend(ctx context.Context, g policy.Grant, account, bot stri
 		return ActionResult{}, bad("text", "is longer than Telegram's limit of %d", maxBotText)
 	}
 	if err := checkKey(in.IdempotencyKey); err != nil {
+		return ActionResult{}, err
+	}
+	if err := s.botOpen(ctx, c); err != nil {
 		return ActionResult{}, err
 	}
 	fields := in
@@ -562,6 +568,9 @@ func (s *Service) BotPress(ctx context.Context, g policy.Grant, account, bot str
 		return ActionResult{}, bad("expect_text", "is required: the text the button shows, so a changed keyboard is not pressed")
 	}
 	if err := checkKey(in.IdempotencyKey); err != nil {
+		return ActionResult{}, err
+	}
+	if err := s.botOpen(ctx, c); err != nil {
 		return ActionResult{}, err
 	}
 	request := in

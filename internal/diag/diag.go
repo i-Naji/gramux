@@ -453,6 +453,25 @@ func accountStates(ctx context.Context, base, token string, timeout time.Duratio
 	return got.Accounts
 }
 
+// AccessState is what /admin/status says of an access.
+type AccessState struct {
+	Name    string    `json:"name"`
+	Digest  string    `json:"digest"`
+	Expires time.Time `json:"expires_at"`
+}
+
+// Accesses are the accesses of the owner's tenant as a running service has
+// them, or nil when it does not say.
+func Accesses(ctx context.Context, base, owner string) []AccessState {
+	var got struct {
+		Accesses []AccessState `json:"accesses"`
+	}
+	if code, err := getJSON(ctx, base+"/admin/status", owner, 5*time.Second, &got); err != nil || code != http.StatusOK {
+		return nil
+	}
+	return got.Accesses
+}
+
 func getJSON(ctx context.Context, u, token string, timeout time.Duration, v any) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

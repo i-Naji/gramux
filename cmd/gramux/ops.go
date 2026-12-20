@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -26,7 +25,7 @@ type accessFlags struct {
 	profile, chats, sendTo, sources, bots, scopes string
 	allChats, join, deliver, files, owner, admin  bool
 	sendToAll                                     bool
-	except, readExcept, sendExcept                string
+	block, blockRead, blockSend                   string
 	approve, approveChats                         string
 	caps                                          caps.Limits
 	expires                                       string
@@ -38,7 +37,9 @@ func (f *accessFlags) register(fs *flag.FlagSet) {
 	fs.BoolVar(&f.allChats, "all-chats", false, "let the agent read every chat (deliberate choice)")
 	fs.StringVar(&f.sendTo, "send-to", "", "reply: every chat the agent may send to: ids, public @usernames, or me for your Saved Messages")
 	fs.BoolVar(&f.sendToAll, "send-to-all", false, "reply: let the agent send to every chat and person (deliberate choice; consider --approve send)")
-	registerExcept(fs, &f.except, &f.readExcept, &f.sendExcept)
+	fs.StringVar(&f.block, "block", "", "chats it may never read nor send to, whatever else it may: ids, @usernames or folder:Title")
+	fs.StringVar(&f.blockRead, "block-read", "", "chats it may never read")
+	fs.StringVar(&f.blockSend, "block-send", "", "chats it may never send to")
 	fs.StringVar(&f.sources, "sources", "", "research: public channels it may search, such as @channel")
 	fs.StringVar(&f.bots, "bots", "", "custom with interact: bots it may talk to, as @name")
 	fs.StringVar(&f.scopes, "scopes", "", "custom: scopes, such as chats,read,contacts")
@@ -56,12 +57,6 @@ func (f *accessFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&f.expires, "expires", "", "the access stops working after this long (24h, 7d) or at this time (RFC 3339)")
 }
 
-func registerExcept(fs *flag.FlagSet, both, read, send *string) {
-	fs.StringVar(both, "except", "", "chats it may neither read nor send to, whatever else it may: ids, @usernames or folder:Title")
-	fs.StringVar(read, "read-except", "", "chats it may not read")
-	fs.StringVar(send, "send-except", "", "chats it may not send to")
-}
-
 // everyChat takes the choice of every chat from its own flag and refuses a "*"
 // among the names: that is easy to write without meaning it.
 func everyChat(all bool, allFlag, names, namesFlag, doing string) ([]string, error) {
@@ -75,14 +70,6 @@ func everyChat(all bool, allFlag, names, namesFlag, doing string) ([]string, err
 		return nil, fmt.Errorf("%s every chat is a deliberate choice: pass --%s instead of *", doing, allFlag)
 	}
 	return list, nil
-}
-
-// exceptions are those of each list: the ones for both and its own.
-func exceptions(both, own string, chats []string) []string {
-	if len(chats) == 0 {
-		return access.SplitList(own)
-	}
-	return access.SplitList(both + "," + own)
 }
 
 func (f accessFlags) request(name, tenant string, accounts []string) (access.Request, error) {
@@ -106,10 +93,7 @@ func (f accessFlags) request(name, tenant string, accounts []string) (access.Req
 	if r.SendTo, err = everyChat(f.sendToAll, "send-to-all", f.sendTo, "send-to", "sending to"); err != nil {
 		return r, err
 	}
-	if f.except != "" && len(r.ReadChats)+len(r.SendTo) == 0 {
-		return r, errors.New("--except goes with chats it may read or send to, such as --all-chats")
-	}
-	r.ReadExcept, r.SendExcept = exceptions(f.except, f.readExcept, r.ReadChats), exceptions(f.except, f.sendExcept, r.SendTo)
+	r.ReadBlocks, r.SendBlocks = access.SplitList(f.block+","+f.blockRead), access.SplitList(f.block+","+f.blockSend)
 	return r, nil
 }
 
@@ -117,7 +101,8 @@ func (f accessFlags) request(name, tenant string, accounts []string) (access.Req
 type accessOutcome struct {
 	Token     config.Token
 	TokenFile string
-	State     string // "new", "unchanged", "updated", "rotated"
+	State     string   // "new", "unchanged", "updated", "rotated"
+	Unblocked []string // what is said of blocks that the access had and has no more
 }
 
 // ensureAccess adds the caller of r to the change, or reuses the one with
@@ -164,7 +149,7 @@ func ensureAccess(ch *configfile.Change, r access.Request, rotate, replace bool)
 		if err != nil {
 			return accessOutcome{}, err
 		}
-		return accessOutcome{t, file, "new"}, ch.Doc.PutToken(t)
+		return accessOutcome{Token: t, TokenFile: file, State: "new"}, ch.Doc.PutToken(t)
 	}
 	want, err := access.Token(r, existing.SHA256)
 	if err != nil {
@@ -173,7 +158,7 @@ func ensureAccess(ch *configfile.Change, r access.Request, rotate, replace bool)
 	st, _, terr := configfile.CheckToken(ch.Doc.Path, r.Name, existing.SHA256)
 	same := access.Same(want, existing)
 	if !same && !replace {
-		return accessOutcome{}, fmt.Errorf("access %s already exists with other permissions (%s; asked for %s); pass --replace-access to change it",
+		return accessOutcome{}, fmt.Errorf("access %s already exists with other permissions (%s; asked for %s); change one thing with gramux access allow, remove or block, or pass --replace-access to set all of it",
 			r.Name, access.Describe(existing), access.Describe(want))
 	}
 	if st != configfile.TokenMatches && !rotate {
@@ -197,9 +182,16 @@ func ensureAccess(ch *configfile.Change, r access.Request, rotate, replace bool)
 		state = "updated"
 	}
 	if state == "unchanged" {
-		return accessOutcome{existing, file, state}, nil
+		return accessOutcome{Token: existing, TokenFile: file, State: state}, nil
 	}
-	return accessOutcome{want, file, state}, ch.Doc.PutToken(want)
+	out := accessOutcome{Token: want, TokenFile: file, State: state}
+	if gone := access.Missing(existing.ReadBlocks, want.ReadBlocks); len(gone) > 0 {
+		out.Unblocked = append(out.Unblocked, "No longer blocked to read: "+strings.Join(gone, ", ")+". Name them in --block-read to keep them out.")
+	}
+	if gone := access.Missing(existing.SendBlocks, want.SendBlocks); len(gone) > 0 {
+		out.Unblocked = append(out.Unblocked, "No longer blocked to send: "+strings.Join(gone, ", ")+". Name them in --block-send to keep them out.")
+	}
+	return out, ch.Doc.PutToken(want)
 }
 
 // Only extend an accounts-only grant when explicitly adding an account.

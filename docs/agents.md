@@ -4,13 +4,70 @@
 
 ## Give an agent access
 
-Each agent has a named access with its own token. The token is in a private file under `tokens/` beside the configuration, which holds only its hash.
+Each agent has a named access with its own token. The token is in a private file under `tokens/` beside the configuration, which holds only its hash. An access reaches only what you allow.
+
+| I want the agent to | I type |
+|---|---|
+| Start with one chat to read | `gramux access add helper --account main --chats user:123` |
+| Read more chats | `gramux access allow helper read user:456 @name` |
+| Write to a chat | `gramux access allow helper send user:123` |
+| Read every chat | `gramux access allow helper read all` |
+| Never reach some chats, whatever else is allowed | `gramux access block helper @boss "folder:Private"` |
+| Never write to a chat it reads | `gramux access block helper send user:123` |
+| Reach a blocked chat again | `gramux access unblock helper @boss` |
+| Stop reading a chat, or writing to it | `gramux access remove helper read user:456` |
+| Save files from the chats it reads, or stop that | `gramux access allow helper files`, `gramux access remove helper files` |
+| Work 30 days longer | `gramux access renew helper 30d` |
+| Lose its access | `gramux access revoke helper` |
+
+`gramux access list` shows every access in a line, and `gramux access show helper` all of one, also whether the running service uses it.
+
+These commands change one thing and keep the rest: the expiry, limits and approvals. Each prints the access before and after and takes effect at once. If the running service couldn't be told, the command fails; run it again. `--dry-run` shows the change and writes nothing. Every change first saves the old configuration as `config.json.bak-DATE-TIME`.
+
+### Name chats
+
+| Write | For |
+|---|---|
+| `user:123`, `chat:456`, `channel:789` | One chat. The agent can tell you the ID, and it never changes |
+| `me` | Saved Messages of the account. For a bot account, its chat with its owner. An access that reads and sends only to `me` can write notes to you and to nobody else |
+| `@name` | A public username. Gramux looks it up once an hour, so if the name changes hands, the access goes to the new holder. Prefer IDs for chats that matter |
+| `"folder:Work"` | The chats that are in that Telegram folder now |
+| `all` | Every chat, also later ones. Only for `allow` and `remove` |
+
+`user:777000` is Telegram's own chat, where login codes arrive. `all` and folders leave it out. It opens only if you name it itself.
+
+A chat you move in or out of a folder counts within a minute. If Telegram can't be asked, the last known list stays in force for up to five minutes, and then the folder stands for no chat. For folders that take in whole kinds of chats, Gramux works the list out itself. It doesn't know who is a contact, so there it counts only the people named in the folder. The agent's `access` tool lists the chats in each folder and explains any omissions. No agent can change a folder that an access uses.
+
+### Allow and block
+
+There are two lists for reading and two for sending: what is allowed and what is blocked.
+
+| Allowed | Blocked | The agent reaches |
+|---|---|---|
+| `user:1`, `user:2` | | Those two |
+| `all` | `user:1` | Every chat but `user:1` |
+| `folder:Work` | `user:1` | The chats in the folder but `user:1` |
+| | `user:1` | Nothing. The block is kept for later |
+
+- **A block always wins.** `allow` refuses a blocked chat and names the `unblock` command.
+- `remove` takes back only what you allowed by name. If the agent still reaches the chat through `all` or a folder, the command says so and shows how to block it.
+- `remove helper read all` leaves the chats you named.
+- `unblock` brings back what was allowed before.
+- If Gramux can't tell what a block stands for, such as a username that is gone or a folder that takes in contacts, it could be any chat, so that list allows nothing until it can. The agent's `access` tool shows this as `blocks_all_on`. IDs never have this problem.
+- A block covers a chat, not a person: what they write in a group that the agent reads is still there. An agent that may see the chat list also still sees the names of blocked chats.
+- A group that Telegram turns into a supergroup gets a new ID. Use its `@name` or a folder, or block the new ID too.
+- Bots have their own list, `--bots`. A block keeps a bot out as well. Research channels are `--sources`; there only a block by the channel's `@name` holds, not one by its ID.
+- When you approve something in a blocked chat, the card doesn't quote its messages if the agent could read the card.
+
+### Set all of an access at once
+
+`access add` makes an access, or sets an existing one anew with `--replace-access`. What you leave out is gone, including blocks and an expiry. `--rotate` makes a new token.
 
 ```sh
 gramux access add reader --account main --chats user:123,chat:456
 gramux access add helper --account main --profile reply --chats user:123 --send-to user:123
+gramux access add helper --account main --profile reply --all-chats --send-to-all --block @boss --approve send
 gramux access add analyst --account main --profile research --sources @channel_one,@channel_two
-gramux access list
 ```
 
 | Profile | What the agent can do |
@@ -20,45 +77,11 @@ gramux access list
 | research | Search the public channels you name and get matching posts with links |
 | custom | The scopes you choose with `--scopes`, each with the lists it needs |
 
-### Name chats
-
-`--chats` says what the agent may read, `--send-to` where it may write. Both take:
-
-| Write | For |
-|---|---|
-| `user:123`, `chat:456`, `channel:789` | One chat. The agent can tell you the ID, and it never changes |
-| `me` | Saved Messages of the account. For a bot account, its chat with its owner. `--profile reply --chats me --send-to me` lets an agent write notes to you and to nobody else |
-| `@name` | A public username. Gramux looks it up once an hour, so if the name changes hands, the access goes to the new holder. Prefer IDs for chats that matter |
-| `folder:Work` | The chats that are in that Telegram folder now |
-
-### Everything except some chats
-
-Name chats and the agent reaches only those. Or start from every chat, also later ones, and name the exceptions:
-
-```sh
-# Nothing except these
-gramux access add helper --account main --profile reply --chats user:123,folder:Work --send-to user:123
-# Everything except these
-gramux access add helper --account main --profile reply --all-chats --send-to-all --except @boss,folder:Private
-```
-
 | Option | What it does |
 |---|---|
-| `--all-chats` | Read every chat |
-| `--send-to-all` | Send to every chat and person. Add `--approve send` to [see each message first](owner-bot.md#approve-writes) |
-| `--except` | Chats it may neither read nor send to |
-| `--read-except`, `--send-except` | Chats it may only not read, or only not send to |
-
-An exception always wins, also over a chat you name or a folder that holds it. Exceptions take the same names as above.
-
-- If Gramux can't tell what an exception stands for, such as a username that is gone or a folder that takes in contacts, it can't rule out any chat, so that list allows nothing until it can. The agent's `access` tool shows this as `blocks_all_on`. IDs never have this problem.
-- `user:777000` is Telegram's own chat, where login codes arrive. Every chat and folders leave it out. It opens only if you name it itself.
-- An exception covers a chat, not a person: what they write in a group that the agent reads is still there. An agent that may see the chat list also still sees the names of excepted chats.
-- A group that Telegram turns into a supergroup gets a new ID. Use its `@name` or a folder, or add the new ID.
-- Bots are a separate list, `--bots`, that exceptions don't change. So are research channels, `--sources`, but there an exception by the channel's `@name` holds too; one by its ID doesn't.
-- When you approve something in an excepted chat, the card doesn't quote its messages if the agent could read the card.
-
-A chat you move in or out of a folder counts within a minute. If Telegram can't be asked, the last known list stays in force for up to five minutes, and then the folder stands for no chat. For folders that take in whole kinds of chats, Gramux works the list out itself. It doesn't know who is a contact, so there it counts only the people named in the folder. The agent's `access` tool lists the chats in each folder and explains any omissions. No agent can change a folder that an access uses.
+| `--chats`, `--all-chats` | What it may read |
+| `--send-to`, `--send-to-all` | Where it may write. Add `--approve send` to [see each message first](owner-bot.md#approve-writes) |
+| `--block`, `--block-read`, `--block-send` | Chats to block for both, for reading or for sending |
 
 ### More limits
 
@@ -69,27 +92,7 @@ A chat you move in or out of a folder counts within a minute. If Telegram can't 
 - `--allow-admin` lets it [manage groups and contacts](tools.md#manage-the-account).
 - No agent can sign an account in. That stays with you, through `gramux login` and `gramux account add`.
 
-### Change or end an access
-
-To add or take away one thing, and keep the rest as it is, including an expiry and approvals:
-
-```sh
-gramux access grant helper --chats user:456 --send-to me --allow-files
-gramux access ungrant helper --chats user:123 --files
-gramux access grant helper --all-chats --except @boss
-```
-
-If the agent may read every chat or a folder, `ungrant --chats user:123` makes that chat an exception, and `grant --chats user:123` ends the exception.
-
-Each prints the access before and after, fails if a running service couldn't be told, so that you can repeat it, and says when the agent's client needs connecting again to see new tools.
-
-To set all of an access at once, repeat `access add` with all the permissions you want and `--replace-access`. What you leave out is gone, including an expiry. `--rotate` makes a new token. Every change first saves the old configuration as `config.json.bak-DATE-TIME`.
-
-```sh
-gramux access revoke helper
-```
-
-Both commands tell a running service and say whether the change takes effect now. After changes to accounts or alerts, or after `gramux setup`, restart `gramux serve`.
+After changes to accounts or alerts, or after `gramux setup`, restart `gramux serve`. When an access gets new tools, the command says that its client needs connecting again.
 
 An access belongs to one tenant, a group of accounts; unless you made others, there is only `home`. If it covers several accounts, the agent must name one in each call.
 

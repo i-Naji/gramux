@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/policy"
 )
 
 // Meter counts what the service does, for /metrics and /admin/status. It
@@ -19,11 +20,12 @@ import (
 // phone number. Accounts are told apart by a number that /admin/status
 // explains. A nil Meter counts nothing.
 type Meter struct {
-	// Queue, WAL, ChatList and Ended are read when asked; any may be nil.
+	// Queue, WAL, ChatList, Ended and Grants are read when asked; any may be nil.
 	Queue    func(ctx context.Context) int
 	WAL      func() int64
 	ChatList func(ctx context.Context, a engine.Account) string
 	Ended    func(a engine.Account) *engine.LoginEnded
+	Grants   func() []policy.Grant // all accesses there are now
 
 	mu       sync.Mutex
 	calls    map[[3]string]*stat // tool, outcome

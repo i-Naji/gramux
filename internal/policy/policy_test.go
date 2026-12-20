@@ -6,7 +6,7 @@ import "testing"
 // again.
 func TestEveryChatLeavesOutLoginCodes(t *testing.T) {
 	for _, c := range []struct {
-		list, except []string
+		list, blocks []string
 		chat         string
 		want         bool
 	}{
@@ -18,9 +18,9 @@ func TestEveryChatLeavesOutLoginCodes(t *testing.T) {
 		{[]string{Every}, []string{"user:5"}, "user:5", false},
 		{nil, nil, "user:5", false},
 	} {
-		g := Grant{ReadChats: c.list, ReadExcept: c.except, SendTo: c.list, SendExcept: c.except}
+		g := Grant{ReadChats: c.list, ReadBlocks: c.blocks, SendTo: c.list, SendBlocks: c.blocks}
 		if g.Readable(c.chat) != c.want || g.Sendable(c.chat) != c.want {
-			t.Errorf("%v except %v takes %s: %v", c.list, c.except, c.chat, !c.want)
+			t.Errorf("%v without %v takes %s: %v", c.list, c.blocks, c.chat, !c.want)
 		}
 	}
 }

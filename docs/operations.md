@@ -31,8 +31,8 @@ Doctor reports `ok`, `warn`, `fail`, `unavailable`, `unauthorized` or `skipped`.
 | `account_not_connected` from a tool, or `problem` in `gramux status` | Telegram doesn't accept the account's login. The message says why and what to do; see [When a login ends](accounts.md#when-a-login-ends) |
 | `other_user` from a tool or `gramux login`, or `gramux import --force` in the log | The account signed in as another Telegram user than before. Sign in as the one it was, or [give the account to the new one](accounts.md#give-an-account-to-another-telegram-user) |
 | `429` at `/mcp/session` | One token has 32 sessions open. Close some, or wait: a session ends after 30 minutes without a call |
-| `forbidden` from a tool | The request is outside that access. Add what it needs with `gramux access grant NAME --chats user:123` (or `--send-to`, `--allow-files`). If the agent's `access` tool shows `blocks_all_on`, an [exception](agents.md#everything-except-some-chats) can't be looked up |
-| A client lists no Telegram tools | Check that `--tools` matches the access (`gramux access list` shows the default) and that serve is running |
+| `forbidden` from a tool | The request is outside that access. `gramux access show NAME` shows what it has. Add what it needs with `gramux access allow NAME read user:123` (or `send`, or `files`). If the agent's `access` tool shows `blocks_all_on`, a [block](agents.md#allow-and-block) can't be looked up |
+| A client lists no Telegram tools | Check that `--tools` matches the access (`gramux access show NAME` shows the default) and that serve is running |
 | `a service already answers` from serve | One service is already running. Use `gramux status` |
 | `in use by process N` from serve or import | That process has the database or the session file. Stop it first. The lock ends with its process, so the `.lock` file never needs deleting. Do not delete it while the service runs: a second process could then take a new one |
 | `has 2 names (hard links)` from serve or import | Each name of one file would have its own lock. Keep one name, and make the others copies |
@@ -150,7 +150,7 @@ Setup writes ordinary configuration files, which you can still edit by hand. `gr
 | database, sessions, files | Paths, relative to the configuration file |
 | engine | `fixture` or `gotd` |
 | accounts | `{tenant, id}`, plus `session` (`tdata`, `tdata_account`, `passcode_file`, `string_file`) and `mode` |
-| tokens | `name`, `sha256`, `tenant`, `accounts`, `scopes`, and the lists `read_chats`, `send_to` (`"*"` is every chat), `read_except`, `send_except`, `sources`, `bots` |
+| tokens | `name`, `sha256`, `tenant`, `accounts`, `scopes`, and the lists `read_chats`, `send_to` (`"*"` is every chat), `read_blocks`, `send_blocks`, `sources`, `bots` |
 | connection.idle_minutes | Disconnect idle normal accounts after N minutes (default 20; 0 stays connected) |
 | retention | How long things are kept: see [Retention](#retention) |
 | `retention` | Retention settings for jobs, approvals, messages, audit entries, actions and files |

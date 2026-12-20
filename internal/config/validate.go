@@ -435,20 +435,14 @@ func (c *Config) check() error {
 			}
 		}
 		g.SendTo = t.SendTo
-		for _, l := range []struct {
-			field, of  string
-			list, from []string
-		}{{"read_except", "read_chats", t.ReadExcept, t.ReadChats}, {"send_except", "send_to", t.SendExcept, t.SendTo}} {
-			if len(l.list) > 0 && len(l.from) == 0 {
-				return fmt.Errorf("token %s: %s takes chats out of %s, which is empty", t.Name, l.field, l.of)
-			}
-			for _, c := range l.list {
+		for field, blocks := range map[string][]string{"read_blocks": t.ReadBlocks, "send_blocks": t.SendBlocks} {
+			for _, c := range blocks {
 				if !policy.IsAlias(c) && !policy.IsFolder(c) && !chatID.MatchString(c) {
-					return fmt.Errorf("token %s: %s %q is not a chat id such as user:123, me or @username", t.Name, l.field, c)
+					return fmt.Errorf("token %s: %s %q is not a chat id such as user:123, me or @username", t.Name, field, c)
 				}
 			}
 		}
-		g.ReadExcept, g.SendExcept = t.ReadExcept, t.SendExcept
+		g.ReadBlocks, g.SendBlocks = t.ReadBlocks, t.SendBlocks
 		for _, act := range t.Approve {
 			if !slices.Contains(ApprovalActions, act) {
 				return fmt.Errorf("token %s: approve %q: approval gates %s", t.Name, act, strings.Join(ApprovalActions, ", "))

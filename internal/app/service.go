@@ -254,7 +254,7 @@ func (s *Service) Start(ctx context.Context, g policy.Grant, r Request) (job Job
 	if req.Join && !g.Can(policy.ScopeJoin) {
 		return Job{}, false, policy.ErrForbidden
 	}
-	if req.DeliverTo == SavedMessages && (!g.Can(policy.ScopeDeliver) || s.barsSelf(g, req.Account)) {
+	if req.DeliverTo == SavedMessages && (!g.Can(policy.ScopeDeliver) || s.barsSelf(ctx, g, req.Account)) {
 		return Job{}, false, policy.ErrForbidden
 	}
 	for _, ref := range req.Sources {
@@ -288,10 +288,18 @@ func (s *Service) Start(ctx context.Context, g policy.Grant, r Request) (job Job
 	return job, created, err
 }
 
-// barsSelf reports whether the account's own chat is an exception to sending.
-func (s *Service) barsSelf(g policy.Grant, account string) bool {
-	self, known := s.aliases.Load(aliasKey{engine.Account{Tenant: g.Tenant, User: account}, policy.Me})
-	return slices.Contains(g.SendExcept, policy.Me) || known && slices.Contains(g.SendExcept, self)
+// barsSelf reports whether the account's own chat is blocked for sending.
+// It is when nobody can tell.
+func (s *Service) barsSelf(ctx context.Context, g policy.Grant, account string) bool {
+	if len(g.SendBlocks) == 0 {
+		return false
+	}
+	blocks, all := s.chatsOf(engine.Account{Tenant: g.Tenant, User: account}, g.SendBlocks)
+	if !all || slices.Contains(g.SendBlocks, policy.Me) {
+		return true
+	}
+	self, err := s.ResolveChat(ctx, g, account, policy.Me)
+	return err != nil || slices.Contains(blocks, self)
 }
 
 // startJob creates a job, or returns the one under its key. Callers share a

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -90,6 +91,7 @@ func (s *Service) enter(what string, g policy.Grant, account, target string) (*c
 		return c, fmt.Errorf("%w: %s is a bot account, and bots cannot use %s yet", ErrUnsupported, account, what)
 	}
 	// Aliases on the grant's lists, "me" and "@username", stand for the chats they resolved to.
+	named := g
 	c.g = s.withAliases(g, c.a)
 	g = c.g
 	switch op.Target {
@@ -101,9 +103,14 @@ func (s *Service) enter(what string, g policy.Grant, account, target string) (*c
 			return c, policy.ErrForbidden
 		}
 	case botTarget:
-		name, err := botNamed(g, target)
+		// A block can name the bot, which only the grant as written tells, or be
+		// one that nobody can tell, which only the resolved one does.
+		name, err := botNamed(named, target)
 		if name != "" {
 			c.target, c.bot = name, name
+		}
+		if err == nil && !g.Bot(name) {
+			err = policy.ErrForbidden
 		}
 		if err != nil {
 			return c, err
@@ -113,6 +120,23 @@ func (s *Service) enter(what string, g policy.Grant, account, target string) (*c
 		return c, ErrUnsupported
 	}
 	return c, nil
+}
+
+// botOpen refuses a bot that is blocked by its ID or through a folder. Its name
+// was checked before.
+func (s *Service) botOpen(ctx context.Context, c *call) error {
+	blocks := slices.Concat(c.g.ReadBlocks, c.g.SendBlocks)
+	if len(blocks) == 0 {
+		return nil
+	}
+	info, err := s.Chats.ResolveBot(ctx, c.a, c.bot)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(blocks, info.ID) {
+		return policy.ErrForbidden
+	}
+	return nil
 }
 
 // botNamed is the name of a bot that the grant lists, as it is compared.

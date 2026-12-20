@@ -54,7 +54,10 @@ Accounts
                                or Telegram Desktop
 
 Agents
-  access list|add|revoke       what each agent may do
+  access list|show|add|revoke  what each agent may do
+  access allow|remove NAME read|send CHAT...
+  access block|unblock NAME CHAT...
+                               change one thing and keep the rest
   mcp add|remove CLIENT        connect codex, claude or cursor; manual prints the settings
   mcp [flags]                  what the client runs: passes its messages to the service
   skill install|uninstall      a short guide for the agent
@@ -192,9 +195,17 @@ remove requires a stopped service. It clears local account data, its managed
 session and its access grants. Preview with --dry-run. Without a terminal,
 pass --yes to confirm. The Telegram login stays open.`,
 	"access": `gramux access list [--config FILE]
+gramux access show NAME [--tenant T]
+gramux access allow   NAME read|send CHAT...|all
+gramux access remove  NAME read|send CHAT...|all
+gramux access allow|remove NAME files
+gramux access block   NAME [read|send] CHAT...
+gramux access unblock NAME [read|send] CHAT...
+gramux access renew   NAME SPAN
+gramux access revoke  NAME [--tenant T] [--force]
 gramux access add NAME --account IDS [--profile read-only|reply|research|custom]
                   [--chats IDS | --all-chats] [--send-to IDS | --send-to-all]
-                  [--except IDS] [--read-except IDS] [--send-except IDS] [--sources LIST]
+                  [--block IDS] [--block-read IDS] [--block-send IDS] [--sources LIST]
                   [--scopes LIST] [--bots LIST] [--allow-join] [--allow-deliver]
                   [--allow-files] [--allow-owner] [--owner-bot ID] [--allow-admin]
                   [--approve LIST] [--approve-chats IDS] [--approval-bot ID]
@@ -202,18 +213,18 @@ gramux access add NAME --account IDS [--profile read-only|reply|research|custom]
                   [--max-deletes-per-day N]
                   [--expires TIME] [--rotate] [--replace-access] [--dry-run]
                   [--tenant T]
-gramux access grant NAME [--chats IDS | --all-chats] [--send-to IDS | --send-to-all]
-                    [--except IDS] [--read-except IDS] [--send-except IDS]
-                    [--allow-files] [--tenant T] [--dry-run]
-gramux access ungrant NAME [--chats IDS] [--send-to IDS] [--files] [--tenant T] [--dry-run]
-gramux access revoke NAME [--tenant T] [--force]
 
-grant and ungrant change one part of an access and keep the rest: its expiry,
-limits, approvals and other permissions. add --replace-access sets all of it.
+A CHAT is user:123, chat:123, channel:123, me, @username or "folder:Title".
 
-An agent reaches only the chats you name, or, with --all-chats and --send-to-all,
-every chat but those in --except. An exception always wins. Taking a chat away
-from an agent that reaches every chat, or a folder, makes it an exception.
+  allow      let it read or send there; all is every chat, also later ones
+  remove     take that back; remove read all leaves the chats you named
+  block      keep a chat out whatever else is allowed; a block always wins.
+             Without read or send it is for both
+  unblock    end a block; what was allowed before counts again
+  renew      move the end of the access by SPAN, such as 24h or 30d
+
+These keep the rest of the access: its expiry, limits and approvals. They take
+--dry-run, --tenant T and --config FILE. add --replace-access sets all of it.
 
 Each access is a token for one agent. Its hash goes in the configuration and the
 token in tokens/NAME.token beside it, readable only by you. read-only lists
@@ -223,8 +234,9 @@ several tenants, --tenant says which access is meant.
 
 Changing an access's token, name or permissions ends what it asked for before:
 its research jobs, the writes that wait for approval and its OAuth clients.
-add and revoke tell a running service at once, with the owner's token, and say
-whether the change took effect.`,
+Every change is told to a running service at once, with the owner's token. If it
+could not be told, the command fails; the same command again tells it. After
+renew, restart it instead: a second renew adds the time twice.`,
 	"skill": `gramux skill install [--client codex,claude] [--dir DIR] [--force]
 gramux skill uninstall [--client codex,claude] [--dir DIR] [--force]
 

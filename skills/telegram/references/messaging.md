@@ -19,7 +19,7 @@
 
 ## Reply only when authorized
 
-- Sending works only to recipients on the token's send list (`*` is every chat) that are not in `send_except`, and `send` returns `forbidden` for any other chat. Check that the chat is allowed before you draft a long reply.
+- Sending works only to recipients on the token's send list (`*` is every chat) that are not in `send_blocks`, and `send` returns `forbidden` for any other chat. Check that the chat is allowed before you draft a long reply.
 - Use `reply_to` with a message id to answer a specific message.
 - Resolve uncertainty about the recipient or intent before sending. If asked for a draft, show it in the conversation.
 - Keep a stable `idempotency_key` for the intended message, such as `reply-2026-12-14-alice-1`. Don't put private text in the key.

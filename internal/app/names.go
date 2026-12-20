@@ -30,7 +30,7 @@ func (n *names) clock() time.Time {
 const graceLife = 5 * time.Minute
 
 // maxHold is how long it does so in all. The name may be somebody else's by
-// then, and an exception by that name would leave them out no more.
+// then, and a block by that name would keep them out no more.
 const maxHold = 24 * time.Hour
 
 type remembered struct {

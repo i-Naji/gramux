@@ -63,10 +63,10 @@ type Grant struct {
 	// SendTo lists the chats this caller may send to, by their id in the
 	// chat list, or "*" for any. An empty list allows none.
 	SendTo []string
-	// ReadExcept and SendExcept are chats that ReadChats and SendTo do not
+	// ReadBlocks and SendBlocks are chats that ReadChats and SendTo do not
 	// reach, whatever else those lists say.
-	ReadExcept []string `json:",omitempty"`
-	SendExcept []string `json:",omitempty"`
+	ReadBlocks []string `json:",omitempty"`
+	SendBlocks []string `json:",omitempty"`
 	// Approve lists the writes that wait for the owner's approval, and
 	// ApproveChats, when set, the only chats where they wait.
 	Approve      []string `json:",omitempty"`
@@ -99,9 +99,9 @@ func (g Grant) Account(id string) bool {
 }
 
 // Source reports whether the grant may search a channel, by its name as
-// ParseSource writes it. An exception to reading holds here as well.
+// ParseSource writes it. A block of reading holds here as well.
 func (g Grant) Source(ref string) bool {
-	if slices.ContainsFunc(g.ReadExcept, func(c string) bool { return AliasKey(c) == ref }) {
+	if slices.ContainsFunc(g.ReadBlocks, func(c string) bool { return AliasKey(c) == ref }) {
 		return false
 	}
 	if len(g.Sources) == 0 {
@@ -159,7 +159,12 @@ const ScopeMark = "mark"
 // start them, send them text, read the chat and press callback buttons.
 const ScopeInteract = "interact"
 
+// Bot reports whether the grant may talk to a bot, by its @name in lower case.
+// A block of the bot's name, for reading or sending, holds here as well.
 func (g Grant) Bot(name string) bool {
+	if slices.ContainsFunc(slices.Concat(g.ReadBlocks, g.SendBlocks), func(c string) bool { return AliasKey(c) == name }) {
+		return false
+	}
 	for _, b := range g.Bots {
 		if b == "*" || b == name {
 			return true
@@ -177,12 +182,11 @@ const ScopeDelete = "delete"
 // nothing as read.
 const ScopeRead = "read"
 
-func (g Grant) Readable(chat string) bool { return reaches(g.ReadChats, g.ReadExcept, chat) }
+func (g Grant) Readable(chat string) bool { return reaches(g.ReadChats, g.ReadBlocks, chat) }
 
-// reaches reports whether a list takes a chat in and its exceptions do not
-// take it out again.
-func reaches(list, except []string, chat string) bool {
-	return Takes(list, chat) && !slices.Contains(except, chat)
+// reaches reports whether a list takes a chat in and no block keeps it out.
+func reaches(list, blocks []string, chat string) bool {
+	return Takes(list, chat) && !slices.Contains(blocks, chat)
 }
 
 // LoginCodes is Telegram's own chat, in which it sends the codes that sign in
@@ -201,7 +205,7 @@ const Every = "*"
 // ScopeSend allows sending text to the chats on the grant's SendTo list.
 const ScopeSend = "send"
 
-func (g Grant) Sendable(chat string) bool { return reaches(g.SendTo, g.SendExcept, chat) }
+func (g Grant) Sendable(chat string) bool { return reaches(g.SendTo, g.SendBlocks, chat) }
 
 // Shows reports whether the grant may see an event: one in a chat by the chat,
 // and an inline query, which is in none, by the person who typed it.
@@ -248,7 +252,7 @@ func IsAlias(chat string) bool { return chat == Me || chatName.MatchString(chat)
 
 // named is every entry of the grant's lists of chats.
 func (g Grant) named() []string {
-	return slices.Concat(g.ReadChats, g.SendTo, g.ReadExcept, g.SendExcept, g.ApproveChats)
+	return slices.Concat(g.ReadChats, g.SendTo, g.ReadBlocks, g.SendBlocks, g.ApproveChats)
 }
 
 // Lists reports whether an alias, in lower case, is on the grant's Lists.

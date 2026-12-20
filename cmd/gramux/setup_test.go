@@ -465,32 +465,3 @@ func TestAConfigurationUnderAnotherNameIsFoundNotReplaced(t *testing.T) {
 		t.Fatalf("second configuration: %v", err)
 	}
 }
-
-func TestAccessGrantAddsOneThingAndKeepsTheRest(t *testing.T) {
-	w := newWorld(t)
-	w.must("setup", "--fixture", "--non-interactive", "--config", w.cfg, "--chats", "me", "--listen", freeAddr(t))
-	w.must("access", "add", "helper", "--account", "U1", "--chats", "user:1", "--expires", "2030-01-01T00:00:00Z", "--config", w.cfg)
-	before := w.token("helper")
-
-	out := w.must("access", "grant", "helper", "--chats", "user:2", "--send-to", "me", "--allow-files", "--config", w.cfg)
-	contains(t, out, "before:", "after:", "Its tools are now")
-	after := w.token("helper")
-	if !slices.Equal(after.ReadChats, []string{"user:1", "user:2"}) || !slices.Equal(after.SendTo, []string{"me"}) {
-		t.Fatalf("after grant: %+v", after)
-	}
-	if after.ExpiresAt != before.ExpiresAt || after.SHA256 != before.SHA256 {
-		t.Fatal("grant lost the expiry or changed the token")
-	}
-
-	w.must("access", "ungrant", "helper", "--chats", "user:1", "--files", "--config", w.cfg)
-	less := w.token("helper")
-	if !slices.Equal(less.ReadChats, []string{"user:2"}) || slices.Contains(less.Scopes, "files") || !slices.Contains(less.Scopes, "send") {
-		t.Fatalf("after ungrant: %+v", less)
-	}
-	if _, err := w.run("access", "grant", "nobody", "--chats", "me", "--config", w.cfg); err == nil || !strings.Contains(err.Error(), "no access called nobody") {
-		t.Fatalf("grant to a missing access: %v", err)
-	}
-	if _, err := w.run("access", "grant", "helper", "--config", w.cfg); err == nil {
-		t.Fatal("a grant of nothing passed")
-	}
-}

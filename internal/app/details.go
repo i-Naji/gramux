@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/i-Naji/gramux/internal/engine"
@@ -300,11 +301,17 @@ func (s *Service) PostSearch(ctx context.Context, g policy.Grant, account string
 	if err != nil {
 		return GlobalView{}, err
 	}
+	// A block that nobody can tell could be of any channel.
+	blocks, all := s.chatsOf(c.a, g.ReadBlocks)
+	if !all {
+		return GlobalView{}, policy.ErrForbidden
+	}
 	found, err := s.Chats.SearchPosts(ctx, c.a, tag, q.Cursor, limit)
 	if err != nil {
 		return GlobalView{}, cursorErr(err)
 	}
-	return GlobalView{Messages: found.Messages, Next: found.Next}, nil
+	open := slices.DeleteFunc(found.Messages, func(m engine.FoundMessage) bool { return slices.Contains(blocks, m.Chat) })
+	return GlobalView{Messages: open, Next: found.Next}, nil
 }
 
 // SavedQuery selects the parts of Saved Messages.

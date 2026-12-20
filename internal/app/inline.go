@@ -21,7 +21,7 @@ type InlineRequest struct {
 
 // inline checks that the grant may use the bot, besides writing to the
 // chat, and takes it into the call.
-func (s *Service) inline(c *call, bot, query string) error {
+func (s *Service) inline(ctx context.Context, c *call, bot, query string) error {
 	if !c.g.Can(policy.ScopeInteract) {
 		return policy.ErrForbidden
 	}
@@ -32,6 +32,9 @@ func (s *Service) inline(c *call, bot, query string) error {
 	}
 	if err == nil && s.Actions == nil {
 		err = ErrUnsupported
+	}
+	if err == nil {
+		err = s.botOpen(ctx, c)
 	}
 	return err
 }
@@ -45,7 +48,7 @@ func (s *Service) InlineQuery(ctx context.Context, g policy.Grant, account, chat
 	if err != nil {
 		return engine.InlinePage{}, err
 	}
-	if err := s.inline(c, in.Bot, in.Query); err != nil {
+	if err := s.inline(ctx, c, in.Bot, in.Query); err != nil {
 		return engine.InlinePage{}, err
 	}
 	if _, err := s.botChat(ctx, c); err != nil {
@@ -77,7 +80,7 @@ func (s *Service) InlineSend(ctx context.Context, g policy.Grant, account, chat 
 	if err != nil {
 		return ActionResult{}, err
 	}
-	if err := s.inline(c, in.Bot, in.Query); err != nil {
+	if err := s.inline(ctx, c, in.Bot, in.Query); err != nil {
 		return ActionResult{}, err
 	}
 	if in.ResultID == "" || len(in.ResultID) > 256 {

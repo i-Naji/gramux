@@ -155,7 +155,7 @@ func (s *Service) allowed(a engine.Account, list []string) []string {
 // withAliases is the grant with each alias on its lists replaced by the
 // chat it resolved to for the account. An alias not resolved yet matches no
 // chat. On the list of chats where writes wait it may be any chat, so there
-// all of them do, and as an exception it leaves nothing of its list.
+// all of them do, and as a block it leaves nothing of its list.
 func (s *Service) withAliases(g policy.Grant, a engine.Account) policy.Grant {
 	if len(g.Aliases()) == 0 && len(g.Folders()) == 0 {
 		return g
@@ -165,12 +165,12 @@ func (s *Service) withAliases(g policy.Grant, a engine.Account) policy.Grant {
 	if g.ApproveChats, all = s.chatsOf(a, g.ApproveChats); !all {
 		g.ApproveChats = nil
 	}
-	// An exception that nobody can tell could be any chat, so none is allowed.
-	if g.ReadExcept, all = s.chatsOf(a, g.ReadExcept); !all {
-		g.ReadChats = nil
+	// A block that nobody can tell could be of any chat, so none is allowed.
+	if g.ReadBlocks, all = s.chatsOf(a, g.ReadBlocks); !all {
+		g.ReadChats, g.Bots = nil, nil
 	}
-	if g.SendExcept, all = s.chatsOf(a, g.SendExcept); !all {
-		g.SendTo = nil
+	if g.SendBlocks, all = s.chatsOf(a, g.SendBlocks); !all {
+		g.SendTo, g.Bots = nil, nil
 	}
 	return g
 }
