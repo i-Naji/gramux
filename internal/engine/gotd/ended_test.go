@@ -1,6 +1,7 @@
 package gotd_test
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"sync"
@@ -162,5 +163,35 @@ func TestABorrowedLoginIsTriedAgainLater(t *testing.T) {
 	mu.Unlock()
 	if _, err := r.live.Engine.Resolve(ctx, t1, "@a_channel"); err != nil {
 		t.Errorf("an hour later: %v", err)
+	}
+}
+
+// Between the end of a login and the end of its connection, nobody is told
+// that the account is still signed in.
+func TestAnEndedLoginIsNotTakenForAGoodOne(t *testing.T) {
+	var r *liveRig
+	got := make(chan engine.LoginState, 1)
+	r, _ = onDemand(t, time.Minute, func(l *gotd.Live) {
+		l.OnEnded = func(*engine.LoginEnded) { // runs while the connection is still up
+			short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+			defer cancel()
+			st, _ := l.StartLogin(short, t1)
+			got <- st
+		}
+	})
+	if _, err := r.live.Engine.Resolve(ctx, t1, "@a_channel"); err != nil {
+		t.Fatal(err)
+	}
+	r.conn.mu.Lock()
+	r.conn.signedIn, r.conn.revoked = false, true
+	r.conn.mu.Unlock()
+	_, _ = r.live.Engine.History(ctx, t1, "@a_channel", "")
+	select {
+	case st := <-got:
+		if st.State == engine.LoginDone {
+			t.Errorf("%+v", st)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the end was not told")
 	}
 }

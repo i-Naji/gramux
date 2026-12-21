@@ -106,7 +106,9 @@ func (l *Live) signOutOf(a engine.Account, api *tg.Client, over func(error)) fun
 		s.mu.Lock()
 		s.ended = endedState{err: &engine.LoginEnded{Account: a, Reason: engine.SignedOut, Since: l.now().UTC(), Source: engine.OwnLogin, ConfigArg: l.ConfigArg},
 			n: s.ended.n + 1, due: l.now().Add(endedAgain)}
+		s.login = nil
 		s.mu.Unlock()
+		s.woke()
 		if err := os.Remove(l.SessionPath(a) + OwnMark); err != nil && !errors.Is(err, os.ErrNotExist) {
 			l.log().Warn("the note of a login that is over stays", "account", a.String(), "err", err)
 		}

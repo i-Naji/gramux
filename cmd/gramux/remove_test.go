@@ -68,7 +68,7 @@ func seedRemoval(t *testing.T, w *world, same bool) (gone, kept []string) {
 	gone = []string{
 		filepath.Join(cfg.Files, "T", "first", "managed", "download"),
 		filepath.Join(cfg.Files, ".staging", "aaaaaaaaaa", "copy"),
-		session, session + ".imported", w.tokenFile("one"),
+		session, session + ".imported", w.tokenFile("one"), session + ".own",
 	}
 	kept = []string{
 		filepath.Join(cfg.Files, "T", "first", "owner", "original"),

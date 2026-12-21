@@ -355,7 +355,7 @@ func (l *Live) serveUser(ctx context.Context, a engine.Account, c Conn) error {
 		login.st = engine.LoginState{State: engine.LoginDone}
 	} else {
 		user = nil
-		l.ended(ctx, a, reason)
+		_ = l.ended(ctx, a, reason)
 		// A notice left over from an earlier connection is not for this one.
 		select {
 		case <-s.scanned:

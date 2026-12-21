@@ -93,6 +93,7 @@ func (l *Live) ended(ctx context.Context, a engine.Account, reason string) *engi
 		e = s.ended.err
 	}
 	s.ended = endedState{err: e, n: s.ended.n + 1, due: l.now().Add(endedAgain)}
+	s.login = nil // whoever signs in again waits for the next connection
 	s.mu.Unlock()
 	s.woke()
 	if first && reason != engine.NeverSignedIn && l.OnEnded != nil {
@@ -157,7 +158,7 @@ func (l *Live) noteEnd(ctx context.Context, a engine.Account, err error) bool {
 	}
 	reason, lost := authLost(err)
 	if lost && !l.isBot(a) {
-		l.ended(ctx, a, reason)
+		_ = l.ended(ctx, a, reason)
 	}
 	return lost
 }
