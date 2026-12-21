@@ -14,16 +14,18 @@ import (
 	"github.com/i-Naji/gramux/internal/engine"
 )
 
-// Login is the QR login of one account. The owner scans a code with a
-// Telegram app that is already signed in; the service never sees a phone
-// number or a login code.
+// Login is the login of one account. By QR code, the owner scans a code with
+// a Telegram app that is already signed in, and the service never sees a phone
+// number or a login code. phone.go has the login by phone number.
 //
-// The flow is Telegram's (core.telegram.org/api/qr-login): export a token,
+// The QR flow is Telegram's (core.telegram.org/api/qr-login): export a token,
 // show it, and when the app has accepted it export again to receive the
 // authorization. An account with two-step verification then also needs its
 // password.
 type Login struct {
 	QR qrlogin.QR
+	// Auth signs in with a phone number and a code.
+	Auth *auth.Client
 	// CheckPassword completes two-step verification.
 	CheckPassword func(ctx context.Context, password string) (*tg.AuthAuthorization, error)
 	Now           func() time.Time
@@ -33,8 +35,9 @@ type Login struct {
 	// OnAuthorized is called once, when the account is connected.
 	OnAuthorized func(user *tg.User)
 
-	mu sync.Mutex
-	st engine.LoginState
+	mu   sync.Mutex
+	st   engine.LoginState
+	code phoneCode // set in LoginCode
 }
 
 // Status reports the login without asking Telegram.
@@ -48,7 +51,7 @@ func (l *Login) status() engine.LoginState {
 	switch {
 	case l.st.State == "":
 		return engine.LoginState{State: engine.LoginNone}
-	case l.st.State == engine.LoginScan && !l.Now().Before(l.st.Expires):
+	case (l.st.State == engine.LoginScan || l.st.State == engine.LoginCode) && !l.Now().Before(l.st.Expires):
 		return engine.LoginState{State: engine.LoginNone, Reason: "code_expired"}
 	}
 	return l.st
@@ -81,7 +84,8 @@ func (l *Login) done(ctx context.Context, a *tg.AuthAuthorization) error {
 func (l *Login) Start(ctx context.Context) (engine.LoginState, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if st := l.status(); st.State != engine.LoginNone {
+	// Who asks for a code to scan has given up on the one for a phone number.
+	if st := l.status(); st.State != engine.LoginNone && st.State != engine.LoginCode {
 		return st, nil
 	}
 	res, err := l.QR.ExportResult(ctx)

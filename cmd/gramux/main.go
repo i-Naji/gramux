@@ -50,7 +50,7 @@ Get started
 
 Accounts
   account list|add|remove      your Telegram accounts and bots
-  login [ACCOUNT]              scan a QR code, or pair a bot with you
+  login [ACCOUNT]              scan a QR code, use --phone, or pair a bot with you
   logout [ACCOUNT]             end a login that Gramux made at Telegram
   import --account ID          copy a session from Telethon, Pyrogram, GramJS, gogram
                                or Telegram Desktop
@@ -135,11 +135,13 @@ copy. The service can keep running. It also lists incomplete backups left by
 interrupted commands. Sessions, the configuration and tokens are not in it.
 To restore: stop the service, move the database and its -wal and -shm files
 away, and put FILE in the database's place.`,
-	"login": `gramux login [ACCOUNT] [--config FILE] [--url URL] [--token-file FILE] [--repair]
+	"login": `gramux login [ACCOUNT] [--phone] [--config FILE] [--url URL] [--token-file FILE]
+             [--repair]
 
-Gramux has to run. ACCOUNT can be left out if there is only one. For a user account, scan the QR code in Telegram
-under Settings, Devices, Link Desktop Device. Enter your two-step password
-if asked. For a bot, open the private link and press Start. Use --repair
+Gramux has to run. ACCOUNT can be left out if there is only one. For a user
+account, scan the QR code in Telegram under Settings, Devices, Link Desktop
+Device, or add --phone to type your phone number and the code Telegram sends.
+Neither is saved. Enter your two-step password if asked. For a bot, open the private link and press Start. Use --repair
 only to forget its paired owner and pair again.
 
 The owner token comes from --token-file, GRAMUX_TOKEN or the owner token file
@@ -191,7 +193,7 @@ client. The registration uses the access called CLIENT unless --access names
 another. remove deletes the registration; with --revoke it also deletes that
 access and its token, or nothing if the access cannot be revoked.`,
 	"account": `gramux account list [--config FILE]
-gramux account add ID [--tenant T] (--qr | --tdata DIR [--tdata-account N]
+gramux account add ID [--tenant T] (--qr | --phone | --tdata DIR [--tdata-account N]
                    [--passcode-file FILE] | --session-file FILE) [--mode light|normal]
 gramux account add ID --bot-token-file FILE [--allow-users IDS] [--tenant T]
 gramux account remove ID [--sign-out] [--tenant T] [--dry-run] [--yes] [--config FILE]

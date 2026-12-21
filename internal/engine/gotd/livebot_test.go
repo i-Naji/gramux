@@ -2,6 +2,7 @@ package gotd_test
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"os"
 	"path/filepath"
@@ -69,6 +70,7 @@ func (c *botConn) Status(context.Context) (*auth.Status, error) {
 	}
 	return &auth.Status{Authorized: true, User: botUser()}, nil
 }
+func (c *botConn) Auth() *auth.Client { return auth.NewClient(c.API(), rand.Reader, 1, "hash") }
 func (c *botConn) Password(context.Context, string) (*tg.AuthAuthorization, error) {
 	return nil, errors.New("bots have no password")
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -154,8 +155,6 @@ func TestAnAccountIsSignedOut(t *testing.T) {
 	}
 	var asked []string
 	refuse := true
-	svc.answer = nil
-	_ = svc.unload(context.Background(), nil)
 	svc.answer = http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/logout") {
 			asked = append(asked, r.Method+" "+r.URL.Path)
@@ -167,9 +166,6 @@ func TestAnAccountIsSignedOut(t *testing.T) {
 			fmt.Fprint(rw, `{"state":"none","reason":"signed_out"}`)
 		}
 	})
-	if err := svc.load(t.Context(), nil, ""); err != nil {
-		t.Fatal(err)
-	}
 	// What Telegram did not confirm removes nothing.
 	out, err := w.with(svc, "", false, "account", "remove", "second", "--sign-out", "--yes")
 	if err == nil || !strings.Contains(err.Error(), "nothing was removed") || len(svc.did) != 0 || len(w.load().AccountList) != 2 {
@@ -199,6 +195,46 @@ func TestAnAccountIsSignedOut(t *testing.T) {
 	}
 }
 
+func TestAnAccountIsAddedByPhoneNumber(t *testing.T) {
+	w, svc := atWork(t)
+	var bodies []string
+	state := `{"state":"none"}`
+	svc.answer = http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.Path, "/login") {
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		if len(body) > 0 {
+			bodies = append(bodies, r.URL.Path+" "+string(body))
+		}
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/phone"):
+			state = `{"state":"code_needed","sent":"app","length":5}`
+		case strings.HasSuffix(r.URL.Path, "/code"):
+			state = `{"state":"authorized"}`
+		}
+		fmt.Fprint(rw, state)
+	})
+	// By phone number, yes to the restart, the number and the code.
+	out, err := w.with(svc, "2\n\n+44 20 7946 0000\n12345\n", true, "account", "add", "second")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	contains(t, out, "Phone number (Telegram sends you a code)", "second is connected.")
+	want := []string{`/admin/accounts/second/login/phone {"phone":"+44 20 7946 0000"}`, `/admin/accounts/second/login/code {"code":"12345"}`}
+	if !slices.Equal(bodies, want) {
+		t.Errorf("sent %q", bodies)
+	}
+	if raw, _ := os.ReadFile(w.cfg); strings.Contains(string(raw), "7946") {
+		t.Error("the configuration holds the number")
+	}
+	out, err = w.with(svc, "n\n", true, "account", "add", "third", "--phone")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	contains(t, out, "then gramux login third --phone")
+}
+
 // An owner's token says whose account it is, so with the same ID in two
 // tenants a guess could sign out the wrong one.
 func TestAnAccountOfTwoTenantsIsNotGuessed(t *testing.T) {
@@ -215,5 +251,12 @@ func TestAnAccountOfTwoTenantsIsNotGuessed(t *testing.T) {
 	home, work := ownerToken(cfg.File(), cfg, engine.Account{Tenant: "home", User: "main"}), ownerToken(cfg.File(), cfg, engine.Account{Tenant: "work", User: "main"})
 	if home == "" || work == "" || home == work {
 		t.Errorf("each tenant has an owner: %t %t, same %t", home != "", work != "", home == work)
+	}
+}
+
+func TestAnAccountHasOneWayToSignIn(t *testing.T) {
+	w, svc := atWork(t)
+	if _, err := w.with(svc, "", false, "account", "add", "second", "--qr", "--phone"); err == nil || !strings.Contains(err.Error(), "choose one way") {
+		t.Errorf("%v", err)
 	}
 }

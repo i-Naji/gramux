@@ -140,3 +140,51 @@ func TestALoginOfAnotherAppIsNotSignedOut(t *testing.T) {
 		})
 	}
 }
+
+func TestAPhoneNumberSignsInAnAccountOnDemand(t *testing.T) {
+	r, _ := onDemand(t, time.Minute, func(l *gotd.Live) { l.Dir = t.TempDir(); putSession(t, l, 1) })
+	r.conn.mu.Lock()
+	r.conn.signedIn = false
+	r.conn.mu.Unlock()
+	testkit.Eventually(t, "a code", func() bool {
+		st, err := r.live.SubmitPhone(ctx, t1, "+442079460000")
+		return err == nil && st.State == engine.LoginCode
+	})
+	if st, err := r.live.SubmitCode(ctx, t1, "54321"); err != nil || st.Reason != "code_invalid" {
+		t.Fatalf("a wrong code: %+v %v", st, err)
+	}
+	if st, err := r.live.SubmitCode(ctx, t1, "12345"); err != nil || st.State != engine.LoginDone {
+		t.Fatalf("the code: %+v %v", st, err)
+	}
+	testkit.Eventually(t, "the account is connected", func() bool { return r.live.Engine.Connected(t1) })
+	// It is a login that Gramux made, so Gramux can end it.
+	if err := r.live.SignOut(ctx, t1); err != nil {
+		t.Fatal(err)
+	}
+	// The account stays the user it was.
+	r.conn.mu.Lock()
+	r.conn.user = 2
+	_, before := r.conn.kept, r.conn.dropped
+	r.conn.mu.Unlock()
+	testkit.Eventually(t, "another code", func() bool {
+		st, err := r.live.SubmitPhone(ctx, t1, "+442079460001")
+		return err == nil && st.State == engine.LoginCode
+	})
+	if st, err := r.live.SubmitCode(ctx, t1, "12345"); err == nil {
+		t.Fatalf("someone else signed in: %+v", st)
+	}
+	if _, dropped := r.conn.counts(); dropped != before+1 {
+		t.Errorf("the login of someone else was ended %d times", dropped-before)
+	}
+}
+
+func TestOnlyALoginOfItsOwnTakesAPhoneNumber(t *testing.T) {
+	for name, l := range map[string]*gotd.Live{
+		"a bot":    {Bots: map[engine.Account]gotd.BotAccount{t1: {}}},
+		"in place": {Sources: map[engine.Account]gotd.AuthSource{t1: {StringFile: "x"}}},
+	} {
+		if _, err := l.SubmitPhone(ctx, t1, "+442079460000"); !errors.Is(err, engine.ErrRejected) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

@@ -10,6 +10,7 @@
 - `gramux login` sends the owner's token and your two-step password only to this computer or over https, and the token from the configuration only to that configuration's own service. A wrong two-step password is asked for again instead of ending in an error.
 - `--qr --mode light` is refused: such an account could never sign in.
 - `gramux login` needs no account name when only one account signs in here. `gramux account add NAME` asks how to sign in, restarts the background service and signs in. `gramux account remove` stops the background service for its work and starts it again.
+- You can sign in with your phone number and the code that Telegram sends, instead of a QR code: `gramux login --phone`, `gramux account add NAME --phone`, or in `gramux setup`. The number, the code and the password are asked for at the terminal and never saved or logged.
 - `gramux logout [ACCOUNT]` ends a login at Telegram, and `gramux account remove ID --sign-out` does so before it removes the account. Only logins that Gramux made itself, from this version on, are ended. If Telegram doesn't confirm it, nothing changes.
 - What Gramux tells you to run fits how it runs here: `gramux service start` or `restart` where the background service is installed.
 - `gramux setup` asks for the Telegram API ID and hash once and keeps them, the ID in the configuration (`api_id`) and the hash in the private file `api_hash` beside it. `gramux serve` and the background service need nothing from the terminal.

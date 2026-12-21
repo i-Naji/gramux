@@ -27,6 +27,7 @@ type fakeService struct {
 	hold        func() (func(), error) // takes the locks that the real one has
 	free        func()
 	srv         *http.Server
+	ln          net.Listener
 }
 
 func (f *fakeService) path() (string, error) { return filepath.Join(f.dir, "gramux.unit"), nil }
@@ -76,11 +77,14 @@ func (f *fakeService) load(ctx context.Context, _ *cli, _ string) error {
 	if err != nil {
 		return err
 	}
-	f.srv = &http.Server{Handler: f.answer}
-	if f.answer == nil {
-		f.srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
-	}
-	go func() { _ = f.srv.Serve(ln) }()
+	// A test can change the answer while this runs.
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if f.answer != nil {
+			f.answer.ServeHTTP(w, r)
+		}
+	})}
+	f.srv, f.ln = srv, ln
+	go func() { _ = srv.Serve(ln) }()
 	return nil
 }
 
@@ -95,6 +99,7 @@ func (f *fakeService) unload(ctx context.Context, _ *cli) error {
 	}
 	if f.srv != nil {
 		_ = f.srv.Close()
+		_ = f.ln.Close() // also when Serve has not begun
 		f.srv = nil
 	}
 	return nil
@@ -324,5 +329,5 @@ func TestSetupWithoutATerminalLeavesTheQRCodeForLater(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("setup without a terminal waited for a QR code")
 	}
-	contains(t, out.String(), "Connect main by QR code: gramux login main", "running in the background")
+	contains(t, out.String(), "Connect main: gramux login main", "running in the background")
 }

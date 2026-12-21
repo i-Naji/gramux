@@ -2,6 +2,7 @@ package gotd_test
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -80,6 +81,24 @@ func (c *scriptedConn) Invoke(ctx context.Context, in bin.Encoder, out bin.Decod
 		}
 		return out.Decode(&b)
 	}
+	var answer bin.Encoder
+	switch in := in.(type) {
+	case *tg.AuthSendCodeRequest:
+		answer = &tg.AuthSentCode{Type: &tg.AuthSentCodeTypeApp{Length: 5}, PhoneCodeHash: "h"}
+	case *tg.AuthSignInRequest:
+		if in.PhoneCode != "12345" || in.PhoneCodeHash != "h" {
+			return tgerr.New(400, "PHONE_CODE_INVALID")
+		}
+		c.signedIn = true
+		answer = &tg.AuthAuthorization{User: &tg.User{ID: c.who()}}
+	}
+	if answer != nil {
+		var b bin.Buffer
+		if err := answer.Encode(&b); err != nil {
+			return err
+		}
+		return out.Decode(&b)
+	}
 	if _, ok := in.(*tg.AuthExportLoginTokenRequest); !ok {
 		return c.srv.Invoke(ctx, in, out)
 	}
@@ -114,6 +133,7 @@ func (c *scriptedConn) Status(context.Context) (*auth.Status, error) {
 	me.SetAccessHash(77)
 	return &auth.Status{Authorized: true, User: me}, nil
 }
+func (c *scriptedConn) Auth() *auth.Client { return auth.NewClient(c.API(), rand.Reader, 1, "hash") }
 func (c *scriptedConn) Password(context.Context, string) (*tg.AuthAuthorization, error) {
 	return nil, errors.New("the scripted account has no password")
 }

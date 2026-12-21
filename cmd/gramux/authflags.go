@@ -16,7 +16,7 @@ import (
 
 // authFlags choose how a new account is authorized.
 type authFlags struct {
-	qr                bool
+	qr, phone         bool
 	tdata, sessionStr string
 	passcode          string
 	tdataAccount      int
@@ -27,6 +27,7 @@ type authFlags struct {
 
 func (f *authFlags) register(fs *flag.FlagSet) {
 	fs.BoolVar(&f.qr, "qr", false, "managed login: scan a QR code with gramux login after serve starts")
+	fs.BoolVar(&f.phone, "phone", false, "managed login with your phone number and a code that Telegram sends")
 	fs.StringVar(&f.tdata, "tdata", "", "Telegram Desktop's tdata folder, used in place")
 	fs.IntVar(&f.tdataAccount, "tdata-account", 0, "which account of the tdata folder, from 0")
 	fs.StringVar(&f.passcode, "passcode-file", "", "file holding Telegram Desktop's local passcode, if it has one")
@@ -37,8 +38,11 @@ func (f *authFlags) register(fs *flag.FlagSet) {
 }
 
 func (f authFlags) given() bool {
-	return f.qr || f.tdata != "" || f.sessionStr != "" || f.botToken != ""
+	return f.managed() || f.tdata != "" || f.sessionStr != "" || f.botToken != ""
 }
+
+// managed reports whether Gramux makes the login itself.
+func (f authFlags) managed() bool { return f.qr || f.phone }
 
 // account builds the entry. Files are checked to exist; their content is
 // not read until the service connects.
@@ -51,13 +55,13 @@ func (f authFlags) account(tenant, id string) (config.Account, error) {
 		return a, err
 	}
 	n := 0
-	for _, b := range []bool{f.qr, f.tdata != "", f.sessionStr != "", f.botToken != ""} {
+	for _, b := range []bool{f.qr, f.phone, f.tdata != "", f.sessionStr != "", f.botToken != ""} {
 		if b {
 			n++
 		}
 	}
 	if n != 1 {
-		return a, errors.New("choose one way to authorize the account: --qr, --tdata DIR, --session-file FILE or --bot-token-file FILE")
+		return a, errors.New("choose one way to authorize the account: --qr, --phone, --tdata DIR, --session-file FILE or --bot-token-file FILE")
 	}
 	if f.allowUsers != "" && f.botToken == "" {
 		return a, errors.New("--allow-users goes with --bot-token-file")
@@ -85,8 +89,8 @@ func (f authFlags) account(tenant, id string) (config.Account, error) {
 	if f.mode != "" && f.mode != "light" && f.mode != "normal" {
 		return a, fmt.Errorf("--mode %q: light or normal", f.mode)
 	}
-	if f.qr && f.mode == "light" {
-		return a, errors.New("a QR login is made in normal mode: leave out --mode light. Once it is signed in, \"mode\": \"light\" can be set in the configuration")
+	if f.managed() && f.mode == "light" {
+		return a, errors.New("a login of its own is made in normal mode: leave out --mode light. Once it is signed in, \"mode\": \"light\" can be set in the configuration")
 	}
 	if f.tdata == "" && (f.passcode != "" || f.tdataAccount != 0) {
 		return a, errors.New("--passcode-file and --tdata-account go with --tdata")

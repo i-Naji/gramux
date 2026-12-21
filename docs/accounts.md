@@ -19,6 +19,22 @@ gramux setup --live
 
 For a new QR login, start Gramux when prompted and scan the code from **Settings → Devices → Link Desktop Device** in Telegram. Later, with Gramux running, `gramux login` does the same. If several accounts sign in here, name one: `gramux login main`. You can end this session in Telegram's device list.
 
+### With your phone number
+
+No second device to scan with? Choose **Phone number** in `gramux setup`, or run:
+
+```sh
+gramux login main --phone
+```
+
+Type the number with its country code, then the code that Telegram sends you, and your two-step password if you have one. The code comes to your Telegram app if you use one, else by SMS or a call. Press Enter without a code to have it sent again. Codes run out, and Telegram gives few of them, so use the QR code if you can.
+
+- It needs a terminal. Gramux does not take the number, the code or the password as an option, and does not save or log them.
+- Type the code only into your own terminal. Never give it to an agent or anyone else.
+- It does not make new Telegram accounts, and does not take codes sent by email. Use the QR code there.
+
+### With an existing session
+
 To reuse an existing session, choose the Telegram Desktop data folder or a session string file. For Desktop, choose the account index starting at zero and supply a passcode file if needed. Gramux reads the source without modifying it. Keep the original client disconnected while using that authorization.
 
 ## Scripted setup
@@ -102,7 +118,7 @@ How to sign in again depends on where the login came from:
 
 | Login | How |
 |---|---|
-| QR code | `gramux login ID` |
+| QR code or phone number | `gramux login ID`, or `gramux login ID --phone` |
 | Telegram Desktop's `tdata`, used in place | Sign in again in Telegram Desktop |
 | Session string file, used in place | Put a new session string in the file |
 | Imported copy | Stop Gramux, then `gramux import --force --account ID` with the new session |
@@ -126,7 +142,7 @@ Sessions used in place and imported ones default to light mode, and QR logins to
 gramux account add work
 ```
 
-It asks how to sign in. If Gramux runs in the background, it then restarts it and shows the QR code. To answer in the command, add `--qr`, `--tdata FOLDER`, `--session-file FILE` or `--bot-token-file FILE`. Without a terminal, or if `gramux serve` runs in one, it says what to do next.
+It asks how to sign in. If Gramux runs in the background, it then restarts it and signs you in. To answer in the command, add `--qr`, `--phone`, `--tdata FOLDER`, `--session-file FILE` or `--bot-token-file FILE`. Without a terminal, or if `gramux serve` runs in one, it says what to do next.
 
 `gramux account list` shows IDs, how each account is authorized, its mode and which tokens can use it. It never shows session material. A new account is usable by no agent until you grant access to it.
 

@@ -34,6 +34,7 @@ type Conn interface {
 	API() *tg.Client
 	Status(ctx context.Context) (*auth.Status, error)
 	QR() qrlogin.QR
+	Auth() *auth.Client // for a login by phone number
 	Password(ctx context.Context, password string) (*tg.AuthAuthorization, error)
 	// Bot signs a bot in with its token.
 	Bot(ctx context.Context, token string) (*tg.AuthAuthorization, error)
@@ -315,7 +316,7 @@ func (l *Live) serveUser(ctx context.Context, a engine.Account, c Conn) error {
 	authorized, refused := make(chan *tg.User, 1), make(chan error, 1)
 	var checking sync.Mutex // held while it is settled who signed in
 	login := &Login{
-		QR: c.QR(), CheckPassword: c.Password, Now: l.Now,
+		QR: c.QR(), Auth: c.Auth(), CheckPassword: c.Password, Now: l.Now,
 		Check: func(ctx context.Context, u *tg.User) error {
 			checking.Lock()
 			defer checking.Unlock()
@@ -607,8 +608,9 @@ type liveConn struct {
 	session *heldSession
 }
 
-func (c liveConn) API() *tg.Client { return c.c.API() }
-func (c liveConn) QR() qrlogin.QR  { return c.c.QR() }
+func (c liveConn) API() *tg.Client    { return c.c.API() }
+func (c liveConn) QR() qrlogin.QR     { return c.c.QR() }
+func (c liveConn) Auth() *auth.Client { return c.c.Auth() }
 func (c liveConn) Status(ctx context.Context) (*auth.Status, error) {
 	// Not Auth().Status, which leaves out why there is no authorization.
 	me, err := c.c.Self(ctx)
@@ -713,7 +715,7 @@ func (l *Live) busy(a engine.Account) bool {
 		return false
 	}
 	st := login.Status().State
-	return st == engine.LoginScan || st == engine.LoginPassword
+	return st == engine.LoginScan || st == engine.LoginCode || st == engine.LoginPassword
 }
 
 // Keep runs one account's connections until ctx ends. dial runs one

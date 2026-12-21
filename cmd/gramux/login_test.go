@@ -16,6 +16,7 @@ import (
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/engine/fake"
 	"github.com/i-Naji/gramux/internal/transport/httpapi"
 )
 
@@ -163,12 +164,12 @@ func TestANewAccountSignsInWithItsLocalOwnerOnly(t *testing.T) {
 	c, out := w.cli("", true)
 	w.env["GRAMUX_TOKEN"] = "unrelated"
 	account := cfg.AccountList[0]
-	if err := c.ownerLogin(t.Context(), cfg, w.cfg, "owner", account, srv.URL); err != nil {
+	if err := c.ownerLogin(t.Context(), cfg, w.cfg, "owner", account, srv.URL, false); err != nil {
 		t.Fatal(err)
 	}
 	contains(t, out.String(), "U1 is connected")
 	account.Tenant = "other"
-	if err := c.ownerLogin(t.Context(), cfg, w.cfg, "owner", account, srv.URL); err == nil {
+	if err := c.ownerLogin(t.Context(), cfg, w.cfg, "owner", account, srv.URL, false); err == nil {
 		t.Fatal("used a different tenant's credentials")
 	}
 }
@@ -203,6 +204,72 @@ func TestTheLoginCommandGuardsItsToken(t *testing.T) {
 		err := run(t.Context(), []string{"login", "--config", path, "--account", "U1", "--url", address}, &bytes.Buffer{}, func(string) string { return "" })
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v, want %q", address, err, want)
+		}
+	}
+}
+
+// answers gives the login its answers in turn and notes the questions.
+func (r *loginRig) answers(t *testing.T, all ...string) *[]string {
+	asked := new([]string)
+	r.opts.Phone = true
+	r.opts.Ask = func(q string, hidden bool) (string, error) {
+		if hidden != strings.HasPrefix(q, "Code") {
+			t.Errorf("%q hidden: %v", q, hidden)
+		}
+		if len(all) == 0 {
+			return "", errors.New("one question too many: " + q)
+		}
+		*asked = append(*asked, q)
+		a := all[0]
+		all = all[1:]
+		return a, nil
+	}
+	return asked
+}
+
+func TestLoginByPhoneNumber(t *testing.T) {
+	var asked *[]string
+	r := startLogin(t, func(r *loginRig) {
+		r.inst.fixture.Passwords = map[engine.Account]string{fixtureAccount: "secret"}
+		asked = r.answers(t, "+44 20 7946 0000", "54321", "", fake.LoginCode)
+		r.opts.Password = func() (string, error) { return "secret", nil }
+	})
+	select {
+	case err := <-r.done:
+		if err != nil {
+			t.Fatalf("%v\n%s", err, r.out)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("no end\n%s", r.out)
+	}
+	out := r.out.String()
+	contains(t, out, "to your Telegram app", "It has 5 characters", "not the right code", "by SMS", "two-step verification", "U1 is connected.")
+	if len(*asked) != 4 {
+		t.Errorf("asked %q", *asked)
+	}
+	for _, secret := range []string{"7946", fake.LoginCode, "54321", "secret"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("%q is in the output:\n%s", secret, out)
+		}
+	}
+}
+
+func TestLoginByPhoneNumberOfAConnectedAccountAsksNothing(t *testing.T) {
+	r := startLogin(t, func(r *loginRig) {
+		r.answers(t)
+		r.inst.fixture.Connect(fixtureAccount)
+	})
+	if err := <-r.done; err != nil {
+		t.Fatalf("%v\n%s", err, r.out)
+	}
+	contains(t, r.out.String(), "U1 is connected.")
+}
+
+func TestThePhoneNumberNeedsATerminal(t *testing.T) {
+	w, _ := atWork(t)
+	for _, args := range [][]string{{"login", "main", "--phone"}, {"login", "main", "--phone", "--repair"}} {
+		if out, err := w.run(append(args, "--config", w.cfg)...); err == nil || !strings.Contains(err.Error(), "--phone") {
+			t.Errorf("%v: %v\n%s", args, err, out)
 		}
 	}
 }

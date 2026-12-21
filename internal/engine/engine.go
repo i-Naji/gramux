@@ -335,6 +335,15 @@ type Unpairer interface {
 	Unpair(ctx context.Context, a Account) error
 }
 
+// PhoneLogin is a login that also takes a phone number and the code Telegram
+// sends for it. Neither is kept once it was used.
+type PhoneLogin interface {
+	SubmitPhone(ctx context.Context, a Account, phone string) (LoginState, error)
+	SubmitCode(ctx context.Context, a Account, code string) (LoginState, error)
+	// ResendCode asks for the code again, in another way if there is one.
+	ResendCode(ctx context.Context, a Account) (LoginState, error)
+}
+
 // SignOuter is a login that can end the authorization of an account at
 // Telegram. It refuses one that other programs use as well.
 type SignOuter interface {

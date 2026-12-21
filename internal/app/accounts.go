@@ -70,6 +70,46 @@ func (s *Service) LoginPassword(ctx context.Context, g policy.Grant, account, pa
 	return s.Login.SubmitPassword(ctx, a, password)
 }
 
+// byPhone is the phone login of an account that the caller may connect.
+func (s *Service) byPhone(g policy.Grant, account string) (engine.PhoneLogin, engine.Account, error) {
+	a, err := s.loginAccount(g, account)
+	if err != nil {
+		return nil, a, err
+	}
+	p, ok := s.Login.(engine.PhoneLogin)
+	if !ok {
+		return nil, a, ErrUnsupported
+	}
+	return p, a, nil
+}
+
+// LoginPhone has Telegram send a login code for a phone number.
+func (s *Service) LoginPhone(ctx context.Context, g policy.Grant, account, phone string) (engine.LoginState, error) {
+	p, a, err := s.byPhone(g, account)
+	if err != nil {
+		return engine.LoginState{}, err
+	}
+	return p.SubmitPhone(ctx, a, phone)
+}
+
+// LoginCode answers that code.
+func (s *Service) LoginCode(ctx context.Context, g policy.Grant, account, code string) (engine.LoginState, error) {
+	p, a, err := s.byPhone(g, account)
+	if err != nil {
+		return engine.LoginState{}, err
+	}
+	return p.SubmitCode(ctx, a, code)
+}
+
+// LoginResend has the code sent again, in another way if there is one.
+func (s *Service) LoginResend(ctx context.Context, g policy.Grant, account string) (engine.LoginState, error) {
+	p, a, err := s.byPhone(g, account)
+	if err != nil {
+		return engine.LoginState{}, err
+	}
+	return p.ResendCode(ctx, a)
+}
+
 // Logout ends the account's authorization at Telegram, if Gramux made it.
 func (s *Service) Logout(ctx context.Context, g policy.Grant, account string) (engine.LoginState, error) {
 	a, err := s.loginAccount(g, account)

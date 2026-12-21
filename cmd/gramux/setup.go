@@ -36,6 +36,7 @@ type setup struct {
 	doc        *configfile.Doc
 	ch         *configfile.Change
 	newAccount *config.Account
+	byPhone    bool // how the new account signs in
 	tenant     string
 	accounts   []string
 	req        access.Request
@@ -259,7 +260,7 @@ func (c *cli) setupInstance(s *setup, p *prompter) error {
 			return errors.New("the fixture serves account U1")
 		}
 		a := config.Account{Tenant: "T1", ID: "U1"}
-		s.newAccount = &a
+		s.newAccount, s.byPhone = &a, f.auth.phone
 		return doc.AddAccount(a)
 	}
 	return c.setupNewLiveAccount(s, p, true)
@@ -295,7 +296,7 @@ func (c *cli) setupNewLiveAccount(s *setup, p *prompter, required bool) error {
 		if err != nil {
 			return err
 		}
-		s.newAccount = &a
+		s.newAccount, s.byPhone = &a, f.auth.phone
 		return s.doc.AddAccount(a)
 	}
 	if !required {
@@ -342,7 +343,7 @@ func (c *cli) setupNewLiveAccount(s *setup, p *prompter, required bool) error {
 	if err != nil {
 		return err
 	}
-	s.newAccount = &a
+	s.newAccount, s.byPhone = &a, auth.phone
 	return s.doc.AddAccount(a)
 }
 
@@ -351,6 +352,7 @@ func (c *cli) askAuth(p *prompter, tenant, id, mode string) (authFlags, error) {
 	auth := authFlags{mode: mode}
 	how, err := p.choose("How do you want to sign in?", []string{
 		"QR code (scan with the Telegram app)",
+		"Phone number (Telegram sends you a code)",
 		"Telegram Desktop session (tdata folder)",
 		"Session string file",
 		"A bot (token from @BotFather): agents act as the bot, not as you",
@@ -362,6 +364,8 @@ func (c *cli) askAuth(p *prompter, tenant, id, mode string) (authFlags, error) {
 	case 0:
 		auth.qr = true
 	case 1:
+		auth.phone = true
+	case 2:
 		if auth.tdata, err = p.askValid("Path of the tdata folder", "", func(v string) error {
 			d, err := absPath(v)
 			if err != nil {
@@ -397,7 +401,7 @@ func (c *cli) askAuth(p *prompter, tenant, id, mode string) (authFlags, error) {
 			return auth, err
 		}
 		fmt.Fprintln(c.out, sharedLogin)
-	case 2:
+	case 3:
 		if auth.sessionStr, err = p.askValid("Path of the session string file", "", func(v string) error {
 			fp, err := absPath(v)
 			if err != nil {
@@ -409,7 +413,7 @@ func (c *cli) askAuth(p *prompter, tenant, id, mode string) (authFlags, error) {
 			return auth, err
 		}
 		fmt.Fprintln(c.out, sharedLogin)
-	case 3:
+	case 4:
 		fmt.Fprintln(c.out, "Save the token from @BotFather in a file that only you can read. Gramux reads it when it connects.")
 		if auth.botToken, err = p.askValid("Path of the bot token file", "", func(v string) error {
 			_, err := authFlags{botToken: v}.account(tenant, "check")
@@ -787,7 +791,7 @@ func (c *cli) nextSteps(ctx context.Context, s *setup, changed, running bool) {
 				if a.IsBot() {
 					step("pair the bot %s with your own Telegram account: gramux login %s%s", a.ID, a.ID, cfgArg)
 				} else {
-					step("connect %s by QR code: gramux login %s%s", a.ID, a.ID, cfgArg)
+					step("connect %s: %s", a.ID, loginWords(a.ID, s.byPhone && s.newAccount != nil && s.newAccount.ID == a.ID, cfgArg))
 				}
 			}
 		}
@@ -850,7 +854,7 @@ func (c *cli) finishSetup(ctx context.Context, s *setup, p *prompter, changed bo
 	if !running && !start && p != nil {
 		question := "Start Gramux in this terminal now"
 		if qr {
-			question = "Start Gramux and show the Telegram QR code now"
+			question = "Start Gramux and sign in to Telegram now"
 		}
 		start, _ = p.yes("\n"+question, false)
 	}
@@ -865,8 +869,8 @@ func (c *cli) finishSetup(ctx context.Context, s *setup, p *prompter, changed bo
 	log := slog.New(slog.NewTextHandler(c.errOut, nil))
 	return serve(ctx, cfg, c.getenv, log, func(ctx context.Context, base string) error {
 		if qr {
-			if err := c.ownerLogin(ctx, cfg, s.file, s.owner, *s.newAccount, base); err != nil {
-				return fmt.Errorf("sign-in failed: %w. To retry, start Gramux (%s), then run gramux login %s%s", err, c.startHow(s.file), s.newAccount.ID, diag.ConfigArg(s.file, c.getenv))
+			if err := c.ownerLogin(ctx, cfg, s.file, s.owner, *s.newAccount, base, s.byPhone); err != nil {
+				return fmt.Errorf("sign-in failed: %w. To retry, start Gramux (%s), then run %s", err, c.startHow(s.file), loginWords(s.newAccount.ID, s.byPhone, diag.ConfigArg(s.file, c.getenv)))
 			}
 		}
 		fmt.Fprintln(c.out, "Gramux is running. Press Ctrl-C here to stop it. Closing the terminal does not stop it.")
@@ -912,10 +916,10 @@ func (c *cli) setupService(ctx context.Context, s *setup, p *prompter, qr bool) 
 	switch {
 	case qr && p == nil:
 		// A QR code needs someone to scan it, and may ask a password.
-		fmt.Fprintf(c.out, "\nConnect %s by QR code: gramux login %s%s\n", s.newAccount.ID, s.newAccount.ID, arg)
+		fmt.Fprintf(c.out, "\nConnect %s: %s\n", s.newAccount.ID, loginWords(s.newAccount.ID, s.byPhone, arg))
 	case qr:
-		if err := c.ownerLogin(ctx, cfg, s.file, s.owner, *s.newAccount, base); err != nil {
-			return true, fmt.Errorf("sign-in failed: %w. The service keeps running; retry with gramux login %s%s", err, s.newAccount.ID, arg)
+		if err := c.ownerLogin(ctx, cfg, s.file, s.owner, *s.newAccount, base, s.byPhone); err != nil {
+			return true, fmt.Errorf("sign-in failed: %w. The service keeps running; retry with %s", err, loginWords(s.newAccount.ID, s.byPhone, arg))
 		}
 	}
 	fmt.Fprintf(c.out, "\nGramux is running in the background. gramux service stop stops it; gramux status%s shows how it is.\n", arg)

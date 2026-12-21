@@ -145,7 +145,7 @@ func (c *cli) accountAdd(ctx context.Context, args []string) error {
 	if res.Backup != "" {
 		fmt.Fprintf(c.out, "Previous configuration saved as %s.\n", res.Backup)
 	}
-	if err := c.connectNew(ctx, doc, a, owner, ownerState != "elsewhere"); err != nil {
+	if err := c.connectNew(ctx, doc, a, owner, ownerState != "elsewhere", auth.phone); err != nil {
 		return err
 	}
 	fmt.Fprintf(c.out, "To let an agent use it: gramux access add NAME --account %s%s --chats IDS\n", a.ID, diag.ConfigArg(file, c.getenv))

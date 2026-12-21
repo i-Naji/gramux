@@ -128,7 +128,58 @@ type Engine struct {
 	Passwords map[engine.Account]string
 }
 
-var _ engine.Login = (*Engine)(nil)
+// LoginCode is the code that a login by phone number expects.
+const LoginCode = "12345"
+
+var (
+	_ engine.Login      = (*Engine)(nil)
+	_ engine.PhoneLogin = (*Engine)(nil)
+)
+
+// SubmitPhone sends a code for any phone number, to the app.
+func (e *Engine) SubmitPhone(_ context.Context, a engine.Account, _ string) (engine.LoginState, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.offline[a] {
+		return engine.LoginState{State: engine.LoginDone}, nil
+	}
+	e.login[a] = engine.LoginState{State: engine.LoginCode, Sent: engine.SentToApp, Length: len(LoginCode), Expires: e.f.Now.Add(10 * time.Minute)}
+	return e.login[a], nil
+}
+
+// ResendCode sends the code again, by SMS.
+func (e *Engine) ResendCode(_ context.Context, a engine.Account) (engine.LoginState, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	st := e.login[a]
+	if st.State != engine.LoginCode {
+		return st, fmt.Errorf("%w: no code is expected for %s", engine.ErrRejected, a)
+	}
+	st.Sent, st.Reason = engine.SentBySMS, ""
+	e.login[a] = st
+	return st, nil
+}
+
+// SubmitCode answers the code.
+func (e *Engine) SubmitCode(_ context.Context, a engine.Account, code string) (engine.LoginState, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	st := e.login[a]
+	switch {
+	case st.State != engine.LoginCode:
+		return st, fmt.Errorf("%w: no code is expected for %s", engine.ErrRejected, a)
+	case code != LoginCode:
+		st.Reason = "code_invalid"
+	case e.Passwords[a] != "":
+		st = engine.LoginState{State: engine.LoginPassword}
+	default:
+		delete(e.login, a)
+		delete(e.offline, a)
+		return engine.LoginState{State: engine.LoginDone}, nil
+	}
+	e.login[a] = st
+	return st, nil
+}
 
 // StartLogin offers a code to an account that is not connected.
 func (e *Engine) StartLogin(_ context.Context, a engine.Account) (engine.LoginState, error) {

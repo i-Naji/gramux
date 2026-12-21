@@ -73,9 +73,20 @@ type Page struct {
 const (
 	LoginNone     = "none"            // no authorization and no login in progress
 	LoginScan     = "waiting_scan"    // show URL as a QR code to the owner's Telegram app
+	LoginCode     = "code_needed"     // Telegram sent a code for the phone number
 	LoginPassword = "password_needed" // the account has two-step verification
 	LoginDone     = "authorized"
 	LoginFailed   = "failed"
+)
+
+// How Telegram sent a login code.
+const (
+	SentToApp      = "app"      // a message in the owner's Telegram apps
+	SentBySMS      = "sms"      // a text message
+	SentByCall     = "call"     // a voice call that says it
+	SentToFragment = "fragment" // fragment.com, for a number bought there
+	SentAsWord     = "word"     // a text message with a word
+	SentAsPhrase   = "phrase"   // a text message with a phrase
 )
 
 // LoginState is where an account stands in connecting to Telegram.
@@ -84,10 +95,14 @@ type LoginState struct {
 	// URL is the login link to show as a QR code. It is a credential until
 	// it expires: it goes to the owner's own screen and nowhere else.
 	URL string `json:"url,omitempty"`
-	// Expires is when the login link stops working. It is set only while
-	// there is one.
+	// Expires is when the login link stops working, or the code is no longer
+	// waited for. It is set only while there is one.
 	Expires time.Time `json:"expires,omitzero"`
-	Reason  string    `json:"reason,omitempty"`
+	// Sent and Length say how the code of LoginCode came, and how many
+	// characters it has if that is known. The code itself is never here.
+	Sent   string `json:"sent,omitempty"`
+	Length int    `json:"length,omitempty"`
+	Reason string `json:"reason,omitempty"`
 }
 
 // Button kinds. Only a callback button can be pressed through the engine;

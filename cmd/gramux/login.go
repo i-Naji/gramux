@@ -33,6 +33,10 @@ type loginOptions struct {
 	Out       io.Writer
 	// Password asks the owner for the two-step verification password.
 	Password func() (string, error)
+	// Phone signs in with a phone number and the code Telegram sends for it.
+	// Ask reads such an answer from the terminal; a hidden one is not shown.
+	Phone bool
+	Ask   func(question string, hidden bool) (string, error)
 	// Repair forgets a bot's paired owner first, to pair someone else.
 	Repair bool
 }
@@ -125,6 +129,11 @@ func login(ctx context.Context, o loginOptions) error {
 			return nil
 		}
 	}
+	if o.Phone {
+		if err := byPhone(ctx, o, p, pause); err != nil {
+			return err
+		}
+	}
 	shown, waiting := "", false
 	path := "/login"
 	if o.Repair {
@@ -204,6 +213,92 @@ func login(ctx context.Context, o loginOptions) error {
 	}
 }
 
+// byPhone signs in with a phone number and its code. It returns when the
+// account is connected or only its two-step password is missing.
+func byPhone(ctx context.Context, o loginOptions, p func(string, ...any), pause func() error) error {
+	number, waiting := "", false
+	for {
+		if number == "" {
+			// An account that is connected needs no number.
+			st, err := o.call(ctx, http.MethodGet, "/login", nil)
+			if err != nil || st.State == engine.LoginDone || st.State == engine.LoginPassword {
+				return err
+			}
+			if number, err = o.Ask("Phone number with country code, such as +44 20 7946 0000", false); err != nil {
+				return err
+			}
+		}
+		st, err := o.call(ctx, http.MethodPost, "/login/phone", map[string]string{"phone": number})
+		for err == nil && st.State == engine.LoginCode {
+			if st.Reason == "code_invalid" {
+				p("That is not the right code.")
+			} else {
+				p("%s", codeSent(st))
+			}
+			var code string
+			if code, err = o.Ask("Code (empty to have it sent again)", true); err != nil {
+				return err
+			}
+			if code == "" {
+				st, err = o.call(ctx, http.MethodPost, "/login/resend", nil)
+			} else {
+				st, err = o.call(ctx, http.MethodPost, "/login/code", map[string]string{"code": code})
+			}
+		}
+		switch {
+		case err != nil:
+			return err
+		case st.State != engine.LoginNone:
+			return nil
+		case st.Reason == "code_expired":
+			p("That code no longer works. Asking Telegram for a new one.")
+		case !waiting:
+			waiting = true
+			p("Waiting for the service to reach Telegram (%s)...", strings.ReplaceAll(st.Reason, "_", " "))
+		}
+		if err := pause(); err != nil {
+			return err
+		}
+	}
+}
+
+// codeSent says where to look for a code.
+func codeSent(st engine.LoginState) string {
+	says := map[string]string{
+		engine.SentToApp:      "Telegram sent a code to your Telegram app, in the chat named Telegram.",
+		engine.SentBySMS:      "Telegram sent a code by SMS.",
+		engine.SentByCall:     "Telegram calls you and says the code.",
+		engine.SentToFragment: "Telegram sent the code to fragment.com, where the number was bought.",
+		engine.SentAsWord:     "Telegram sent a word by SMS. It is the code.",
+		engine.SentAsPhrase:   "Telegram sent a phrase by SMS. It is the code.",
+	}[st.Sent]
+	if says == "" {
+		says = "Telegram sent a code."
+	}
+	if st.Length > 0 {
+		says += fmt.Sprintf(" It has %d characters.", st.Length)
+	}
+	return says + " Give it to nobody else."
+}
+
+// askLogin reads what a login by phone number needs from the terminal.
+func (c *cli) askLogin() func(string, bool) (string, error) {
+	return func(question string, hidden bool) (string, error) {
+		if !c.interactive {
+			return "", errors.New("the phone number and the code must be typed at a terminal")
+		}
+		if hidden {
+			return c.prompter().askSecret(question, func(string) error { return nil })
+		}
+		return c.prompter().askValid(question, "", func(s string) error {
+			if strings.TrimSpace(s) == "" {
+				return errors.New("type the number, or press Ctrl-C to stop")
+			}
+			return nil
+		})
+	}
+}
+
 // askPassword reads a password from the terminal without showing it.
 func askPassword(out io.Writer) func() (string, error) {
 	return func() (string, error) {
@@ -248,7 +343,7 @@ func ownerFlagsOf(fs *flag.FlagSet) ownerFlags {
 // options finds the service, the account and the owner's token. words are the
 // arguments that are no flags: the account, if it is given.
 func (f ownerFlags) options(c *cli, what string, words []string) (loginOptions, error) {
-	o := loginOptions{URL: *f.address, Account: *f.account, Poll: 2 * time.Second, Out: c.out, Password: askPassword(c.out)}
+	o := loginOptions{URL: *f.address, Account: *f.account, Poll: 2 * time.Second, Out: c.out, Password: askPassword(c.out), Ask: c.askLogin()}
 	if len(words) > 1 || len(words) == 1 && o.Account != "" {
 		return o, fmt.Errorf("name one account: gramux %s ACCOUNT", what)
 	}
@@ -315,15 +410,22 @@ func (c *cli) loginCmd(ctx context.Context, args []string) error {
 	fs := c.flags("login", c.out)
 	own := ownerFlagsOf(fs)
 	repair := fs.Bool("repair", false, "bot accounts: forget the paired owner and pair again")
+	phone := fs.Bool("phone", false, "sign in with your phone number and a code instead of a QR code")
 	words, done, err := parseMixed(fs, args)
 	if done {
 		return err
+	}
+	if *phone && *repair {
+		return errors.New("--repair is for a bot, and a bot has no phone number: leave out --phone")
+	}
+	if *phone && !c.interactive {
+		return errors.New("--phone asks for the number and the code, so run it at a terminal")
 	}
 	o, err := own.options(c, "login", words)
 	if err != nil {
 		return err
 	}
-	o.Repair = *repair
+	o.Repair, o.Phone = *repair, *phone
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	return login(ctx, o)

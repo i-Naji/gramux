@@ -185,6 +185,7 @@ The default listener is loopback. `GET /healthz` checks the process. `GET /ready
 | GET | /admin/accounts |
 | GET | /admin/accounts/{id} |
 | GET, POST | /admin/accounts/{id}/login |
+| POST | /admin/accounts/{id}/login/phone, /login/code, /login/resend |
 | POST | /admin/accounts/{id}/login/password |
 | POST | /admin/accounts/{id}/login/repair |
 | POST | /admin/accounts/{id}/logout |

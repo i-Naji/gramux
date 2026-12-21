@@ -53,7 +53,7 @@ func (c *cli) startService(ctx context.Context, m serviceManager, action, listen
 
 // ownerLogin signs a new account in with the owner's token of its tenant. In
 // particular it never falls back to an agent's token from the shell.
-func (c *cli) ownerLogin(ctx context.Context, cfg *config.Config, file, owner string, a config.Account, base string) error {
+func (c *cli) ownerLogin(ctx context.Context, cfg *config.Config, file, owner string, a config.Account, base string, phone bool) error {
 	for _, t := range cfg.Tokens {
 		if t.Name != owner || t.Tenant != a.Tenant || !access.IsOwner(t) || !slices.Contains(t.Accounts, a.ID) {
 			continue
@@ -71,18 +71,26 @@ func (c *cli) ownerLogin(ctx context.Context, cfg *config.Config, file, owner st
 		}
 		loginCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		defer cancel()
-		return login(loginCtx, loginOptions{URL: base, Account: a.ID, ConfigArg: diag.ConfigArg(file, c.getenv), StartHow: c.startHow(file), Token: token, Poll: 2 * time.Second, Out: c.out, Password: askPassword(c.out)})
+		return login(loginCtx, loginOptions{URL: base, Account: a.ID, ConfigArg: diag.ConfigArg(file, c.getenv), StartHow: c.startHow(file), Token: token, Poll: 2 * time.Second, Out: c.out, Password: askPassword(c.out), Phone: phone, Ask: c.askLogin()})
 	}
 	return errors.New("no matching owner token to sign in with")
+}
+
+// loginWords is the command that signs an account in.
+func loginWords(id string, phone bool, arg string) string {
+	if phone {
+		arg = " --phone" + arg
+	}
+	return "gramux login " + id + arg
 }
 
 // connectNew brings a new account up: at a terminal, where the background
 // service runs, it restarts it and signs the account in. Otherwise it says
 // what to do.
-func (c *cli) connectNew(ctx context.Context, doc *configfile.Doc, a config.Account, owner string, canLogin bool) error {
+func (c *cli) connectNew(ctx context.Context, doc *configfile.Doc, a config.Account, owner string, canLogin, phone bool) error {
 	file, listen := doc.Path, doc.Listen()
 	signIn := doc.Engine() == config.EngineGotd && a.Session == nil
-	how := "gramux login " + a.ID + diag.ConfigArg(file, c.getenv)
+	how := loginWords(a.ID, phone, diag.ConfigArg(file, c.getenv))
 	m := c.background(ctx, file)
 	if m == nil || !c.interactive {
 		if c.running(listen) {
@@ -119,7 +127,7 @@ func (c *cli) connectNew(ctx context.Context, doc *configfile.Doc, a config.Acco
 	if err != nil {
 		return err
 	}
-	if err := c.ownerLogin(ctx, cfg, file, owner, a, diag.BaseURL(listen)); err != nil {
+	if err := c.ownerLogin(ctx, cfg, file, owner, a, diag.BaseURL(listen), phone); err != nil {
 		return fmt.Errorf("sign-in failed: %w. The account is saved and Gramux keeps running. To try again: %s", err, how)
 	}
 	return nil

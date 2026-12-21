@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/engine/fake"
 	"github.com/i-Naji/gramux/internal/policy"
 	"github.com/i-Naji/gramux/internal/transport/httpapi"
 	. "github.com/i-Naji/gramux/internal/transport/transporttest"
@@ -95,6 +96,38 @@ func TestAnAccountIsConnectedOverHTTP(t *testing.T) {
 	}
 	if r := do(t, w, OwnerToken, "POST", "/admin/accounts/U1/login/password", map[string]string{"password": "x"}); r.status != http.StatusConflict {
 		t.Errorf("a password nobody asked for: %d %s", r.status, r.raw)
+	}
+}
+
+func TestAnAccountIsConnectedByPhoneNumberOverHTTP(t *testing.T) {
+	w := New(t)
+	u1 := engine.Account{Tenant: "T1", User: "U1"}
+	w.Engine.Disconnect(u1)
+	w.Engine.Passwords = map[engine.Account]string{u1: "secret"}
+	const login = "/admin/accounts/U1/login"
+	for path, body := range map[string]any{"/phone": map[string]string{"phone": "+442079460000"}, "/code": map[string]string{"code": fake.LoginCode}, "/resend": nil} {
+		if r := do(t, w, AgentToken, "POST", login+path, body); r.status != http.StatusForbidden {
+			t.Errorf("%s without the accounts scope: %d %s", path, r.status, r.raw)
+		}
+	}
+	if r := do(t, w, OwnerToken, "POST", login+"/code", map[string]string{"code": "1"}); r.status != http.StatusConflict {
+		t.Errorf("a code nobody asked for: %d %s", r.status, r.raw)
+	}
+	for _, step := range []struct {
+		path        string
+		body        map[string]string
+		state, more string
+	}{
+		{"/phone", map[string]string{"phone": "+442079460000"}, engine.LoginCode, `"sent":"app","length":5`},
+		{"/resend", nil, engine.LoginCode, `"sent":"sms"`},
+		{"/code", map[string]string{"code": "54321"}, engine.LoginCode, `"reason":"code_invalid"`},
+		{"/code", map[string]string{"code": fake.LoginCode}, engine.LoginPassword, ""},
+		{"/password", map[string]string{"password": "secret"}, engine.LoginDone, ""},
+	} {
+		r := do(t, w, OwnerToken, "POST", login+step.path, step.body)
+		if r.status != http.StatusOK || r.body["state"] != step.state || !strings.Contains(r.raw, step.more) {
+			t.Fatalf("%s: %d %s", step.path, r.status, r.raw)
+		}
 	}
 }
 

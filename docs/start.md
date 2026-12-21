@@ -29,7 +29,7 @@ Press Enter to take the suggested answer, except here:
 - **Write these changes:** answer `y`.
 - **Run Gramux in the background, now and at every login:** press Enter. It keeps running when you close the terminal.
 
-On your phone, open Telegram, go to Settings → Devices → Link Desktop Device and scan the code. If your account has a two-step password, the terminal asks for it.
+On your phone, open Telegram, go to Settings → Devices → Link Desktop Device and scan the code. If your account has a two-step password, the terminal asks for it. If you can't scan, [sign in with your phone number](accounts.md#with-your-phone-number).
 
 Wait for `main is connected`.
 
