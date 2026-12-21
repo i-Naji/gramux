@@ -18,6 +18,7 @@ import (
 	"github.com/i-Naji/gramux/internal/configfile"
 	"github.com/i-Naji/gramux/internal/diag"
 	"github.com/i-Naji/gramux/internal/engine"
+	"github.com/i-Naji/gramux/internal/engine/gotd"
 	"github.com/i-Naji/gramux/internal/filelock"
 	"github.com/i-Naji/gramux/internal/identity"
 	"github.com/i-Naji/gramux/internal/policy"
@@ -34,6 +35,7 @@ func (c *cli) accountRemove(ctx context.Context, args []string) (err error) {
 	tenant := fs.String("tenant", "", "tenant when several have this account ID")
 	dry := fs.Bool("dry-run", false, "show the change and write nothing")
 	yes := fs.Bool("yes", false, "remove without asking")
+	signOut := fs.Bool("sign-out", false, "also end the login at Telegram, if Gramux made it")
 	id, done, err := parseWithName(fs, args, "an account ID")
 	if done {
 		return err
@@ -84,6 +86,20 @@ func (c *cli) accountRemove(ctx context.Context, args []string) (err error) {
 		return fmt.Errorf("account %s is not configured in the selected tenant", id)
 	}
 	a := engine.Account{Tenant: target.Tenant, User: target.ID}
+	var owner string // its token, read before the account leaves the accesses
+	if *signOut {
+		switch {
+		case target.IsBot():
+			return errors.New("--sign-out: a bot's login ends when @BotFather revokes its token")
+		case target.Session != nil:
+			return fmt.Errorf("--sign-out: %s uses another app's login, which would end too; end it in Telegram under Settings, Devices if you want that", a)
+		case running == nil:
+			return fmt.Errorf("--sign-out needs the background service. Start Gramux (%s), run gramux logout %s%s, stop it, and remove the account without --sign-out", c.startHow(file), a.User, diag.ConfigArg(file, c.getenv))
+		}
+		if owner = ownerToken(file, cfg, a); owner == "" {
+			return errors.New("--sign-out needs the owner's token file, and there is none here")
+		}
+	}
 	session := ""
 	if cfg.Sessions != "" {
 		session = sessionFile(cfg, a)
@@ -118,7 +134,7 @@ func (c *cli) accountRemove(ctx context.Context, args []string) (err error) {
 	fmt.Fprintf(c.out, "End outstanding approvals and clear jobs, pairing and caches in %s.\n", cfg.Database)
 	fmt.Fprintf(c.out, "Delete %s and this account's approval copies under %s.\n", filepath.Join(dir, app.ManagedFolder), filepath.Join(cfg.FilesDir(), ".staging"))
 	if session != "" {
-		fmt.Fprintf(c.out, "Delete %s and %s.imported. Keep %s.old-* copies.\n", session, session, session)
+		fmt.Fprintf(c.out, "Delete %s and its .imported and .own files. Keep %s.old-* copies.\n", session, session)
 	}
 	fmt.Fprintf(c.out, "Keep %s and, until retention expires, the audit log and journal of sends in %s.\n", filepath.Join(dir, app.OwnerFolder), cfg.Database)
 	fmt.Fprintln(c.out, "The chat list stays if another account uses the same Telegram user or the user is not on record.")
@@ -132,8 +148,10 @@ func (c *cli) accountRemove(ctx context.Context, args []string) (err error) {
 	if target.IsBot() {
 		fmt.Fprintln(c.out, "Check bots lists if the bot's Telegram username differs from its account ID.")
 		fmt.Fprintf(c.out, "Keep bot token file %s. The Telegram login stays open. Revoke the token with @BotFather.\n", target.BotToken)
+	} else if *signOut {
+		fmt.Fprintf(c.out, "First sign %s out at Telegram. If that fails, nothing is removed.\n", a)
 	} else {
-		fmt.Fprintln(c.out, "The Telegram login stays open. End it in Telegram under Settings, Devices.")
+		fmt.Fprintln(c.out, "The Telegram login stays open. End it in Telegram under Settings, Devices, or here with --sign-out.")
 	}
 	if running != nil {
 		fmt.Fprintln(c.out, "Stop the background service for this and start it again. Agents cannot reach it meanwhile.")
@@ -149,6 +167,13 @@ func (c *cli) accountRemove(ctx context.Context, args []string) (err error) {
 		if err != nil || !ok {
 			return err
 		}
+	}
+	if *signOut {
+		o := loginOptions{URL: diag.BaseURL(cfg.Listen), Account: a.User, Token: owner}
+		if err := logout(ctx, o); err != nil {
+			return fmt.Errorf("nothing was removed: %w. To remove the account without signing it out, leave out --sign-out", err)
+		}
+		fmt.Fprintf(c.out, "Signed %s out at Telegram.\n", a)
 	}
 	if running != nil {
 		if err := running.control(ctx, c, "stop"); err != nil {
@@ -207,7 +232,7 @@ func (c *cli) accountRemove(ctx context.Context, args []string) (err error) {
 		}
 	}
 	if session != "" {
-		for _, f := range []string{session, session + ".imported"} {
+		for _, f := range []string{session, session + ".imported", session + gotd.OwnMark} {
 			if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
@@ -253,7 +278,7 @@ func checkRemovalPaths(cfg *config.Config, dir, session string, tokens []string)
 		if info, err := os.Lstat(session); err == nil && info.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("%s is a symbolic link, remove it before proceeding", session)
 		}
-		remove = append(remove, session, session+".imported", session+".lock")
+		remove = append(remove, session, session+".imported", session+gotd.OwnMark, session+".lock")
 	}
 	if len(tokens) != 0 {
 		folders = append(folders, configfile.TokenDir(cfg.File()))

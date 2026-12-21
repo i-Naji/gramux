@@ -125,14 +125,14 @@ func (c *cli) connectNew(ctx context.Context, doc *configfile.Doc, a config.Acco
 	return nil
 }
 
-// loginAccount is the account to sign in: the one named, or the only one of
+// loginAccount is the account to sign in or out, as what says: the one named, or the only one of
 // the configuration that is signed in here.
-func loginAccount(named string, cfg *config.Config) (string, error) {
+func loginAccount(named, what string, cfg *config.Config) (string, error) {
 	if named != "" {
 		return named, nil
 	}
 	if cfg == nil {
-		return "", errors.New("login needs an account: gramux login ACCOUNT")
+		return "", fmt.Errorf("%s needs an account: gramux %s ACCOUNT", what, what)
 	}
 	var ids []string
 	for _, a := range cfg.AccountList {
@@ -146,5 +146,5 @@ func loginAccount(named string, cfg *config.Config) (string, error) {
 	case 1:
 		return ids[0], nil
 	}
-	return "", fmt.Errorf("which account? gramux login %s", strings.Join(ids, ", or gramux login "))
+	return "", fmt.Errorf("which account? gramux %s %s", what, strings.Join(ids, ", or gramux "+what+" "))
 }

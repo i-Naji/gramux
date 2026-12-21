@@ -36,6 +36,8 @@ type scriptedConn struct {
 	keepErr  error
 	asked    int    // how often the account was asked who it is
 	onExport func() // runs as Telegram says who signed in
+	// logOutErr is what happens to a request to sign out instead of an answer.
+	logOutErr error
 }
 
 func (c *scriptedConn) Keep(context.Context) error {
@@ -66,6 +68,17 @@ func (c *scriptedConn) Invoke(ctx context.Context, in bin.Encoder, out bin.Decod
 	defer c.mu.Unlock()
 	if c.revoked {
 		return tgerr.New(401, "AUTH_KEY_UNREGISTERED")
+	}
+	if _, ok := in.(*tg.AuthLogOutRequest); ok {
+		if c.logOutErr != nil {
+			return c.logOutErr
+		}
+		c.signedIn = false
+		var b bin.Buffer
+		if err := (&tg.AuthLoggedOut{}).Encode(&b); err != nil {
+			return err
+		}
+		return out.Decode(&b)
 	}
 	if _, ok := in.(*tg.AuthExportLoginTokenRequest); !ok {
 		return c.srv.Invoke(ctx, in, out)

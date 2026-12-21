@@ -138,6 +138,7 @@ type liveAccount struct {
 	early       *botStartup // bot updates waiting for the first checkpoint
 	bot         *botState
 	pair        *pairing
+	signOut     func(context.Context) error // set while the account is signed in
 }
 
 func (l *Live) log() *slog.Logger {
@@ -323,7 +324,9 @@ func (l *Live) serveUser(ctx context.Context, a engine.Account, c Conn) error {
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer cancel()
 			err := l.admit(ctx, a, c, u)
-			if err != nil {
+			if err == nil {
+				l.markOwn(ctx, a)
+			} else {
 				s.refuse(err, true)
 				l.drop(ctx, a, c)
 				select {
@@ -408,6 +411,19 @@ func (l *Live) serveUser(ctx context.Context, a engine.Account, c Conn) error {
 		}
 	})
 	defer calls.Start(ctx)()
+	s.mu.Lock()
+	s.signOut = l.signOutOf(a, c.API(), func(err error) {
+		select {
+		case revoked <- err:
+		default:
+		}
+	})
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.signOut = nil
+		s.mu.Unlock()
+	}()
 	client := &Client{Account: a, UserID: user.ID, Store: l.Store, PageSize: size, Chats: l.Chats, Light: light, Log: l.log(), Go: l.Go}
 	if l.OnUpdate != nil {
 		client.Beat = func() { l.OnUpdate(a) }

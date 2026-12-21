@@ -17,6 +17,7 @@ import (
 	"github.com/i-Naji/gramux/internal/config"
 	"github.com/i-Naji/gramux/internal/configfile"
 	"github.com/i-Naji/gramux/internal/diag"
+	"github.com/i-Naji/gramux/internal/engine"
 	"github.com/i-Naji/gramux/internal/policy"
 )
 
@@ -247,17 +248,11 @@ func ensureOwner(ch *configfile.Change, tenant string, added *config.Account) (n
 	return name, "new", ch.Doc.PutToken(access.Owner(name, tenant, ids, hash))
 }
 
-// ownerToken reads the token of an owner of account's tenant from the
-// tokens directory, or returns "".
-func ownerToken(path string, cfg *config.Config, account string) string {
-	tenants := map[string]bool{}
-	for _, a := range cfg.AccountList {
-		if a.ID == account {
-			tenants[a.Tenant] = true
-		}
-	}
+// ownerToken reads the token of an owner of the account from the tokens
+// directory, or returns "".
+func ownerToken(path string, cfg *config.Config, a engine.Account) string {
 	_, tok := diag.OwnerToken(path, cfg.Tokens, func(t config.Token) bool {
-		return tenants[t.Tenant] && slices.Contains(t.Accounts, account)
+		return t.Tenant == a.Tenant && slices.Contains(t.Accounts, a.User)
 	})
 	return tok
 }

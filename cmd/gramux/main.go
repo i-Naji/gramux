@@ -51,6 +51,7 @@ Get started
 Accounts
   account list|add|remove      your Telegram accounts and bots
   login [ACCOUNT]              scan a QR code, or pair a bot with you
+  logout [ACCOUNT]             end a login that Gramux made at Telegram
   import --account ID          copy a session from Telethon, Pyrogram, GramJS, gogram
                                or Telegram Desktop
 
@@ -143,6 +144,13 @@ only to forget its paired owner and pair again.
 
 The owner token comes from --token-file, GRAMUX_TOKEN or the owner token file
 next to the configuration, in that order.`,
+	"logout": `gramux logout [ACCOUNT] [--config FILE] [--url URL] [--token-file FILE]
+
+Signs the account out at Telegram. Gramux has to run. The account, its accesses
+and its data stay; sign in again with gramux login. Only a login that Gramux
+made itself is ended: one from Telegram Desktop or an import belongs to that
+app as well. If Telegram does not answer, nothing changes. To take the account
+out of Gramux too: gramux account remove ACCOUNT --sign-out.`,
 	"import": `gramux import --account ID [--session-file FILE | --tdata DIR] [--config FILE]
              [--tenant ID] [--passcode-file FILE] [--tdata-account N] [--force]
 
@@ -186,7 +194,7 @@ access and its token, or nothing if the access cannot be revoked.`,
 gramux account add ID [--tenant T] (--qr | --tdata DIR [--tdata-account N]
                    [--passcode-file FILE] | --session-file FILE) [--mode light|normal]
 gramux account add ID --bot-token-file FILE [--allow-users IDS] [--tenant T]
-gramux account remove ID [--tenant T] [--dry-run] [--yes] [--config FILE]
+gramux account remove ID [--sign-out] [--tenant T] [--dry-run] [--yes] [--config FILE]
 
 add configures another account. At a terminal it asks how to sign in, restarts
 the background service and signs in; elsewhere it says what to do. --qr is a
@@ -196,7 +204,8 @@ place and are read only when the service connects.
 remove clears the account's local data, its own session and its access grants.
 It stops the background service for this and starts it again; a gramux serve in
 a terminal you stop yourself. Preview with --dry-run. Without a terminal, pass
---yes to confirm. The Telegram login stays open.`,
+--yes to confirm. The Telegram login stays open, unless --sign-out ends it first;
+for that the background service has to run.`,
 	"access": `gramux access list [--config FILE]
 gramux access show NAME [--tenant T]
 gramux access allow   NAME read|send CHAT...|all
@@ -388,6 +397,8 @@ func (c *cli) dispatch(ctx context.Context, args []string) error {
 		return c.compactCmd(ctx, args[1:])
 	case "backup":
 		return c.backupCmd(ctx, args[1:])
+	case "logout":
+		return c.logoutCmd(ctx, args[1:])
 	case "login":
 		return c.loginCmd(ctx, args[1:])
 	case "import":

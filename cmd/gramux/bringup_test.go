@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/i-Naji/gramux/internal/config"
+	"github.com/i-Naji/gramux/internal/engine"
 )
 
 // atWork is a live configuration whose background service runs. Its answer to
@@ -143,5 +144,76 @@ func TestLoginFindsTheAccountItself(t *testing.T) {
 	_ = svc.unload(context.Background(), nil)
 	if _, err := w.with(svc, "", false, "login", "third"); err == nil || !strings.Contains(err.Error(), "start Gramux first: gramux service start") {
 		t.Errorf("without a service: %v", err)
+	}
+}
+
+func TestAnAccountIsSignedOut(t *testing.T) {
+	w, svc := atWork(t)
+	if out, err := w.with(svc, "", false, "account", "add", "second", "--qr"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	var asked []string
+	refuse := true
+	svc.answer = nil
+	_ = svc.unload(context.Background(), nil)
+	svc.answer = http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/logout") {
+			asked = append(asked, r.Method+" "+r.URL.Path)
+			if refuse {
+				rw.WriteHeader(http.StatusBadGateway)
+				fmt.Fprint(rw, `{"error":{"code":"unavailable","message":"no answer from Telegram"}}`)
+				return
+			}
+			fmt.Fprint(rw, `{"state":"none","reason":"signed_out"}`)
+		}
+	})
+	if err := svc.load(t.Context(), nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	// What Telegram did not confirm removes nothing.
+	out, err := w.with(svc, "", false, "account", "remove", "second", "--sign-out", "--yes")
+	if err == nil || !strings.Contains(err.Error(), "nothing was removed") || len(svc.did) != 0 || len(w.load().AccountList) != 2 {
+		t.Fatalf("a sign-out that failed: %v, service %v\n%s", err, svc.did, out)
+	}
+	refuse = false
+	if out, err = w.with(svc, "", false, "logout"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	contains(t, out, "second is signed out of Telegram", "gramux login second")
+	if out, err = w.with(svc, "", false, "account", "remove", "second", "--sign-out", "--yes"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	contains(t, out, "Signed home/second out at Telegram.", "Removed home/second")
+	if want := "POST /admin/accounts/second/logout"; !slices.Equal(asked, []string{want, want, want}) {
+		t.Errorf("asked %v", asked)
+	}
+	if out, err := w.with(svc, "", false, "account", "add", "third", "--qr"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	_ = svc.unload(context.Background(), nil)
+	if _, err := w.with(svc, "", false, "account", "remove", "third", "--sign-out", "--yes"); err == nil || !strings.Contains(err.Error(), "gramux logout third") {
+		t.Errorf("without the service: %v", err)
+	}
+	if _, err := w.with(svc, "", false, "account", "remove", "main", "--sign-out", "--yes"); err == nil || !strings.Contains(err.Error(), "another app's login") {
+		t.Errorf("a login used in place: %v", err)
+	}
+}
+
+// An owner's token says whose account it is, so with the same ID in two
+// tenants a guess could sign out the wrong one.
+func TestAnAccountOfTwoTenantsIsNotGuessed(t *testing.T) {
+	w, svc := atWork(t)
+	if out, err := w.with(svc, "", false, "account", "add", "main", "--tenant", "work", "--qr"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for _, args := range [][]string{{"logout", "main"}, {"login", "main"}} {
+		if _, err := w.with(svc, "", false, args...); err == nil || !strings.Contains(err.Error(), "several tenants") {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+	cfg := w.load()
+	home, work := ownerToken(cfg.File(), cfg, engine.Account{Tenant: "home", User: "main"}), ownerToken(cfg.File(), cfg, engine.Account{Tenant: "work", User: "main"})
+	if home == "" || work == "" || home == work {
+		t.Errorf("each tenant has an owner: %t %t, same %t", home != "", work != "", home == work)
 	}
 }

@@ -226,6 +226,9 @@ func New(svc *app.Service, auth policy.Authority, mcp http.Handler, store Pinger
 	post(rt, account+"/login/repair", func(r *http.Request, g policy.Grant, _ none) (any, error) {
 		return svc.LoginRepair(r.Context(), g, r.PathValue("account"))
 	})
+	post(rt, account+"/logout", func(r *http.Request, g policy.Grant, _ none) (any, error) {
+		return svc.Logout(r.Context(), g, r.PathValue("account"))
+	})
 	post(rt, account+"/login/password", func(r *http.Request, g policy.Grant, b struct {
 		Password string `json:"password"`
 	}) (any, error) {

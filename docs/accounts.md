@@ -145,7 +145,17 @@ Gramux ends pending approvals and clears the account's jobs, bot pairing and cac
 
 The command saves a backup of the configuration and writes the new configuration last. If interrupted, repeat the command. The audit log and journal of sends follow their retention rules. Files in `owner/`, `.old-` session copies, bot token files and authorizations used in place (`tdata` or `string_file`) stay where they are.
 
-**The login stays open at Telegram.** End it under Settings, Devices, or revoke a bot's token with @BotFather.
+**The login stays open at Telegram**, unless you add `--sign-out`. Gramux then signs the account out first, and removes nothing if Telegram doesn't confirm it. This needs the background service. Otherwise end the login under Settings, Devices. A bot's login ends when you revoke its token with @BotFather.
+
+## Sign out
+
+```sh
+gramux logout work
+```
+
+This ends the login at Telegram and keeps the account, its accesses and its data here. `gramux login work` signs in again. Gramux has to run for it.
+
+Gramux only signs out a login that it made itself. A login from Telegram Desktop, a session string or an import also belongs to the app it came from, so end that one in Telegram under Settings, Devices. The same goes for logins made before version 1.0, because Gramux kept no note of them.
 
 ## Add a bot account
 

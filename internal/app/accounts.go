@@ -70,6 +70,22 @@ func (s *Service) LoginPassword(ctx context.Context, g policy.Grant, account, pa
 	return s.Login.SubmitPassword(ctx, a, password)
 }
 
+// Logout ends the account's authorization at Telegram, if Gramux made it.
+func (s *Service) Logout(ctx context.Context, g policy.Grant, account string) (engine.LoginState, error) {
+	a, err := s.loginAccount(g, account)
+	if err != nil {
+		return engine.LoginState{}, err
+	}
+	out, ok := s.Login.(engine.SignOuter)
+	if !ok {
+		return engine.LoginState{}, ErrUnsupported
+	}
+	if err := out.SignOut(ctx, a); err != nil {
+		return engine.LoginState{}, err
+	}
+	return engine.LoginState{State: engine.LoginNone, Reason: "signed_out"}, nil
+}
+
 // OpenActions counts the writes of the caller's accounts whose outcome nobody
 // knows, or that were sent in part. They are kept until the owner forgets them.
 func (s *Service) OpenActions(ctx context.Context, g policy.Grant) (n int, err error) {

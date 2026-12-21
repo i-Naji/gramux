@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -230,66 +231,126 @@ func safeURL(address string) error {
 	return fmt.Errorf("--url %s: your token and password would cross the network unencrypted. Use https, or run login on the computer that runs Gramux", address)
 }
 
+// ownerFlags reach the running service as its owner, for one account.
+type ownerFlags struct {
+	path, address, account, tokenFile *string
+}
+
+func ownerFlagsOf(fs *flag.FlagSet) ownerFlags {
+	return ownerFlags{
+		path:      fs.String("config", "", "configuration file; supplies the address and the owner token file"),
+		address:   fs.String("url", "", "address of the running service (default from the configuration, else http://127.0.0.1:8787)"),
+		account:   fs.String("account", "", "account id, as in the configuration (default: its only one)"),
+		tokenFile: fs.String("token-file", "", "file holding a token with the accounts scope"),
+	}
+}
+
+// options finds the service, the account and the owner's token. words are the
+// arguments that are no flags: the account, if it is given.
+func (f ownerFlags) options(c *cli, what string, words []string) (loginOptions, error) {
+	o := loginOptions{URL: *f.address, Account: *f.account, Poll: 2 * time.Second, Out: c.out, Password: askPassword(c.out)}
+	if len(words) > 1 || len(words) == 1 && o.Account != "" {
+		return o, fmt.Errorf("name one account: gramux %s ACCOUNT", what)
+	}
+	if len(words) == 1 {
+		o.Account = words[0]
+	}
+	var err error
+	if o.Token, err = c.tokenFrom(*f.tokenFile); err != nil {
+		return o, err
+	}
+	if o.URL != "" {
+		if err := safeURL(o.URL); err != nil {
+			return o, err
+		}
+	}
+	// The configuration supplies what was not given.
+	var cfg *config.Config
+	file, err := c.configPath(*f.path)
+	if err == nil {
+		if cfg, err = config.Load(file); err != nil {
+			cfg = nil
+			if *f.path != "" {
+				return o, err
+			}
+		}
+	}
+	if o.Account, err = loginAccount(o.Account, what, cfg); err != nil {
+		return o, err
+	}
+	if cfg != nil {
+		o.ConfigArg, o.StartHow = diag.ConfigArg(file, c.getenv), c.startHow(file)
+		own := diag.BaseURL(cfg.Listen)
+		if o.URL == "" {
+			o.URL = own
+		}
+		// The token of this configuration goes to its own service only.
+		if o.Token == "" && strings.TrimRight(o.URL, "/") == own {
+			// The token says whose account it is, so a guess could reach the
+			// account of another tenant.
+			var of []engine.Account
+			for _, a := range cfg.AccountList {
+				if a.ID == o.Account {
+					of = append(of, engine.Account{Tenant: a.Tenant, User: a.ID})
+				}
+			}
+			if len(of) > 1 {
+				return o, fmt.Errorf("account %s is in several tenants; give the token of the owner of the one you mean with --token-file", o.Account)
+			}
+			if len(of) == 1 {
+				o.Token = ownerToken(file, cfg, of[0])
+			}
+		}
+	}
+	if o.URL == "" {
+		o.URL = "http://127.0.0.1:8787"
+	}
+	if o.Token == "" {
+		return o, fmt.Errorf("%s needs an owner token: --token-file FILE, GRAMUX_TOKEN, or an owner token file from gramux setup, which is used only for the address in the configuration", what)
+	}
+	return o, nil
+}
+
 func (c *cli) loginCmd(ctx context.Context, args []string) error {
 	fs := c.flags("login", c.out)
-	path := fs.String("config", "", "configuration file; supplies the address and the owner token file")
-	address := fs.String("url", "", "address of the running service (default from the configuration, else http://127.0.0.1:8787)")
-	account := fs.String("account", "", "account id, as in the configuration (default: its only one)")
-	tokenFile := fs.String("token-file", "", "file holding a token with the accounts scope")
+	own := ownerFlagsOf(fs)
 	repair := fs.Bool("repair", false, "bot accounts: forget the paired owner and pair again")
 	words, done, err := parseMixed(fs, args)
 	if done {
 		return err
 	}
-	if len(words) > 1 || len(words) == 1 && *account != "" {
-		return errors.New("name one account: gramux login ACCOUNT")
-	}
-	if len(words) == 1 {
-		*account = words[0]
-	}
-	token, err := c.tokenFrom(*tokenFile)
+	o, err := own.options(c, "login", words)
 	if err != nil {
 		return err
 	}
-	base := *address
-	if base != "" {
-		if err := safeURL(base); err != nil {
-			return err
-		}
-	}
-	var configArg, startHow string
-	var cfg *config.Config
-	// The configuration supplies what was not given.
-	if file, err := c.configPath(*path); err == nil {
-		if cfg, err = config.Load(file); err == nil {
-			configArg, startHow = diag.ConfigArg(file, c.getenv), c.startHow(file)
-			if *account, err = loginAccount(*account, cfg); err != nil {
-				return err
-			}
-			own := diag.BaseURL(cfg.Listen)
-			if base == "" {
-				base = own
-			}
-			// The token of this configuration goes to its own service only.
-			if token == "" && strings.TrimRight(base, "/") == own {
-				token = ownerToken(file, cfg, *account)
-			}
-		} else if *path != "" {
-			return err
-		}
-	}
-	if *account, err = loginAccount(*account, nil); err != nil {
-		return err
-	}
-	if base == "" {
-		base = "http://127.0.0.1:8787"
-	}
-	if token == "" {
-		return errors.New("login needs an owner token: --token-file FILE, GRAMUX_TOKEN, or an owner token file from gramux setup, which is used only for the address in the configuration")
-	}
+	o.Repair = *repair
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	return login(ctx, loginOptions{
-		URL: base, Account: *account, ConfigArg: configArg, StartHow: startHow, Token: token, Poll: 2 * time.Second, Out: c.out, Password: askPassword(c.out), Repair: *repair,
-	})
+	return login(ctx, o)
+}
+
+// logoutCmd ends an account's login at Telegram. The account stays.
+func (c *cli) logoutCmd(ctx context.Context, args []string) error {
+	fs := c.flags("logout", c.out)
+	own := ownerFlagsOf(fs)
+	words, done, err := parseMixed(fs, args)
+	if done {
+		return err
+	}
+	o, err := own.options(c, "logout", words)
+	if err != nil {
+		return err
+	}
+	if err := logout(ctx, o); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.out, "%s is signed out of Telegram. Its access and data here stay. To sign in again: gramux login %s%s\n", o.Account, o.Account, o.ConfigArg)
+	return nil
+}
+
+func logout(ctx context.Context, o loginOptions) error {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	_, err := o.call(ctx, http.MethodPost, "/logout", nil)
+	return err
 }

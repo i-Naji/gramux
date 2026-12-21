@@ -89,7 +89,7 @@ This removes Gramux from the client and deletes the client's access:
 gramux mcp remove claude --revoke
 ```
 
-To end the Telegram login too, open Telegram, go to Settings → Devices and end the session.
+To end the Telegram login too, run `gramux logout`, or end the session in Telegram under Settings → Devices.
 
 ## Documentation
 

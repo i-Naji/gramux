@@ -18,6 +18,9 @@ const (
 // The other reasons are Telegram's own words, such as USER_DEACTIVATED.
 const NeverSignedIn = "NEVER_SIGNED_IN"
 
+// SignedOut is the reason after the owner signed the account out with Gramux.
+const SignedOut = "SIGNED_OUT"
+
 // LoginEnded means that Telegram does not accept an account's authorization.
 // Asking again does not change that, so calls answer it at once.
 type LoginEnded struct {
@@ -42,6 +45,8 @@ func (e *LoginEnded) Message() string {
 	switch e.Reason {
 	case NeverSignedIn:
 		return "nobody has signed in to this account yet"
+	case SignedOut:
+		return "you signed this account out with Gramux"
 	case "USER_DEACTIVATED":
 		return "this Telegram account was deleted or deactivated"
 	case "USER_DEACTIVATED_BAN":

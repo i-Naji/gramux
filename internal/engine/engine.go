@@ -335,6 +335,12 @@ type Unpairer interface {
 	Unpair(ctx context.Context, a Account) error
 }
 
+// SignOuter is a login that can end the authorization of an account at
+// Telegram. It refuses one that other programs use as well.
+type SignOuter interface {
+	SignOut(ctx context.Context, a Account) error
+}
+
 // Self is an engine that knows an account's own user. Its chat, "user:N",
 // is the account's Saved Messages.
 type Self interface {
