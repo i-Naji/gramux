@@ -82,11 +82,13 @@ chmod 600 ~/.config/gramux/mybot.token
 
 In PowerShell, run `notepad "$HOME\.config\gramux\mybot.token"` instead. Files in your own folder are already private.
 
-Stop Gramux with `gramux service stop` (or Ctrl-C where `gramux serve` runs). Then add the bot:
+Add the bot. Say yes when it asks to restart Gramux and sign in:
 
 ```sh
 gramux account add mybot --bot-token-file ~/.config/gramux/mybot.token
 ```
+
+It prints a link. Open it on your phone and press **Start**. Whoever opens it first becomes the bot's owner, so don't share it. Check that the name after `paired with` is yours. If Gramux doesn't run in the background, restart it yourself and get the link with `gramux login mybot`.
 
 Let the agent use it. This command sets the whole access anew, so put your own list from step 4 after `--chats`:
 
@@ -94,15 +96,7 @@ Let the agent use it. This command sets the whole access anew, so put your own l
 gramux access add claude --account main --chats me,user:123 --allow-owner --owner-bot mybot --replace-access
 ```
 
-Start Gramux again with `gramux service start` (or `gramux serve`).
-
-In the second terminal:
-
-```sh
-gramux login --account mybot
-```
-
-It prints a link. Open it on your phone and press **Start**. Whoever opens it first becomes the bot's owner, so don't share it. Check that the name after `paired with` is yours.
+Restart Gramux once more, because the owner bot is new: `gramux service restart`.
 
 Then, in a new agent session:
 

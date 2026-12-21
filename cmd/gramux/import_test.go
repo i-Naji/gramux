@@ -249,7 +249,7 @@ func TestAForcedImportClearsWhatTheOldUserLeft(t *testing.T) {
 						t.Errorf("%s is still there: %v", f, err)
 					}
 				}
-				if !strings.Contains(said, "gramux login --account U1") {
+				if !strings.Contains(said, "gramux login U1") {
 					t.Errorf("output:\n%s", said)
 				}
 				return

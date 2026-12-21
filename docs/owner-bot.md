@@ -131,7 +131,7 @@ gramux alert list
 gramux alert remove money
 ```
 
-Restart `gramux serve` after a change.
+Restart Gramux after a change.
 
 An alert fires for a new message from someone else in the chats named, if it comes from one of `--from`, contains one of `--keywords` or mentions you. Without any of these, every message in those chats counts. You get the rule, the chat, the sender, the start of the text and, for groups and channels, a link.
 

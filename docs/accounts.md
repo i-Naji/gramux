@@ -17,7 +17,7 @@ export GRAMUX_CONFIG="$HOME/.config/gramux/live/config.json"
 gramux setup --live
 ```
 
-For a new QR login, start Gramux when prompted and scan the code from **Settings → Devices → Link Desktop Device** in Telegram. If you start the service separately, leave `gramux serve` running and run `gramux login --account main` in another terminal. Use the account name you chose during setup. You can end this session in Telegram's device list.
+For a new QR login, start Gramux when prompted and scan the code from **Settings → Devices → Link Desktop Device** in Telegram. Later, with Gramux running, `gramux login` does the same. If several accounts sign in here, name one: `gramux login main`. You can end this session in Telegram's device list.
 
 To reuse an existing session, choose the Telegram Desktop data folder or a session string file. For Desktop, choose the account index starting at zero and supply a passcode file if needed. Gramux reads the source without modifying it. Keep the original client disconnected while using that authorization.
 
@@ -77,7 +77,7 @@ Stop Gramux before switching an account to a different Telegram user. Then it de
   gramux import --force --account main
   ```
 
-  Then start `gramux serve` and run `gramux login --account main`. For a bot, put the new token in its `bot_token_file` first and pair it afterwards.
+  Then start Gramux and run `gramux login main`. For a bot, put the new token in its `bot_token_file` first and pair it afterwards.
 
 Either one:
 
@@ -102,7 +102,7 @@ How to sign in again depends on where the login came from:
 
 | Login | How |
 |---|---|
-| QR code | `gramux login --account ID` |
+| QR code | `gramux login ID` |
 | Telegram Desktop's `tdata`, used in place | Sign in again in Telegram Desktop |
 | Session string file, used in place | Put a new session string in the file |
 | Imported copy | Stop Gramux, then `gramux import --force --account ID` with the new session |
@@ -122,18 +122,17 @@ Sessions used in place and imported ones default to light mode, and QR logins to
 
 ## Add an account
 
-To add another account, supply a new ID and its authorization source.
-
 ```sh
-gramux account add work --session-file ~/private/work.session
-gramux account list
+gramux account add work
 ```
 
-`account list` shows IDs, how each account is authorized, its mode and which tokens can use it. It never shows session material. A new account is usable by no agent until you grant access to it.
+It asks how to sign in. If Gramux runs in the background, it then restarts it and shows the QR code. To answer in the command, add `--qr`, `--tdata FOLDER`, `--session-file FILE` or `--bot-token-file FILE`. Without a terminal, or if `gramux serve` runs in one, it says what to do next.
+
+`gramux account list` shows IDs, how each account is authorized, its mode and which tokens can use it. It never shows session material. A new account is usable by no agent until you grant access to it.
 
 ## Remove an account
 
-Stop the service and preview the paths and accesses that will change.
+Preview the paths and accesses that will change, then remove it. The background service is stopped for this and started again. A `gramux serve` in a terminal you stop yourself.
 
 ```sh
 gramux account remove work --dry-run
@@ -144,7 +143,7 @@ Answer yes to proceed. For a script, add `--yes`. If several tenants use the ID,
 
 Gramux ends pending approvals and clears the account's jobs, bot pairing and caches. A chat list stays if another account uses the same Telegram user. If the user was never recorded, Gramux cannot identify the chat list to clear it. It deletes managed downloads, staged approval copies, the session and its `.imported` marker. It removes the account from accesses and revokes accesses left without an account, deleting their token files. For a bot, Gramux drops matching `@ID` entries from this tenant's `bots` lists. Check those lists yourself if the bot's Telegram username differs from its account ID. An access left without a scope is revoked. Removing the last access offered through OAuth disables OAuth.
 
-The command saves a backup of the configuration and writes the new configuration last. If interrupted, leave the service stopped and repeat the command. The audit log and journal of sends follow their retention rules. Files in `owner/`, `.old-` session copies, bot token files and authorizations used in place (`tdata` or `string_file`) stay where they are.
+The command saves a backup of the configuration and writes the new configuration last. If interrupted, repeat the command. The audit log and journal of sends follow their retention rules. Files in `owner/`, `.old-` session copies, bot token files and authorizations used in place (`tdata` or `string_file`) stay where they are.
 
 **The login stays open at Telegram.** End it under Settings, Devices, or revoke a bot's token with @BotFather.
 
@@ -152,9 +151,9 @@ The command saves a backup of the configuration and writes the new configuration
 
 [Create a bot, save the token and pair it](start.md#optional-pair-your-own-bot). For a bot that agents operate directly, omit the `--owner-bot` assignment. Give it a separate token from the bot that handles approvals.
 
-`gramux account add mybot --bot-token-file /path/to/private.token` also accepts `--allow-users user:123,user:456`. Use a file with mode 600. Restart `gramux serve` after adding the account. Bots stay connected and always use normal mode.
+`gramux account add mybot --bot-token-file /path/to/private.token` also accepts `--allow-users user:123,user:456`. Use a file with mode 600. Bots stay connected and always use normal mode.
 
-Run `gramux login --account mybot`. Open the private link and press **Start**. The first person to use the link becomes the owner. It expires after ten minutes. To change the owner, run `gramux login --account mybot --repair`.
+Run `gramux login mybot`. Open the private link and press **Start**. The first person to use the link becomes the owner. It expires after ten minutes. To change the owner, run `gramux login mybot --repair`.
 
 How it works:
 

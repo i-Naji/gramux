@@ -72,9 +72,9 @@ func (e *LoginEnded) Advice() string {
 	switch e.Source {
 	case OwnLogin:
 		if e.Reason == NeverSignedIn {
-			return "Sign in: gramux login --account " + id
+			return "Sign in: gramux login " + id
 		}
-		return "Sign in again: gramux login --account " + id
+		return "Sign in again: gramux login " + id
 	case ImportedLogin:
 		return "Stop Gramux, then import a new session: gramux import --force --account " + id + ", with --session-file or --tdata" + own
 	case DesktopLogin:

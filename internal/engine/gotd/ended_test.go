@@ -133,7 +133,7 @@ func TestAnAccountNobodySignedInSaysSo(t *testing.T) {
 	})
 	r.conn.signedIn = false
 	_, err := r.live.Engine.Resolve(ctx, t1, "@a_channel")
-	if e := endedOf(t, err); e.Reason != engine.NeverSignedIn || !strings.Contains(e.Advice(), "gramux login --account U1") {
+	if e := endedOf(t, err); e.Reason != engine.NeverSignedIn || !strings.Contains(e.Advice(), "gramux login U1") {
 		t.Errorf("%+v: %s", e, e.Advice())
 	}
 }

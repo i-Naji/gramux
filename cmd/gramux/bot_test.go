@@ -45,7 +45,7 @@ func TestAServiceWithABotAccountWiresItAsABot(t *testing.T) {
 	if r, _ := json.Marshal(answers[3]); !strings.Contains(string(r), `"kind":"bot"`) {
 		t.Errorf("access: %s", r)
 	}
-	if r, _ := json.Marshal(answers[4]); !strings.Contains(string(r), "gramux login --account mybot") {
+	if r, _ := json.Marshal(answers[4]); !strings.Contains(string(r), "gramux login mybot") {
 		t.Errorf("read me before pairing: %s", r)
 	}
 	// A token of bots alone is offered what a bot can do, and nothing else.
@@ -53,7 +53,7 @@ func TestAServiceWithABotAccountWiresItAsABot(t *testing.T) {
 	if !slices.Equal(names, []string{"access", "audit", "chats", "presses", "read", "wait"}) {
 		t.Errorf("tools of a read-only bot token: %v", names)
 	}
-	if r, _ := json.Marshal(answers[5]); !strings.Contains(string(r), "gramux login --account mybot") {
+	if r, _ := json.Marshal(answers[5]); !strings.Contains(string(r), "gramux login mybot") {
 		t.Errorf("presses in me before pairing: %s", r)
 	}
 }

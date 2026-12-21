@@ -14,7 +14,7 @@ claude.ai, ChatGPT and other clients that don't run on your computer connect wit
    "oauth": {"issuer": "https://gramux.example.com", "accesses": ["claude"]}
    ```
 
-3. Restart `gramux serve`.
+3. Restart Gramux: `gramux service restart`, or stop and start `gramux serve`.
 4. Allow new clients to connect for ten minutes:
 
    ```sh

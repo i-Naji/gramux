@@ -39,7 +39,7 @@ func TestTheRealServiceManager(t *testing.T) {
 	default:
 		t.Skip("no service manager")
 	}
-	do := func(args ...string) string {
+	run := func(args ...string) string {
 		t.Helper()
 		c, out := w.cli("", false)
 		c.exe = func() (string, error) { return exe, nil }
@@ -47,11 +47,12 @@ func TestTheRealServiceManager(t *testing.T) {
 		c.services = func() (serviceManager, error) { return m, nil }
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		if err := c.run(ctx, append([]string{"service"}, args...)); err != nil {
-			t.Fatalf("service %v: %v\n%s", args, err, out)
+		if err := c.run(ctx, args); err != nil {
+			t.Fatalf("%v: %v\n%s", args, err, out)
 		}
 		return out.String()
 	}
+	do := func(args ...string) string { t.Helper(); return run(append([]string{"service"}, args...)...) }
 	base := diag.BaseURL(addr)
 	answers := func(what string, want bool) {
 		t.Helper()
@@ -96,6 +97,12 @@ func TestTheRealServiceManager(t *testing.T) {
 	do("stop")
 	do("start")
 	answers("started", true)
+
+	// An account is removed while it runs: it has the locks until it is gone.
+	run("account", "add", "second", "--config", w.cfg)
+	do("restart")
+	contains(t, run("account", "remove", "second", "--yes", "--config", w.cfg), "Removed", "The background service runs again.")
+	answers("without the account", true)
 
 	// Killed, it comes back by itself.
 	pid := serverOf(w.load().Database)

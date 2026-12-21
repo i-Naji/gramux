@@ -27,7 +27,7 @@ func TestBotConnectionAndPairing(t *testing.T) {
 	o := Options{ConfigPath: filepath.FromSlash("/h/.config/gramux/config.json"), Getenv: func(k string) string { return map[string]string{"HOME": "/h"}[k] }}
 	checks := botChecks(o, got.Bots)
 	if len(checks) != 3 || checks[0].Status != OK || !strings.HasPrefix(checks[0].Detail, "@ownerbot connected") ||
-		checks[1].Status != Warn || checks[1].Next != "gramux login --account new" ||
+		checks[1].Status != Warn || checks[1].Next != "gramux login new" ||
 		checks[2].Status != Fail || checks[2].Detail != "not connected to Telegram" {
 		t.Fatal(checks)
 	}

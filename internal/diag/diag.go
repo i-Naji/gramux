@@ -113,6 +113,23 @@ type Options struct {
 	// Getenv finds the default configuration path, so hints leave out
 	// --config for it; nil uses the process environment.
 	Getenv func(string) string
+	// Start and Restart are the commands that start and restart the service
+	// here; empty means gramux serve in a terminal.
+	Start, Restart string
+}
+
+func (o Options) start() string {
+	if o.Start != "" {
+		return o.Start
+	}
+	return "gramux serve" + ConfigArg(o.ConfigPath, o.Getenv) + " in another terminal"
+}
+
+func (o Options) restart() string {
+	if o.Restart != "" {
+		return o.Restart
+	}
+	return "restart gramux serve"
 }
 
 // ConfigArg is " --config PATH" for hints, or "" when path is the default.
@@ -224,7 +241,6 @@ func Doctor(ctx context.Context, o Options) []Check {
 	}
 	var out []Check
 	add := func(c Check) Check { out = append(out, c); return c }
-	cmd := "gramux"
 	cfgFlag := ConfigArg(o.ConfigPath, o.Getenv)
 
 	cfg, err := config.Load(o.ConfigPath)
@@ -270,7 +286,7 @@ func Doctor(ctx context.Context, o Options) []Check {
 	out = append(out, sharedFiles(cfg)...)
 	base := BaseURL(cfg.Listen)
 	health := Probe(ctx, base, "/healthz", o.Timeout)
-	serveNext := cmd + " serve" + cfgFlag + "   (in another terminal, then run doctor again)"
+	serveNext := o.start() + "; then run doctor again"
 	if health.Status != OK {
 		add(Check{Name: "service", Status: health.Status, Detail: health.Detail, Next: serveNext, Required: true})
 		add(Check{Name: "storage", Status: Skipped, Detail: "the service is not answering"})
@@ -296,7 +312,7 @@ func Doctor(ctx context.Context, o Options) []Check {
 	if account == "" {
 		account = access.Account(t)
 	}
-	out = append(out, mcpCheck(ctx, base, token, tools, account, o.Timeout, t))
+	out = append(out, mcpCheck(ctx, o, base, token, tools, account, t))
 	return out
 }
 
@@ -336,7 +352,7 @@ func accountChecks(ctx context.Context, o Options, cfg *config.Config, base stri
 		return append(out, Check{Name: "accounts", Status: Unavailable, Detail: err.Error()})
 	case code == http.StatusUnauthorized:
 		return append(out, Check{Name: "accounts", Status: Unauthorized, Detail: "the service does not know the owner token " + own.Name,
-			Next: "restart gramux serve so it reads the current configuration"})
+			Next: o.restart() + ", so that it reads the current configuration"})
 	case code != http.StatusOK:
 		return append(out, Check{Name: "accounts", Status: Fail, Detail: fmt.Sprintf("/admin/accounts answered %d", code)})
 	}
@@ -413,10 +429,10 @@ func loginCheck(ctx context.Context, o Options, base, token, id string, needed b
 		c.Status, c.Detail, c.Required = Fail, st.Reason, needed
 	case st.State == engine.LoginNone:
 		c.Status, c.Detail, c.Required = Fail, "not signed in", needed
-		c.Next = "gramux login --account " + id + ConfigArg(o.ConfigPath, o.Getenv)
+		c.Next = "gramux login " + id + ConfigArg(o.ConfigPath, o.Getenv)
 	default:
 		c.Status, c.Detail = Warn, st.State
-		c.Next = "gramux login --account " + id + ConfigArg(o.ConfigPath, o.Getenv)
+		c.Next = "gramux login " + id + ConfigArg(o.ConfigPath, o.Getenv)
 	}
 	return c
 }
@@ -568,13 +584,13 @@ func (s statusRecorder) RoundTrip(r *http.Request) (*http.Response, error) {
 	return res, err
 }
 
-func mcpCheck(ctx context.Context, base, token, tools, account string, timeout time.Duration, t config.Token) Check {
+func mcpCheck(ctx context.Context, o Options, base, token, tools, account string, t config.Token) Check {
 	c := Check{Name: "mcp", Required: true}
-	res, status, err := ListTools(ctx, base, token, tools, account, timeout)
+	res, status, err := ListTools(ctx, base, token, tools, account, o.Timeout)
 	switch {
 	case status == http.StatusUnauthorized:
 		c.Status, c.Detail = Unauthorized, "the service rejects the token of "+t.Name
-		c.Next = "restart gramux serve so it reads the current configuration, then run doctor again"
+		c.Next = o.restart() + ", so that it reads the current configuration, then run doctor again"
 		return c
 	case err != nil:
 		c.Status, c.Detail = Fail, err.Error()
@@ -602,7 +618,8 @@ func mcpCheck(ctx context.Context, base, token, tools, account string, timeout t
 }
 
 // Summary is the compact state of an instance for status.
-func Summary(ctx context.Context, path string, timeout time.Duration, getenv func(string) string) (lines []string, failed bool) {
+func Summary(ctx context.Context, o Options) (lines []string, failed bool) {
+	path, timeout, getenv := o.ConfigPath, o.Timeout, o.Getenv
 	add := func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
 	cfg, err := config.Load(path)
 	if err != nil {
@@ -665,7 +682,7 @@ func Summary(ctx context.Context, path string, timeout time.Duration, getenv fun
 	h := Probe(ctx, base, "/healthz", timeout)
 	if h.Status != OK {
 		add("service    %s", h.Detail)
-		add("next       gramux serve%s", ConfigArg(path, getenv))
+		add("next       %s", o.start())
 		return lines, false
 	}
 	r := Probe(ctx, base, "/readyz", timeout)
@@ -728,7 +745,7 @@ func botChecks(o Options, bots []BotStatus) []Check {
 			c.Next = "check the token file and the service log; only one process may run a bot token"
 		case !b.Paired:
 			c.Status, c.Detail = Warn, "@"+b.Username+" is connected but has no owner"
-			c.Next = "gramux login --account " + b.Account + ConfigArg(o.ConfigPath, o.Getenv)
+			c.Next = "gramux login " + b.Account + ConfigArg(o.ConfigPath, o.Getenv)
 		default:
 			heard := "no update since it connected " + ago(b.Since)
 			if !b.LastUpdate.IsZero() {

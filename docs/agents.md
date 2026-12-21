@@ -92,7 +92,7 @@ gramux access add analyst --account main --profile research --sources @channel_o
 - `--allow-admin` lets it [manage groups and contacts](tools.md#manage-the-account).
 - No agent can sign an account in. That stays with you, through `gramux login` and `gramux account add`.
 
-After changes to accounts or alerts, or after `gramux setup`, restart `gramux serve`. When an access gets new tools, the command says that its client needs connecting again.
+After changes to accounts or alerts, or after `gramux setup`, restart Gramux: `gramux service restart`, or stop and start `gramux serve`. When an access gets new tools, the command says that its client needs connecting again.
 
 An access belongs to one tenant, a group of accounts; unless you made others, there is only `home`. If it covers several accounts, the agent must name one in each call.
 
@@ -110,7 +110,7 @@ The clients are `codex`, `claude` and `cursor`. `gramux mcp add manual --access 
 
 Codex and Claude Code are changed through their own commands, and Cursor through `~/.cursor/mcp.json`, which is backed up first. If the client already has a `telegram` server that Gramux didn't add, choose another `--name` or pass `--replace`. If you move the `gramux` program, run `mcp add` again.
 
-The client starts `gramux mcp`, a small program that passes messages to the service, so `gramux serve` must be running. Clients that speak Streamable HTTP can connect directly:
+The client starts `gramux mcp`, a small program that passes messages to the service, so Gramux must be running. Clients that speak Streamable HTTP can connect directly:
 
 - Endpoint: `http://127.0.0.1:8787/mcp`
 - Header: `Authorization: Bearer TOKEN`, with the token from its file

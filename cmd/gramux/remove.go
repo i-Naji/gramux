@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/i-Naji/gramux/internal/app"
 	"github.com/i-Naji/gramux/internal/config"
@@ -23,7 +24,11 @@ import (
 	"github.com/i-Naji/gramux/internal/store/sqlite"
 )
 
-func (c *cli) accountRemove(ctx context.Context, args []string) error {
+// serviceStopWait is how long a stopped service may take to be gone. It gives
+// changes that had begun ten seconds.
+const serviceStopWait = 15 * time.Second
+
+func (c *cli) accountRemove(ctx context.Context, args []string) (err error) {
 	fs := c.flags("account remove", c.out)
 	path := fs.String("config", "", "configuration file")
 	tenant := fs.String("tenant", "", "tenant when several have this account ID")
@@ -52,13 +57,19 @@ func (c *cli) accountRemove(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	// Do not create or rewrite even a lock file for a preview. Take the
-	// ordinary locks and check again after the owner has decided.
-	if err := filelock.CheckBeside(cfg.Database); err != nil {
-		return fmt.Errorf("database %s: %w", cfg.Database, err)
-	}
-	if err := c.notServing(ctx, cfg, file); err != nil {
-		return err
+	// The background service is stopped for this and started again after it.
+	// One in a terminal is the person's to stop.
+	running := c.background(ctx, file)
+	if running == nil {
+		// Do not create or rewrite even a lock file for a preview. Take the
+		// ordinary locks and check again after the owner has decided. The
+		// background service holds them until it is stopped.
+		if err := filelock.CheckBeside(cfg.Database); err != nil {
+			return fmt.Errorf("database %s: %w", cfg.Database, err)
+		}
+		if err := c.notServing(ctx, cfg, file); err != nil {
+			return err
+		}
 	}
 	var target config.Account
 	for _, a := range cfg.AccountList {
@@ -79,8 +90,10 @@ func (c *cli) accountRemove(ctx context.Context, args []string) error {
 		if err := checkFolders(cfg.Sessions, filepath.Dir(session)); err != nil {
 			return err
 		}
-		if err := filelock.CheckBeside(session); err != nil {
-			return fmt.Errorf("session file of %s: %w", a, err)
+		if running == nil {
+			if err := filelock.CheckBeside(session); err != nil {
+				return fmt.Errorf("session file of %s: %w", a, err)
+			}
 		}
 	}
 	if err := removable(cfg, a); err != nil {
@@ -122,6 +135,9 @@ func (c *cli) accountRemove(ctx context.Context, args []string) error {
 	} else {
 		fmt.Fprintln(c.out, "The Telegram login stays open. End it in Telegram under Settings, Devices.")
 	}
+	if running != nil {
+		fmt.Fprintln(c.out, "Stop the background service for this and start it again. Agents cannot reach it meanwhile.")
+	}
 	if *dry {
 		return nil
 	}
@@ -132,6 +148,29 @@ func (c *cli) accountRemove(ctx context.Context, args []string) error {
 		ok, err := c.prompter().yes("Remove "+a.String()+"?", false)
 		if err != nil || !ok {
 			return err
+		}
+	}
+	if running != nil {
+		if err := running.control(ctx, c, "stop"); err != nil {
+			return fmt.Errorf("stop the background service: %w", err)
+		}
+		// Whatever comes of the removal, the service runs again: the locks
+		// taken below are free by then.
+		defer func() {
+			// Also when Ctrl-C ended the removal.
+			if serr := c.startService(context.WithoutCancel(ctx), running, "start", cfg.Listen); serr != nil {
+				err = errors.Join(err, serr)
+				return
+			}
+			fmt.Fprintln(c.out, "The background service runs again.")
+		}()
+		// Its manager may answer before the process is gone.
+		for end := time.Now().Add(serviceStopWait); filelock.CheckBeside(cfg.Database) != nil && time.Now().Before(end); {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(100 * time.Millisecond):
+			}
 		}
 	}
 	release, err := lockDatabase(cfg)

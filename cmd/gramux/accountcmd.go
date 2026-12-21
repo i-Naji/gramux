@@ -29,7 +29,7 @@ func (c *cli) accountCmd(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		lines, _ := diag.Summary(ctx, file, time.Second, c.getenv)
+		lines, _ := diag.Summary(ctx, c.diagOptions(file, time.Second))
 		for _, l := range lines {
 			if strings.HasPrefix(l, "account") {
 				fmt.Fprintln(c.out, strings.TrimSpace(strings.TrimPrefix(l, "account")))
@@ -48,7 +48,7 @@ func (c *cli) accountCmd(ctx context.Context, args []string) error {
 	case "remove":
 		return c.accountRemove(ctx, args[1:])
 	case "add":
-		return c.accountAdd(args[1:])
+		return c.accountAdd(ctx, args[1:])
 	case "help", "-h", "--help":
 		fmt.Fprintln(c.out, help["account"])
 		return nil
@@ -56,7 +56,7 @@ func (c *cli) accountCmd(ctx context.Context, args []string) error {
 	return fmt.Errorf("account %s: unknown; use list, add or remove", args[0])
 }
 
-func (c *cli) accountAdd(args []string) error {
+func (c *cli) accountAdd(ctx context.Context, args []string) error {
 	fs := c.flags("account add", c.out)
 	path := fs.String("config", "", "configuration file")
 	tenant := fs.String("tenant", "", "tenant of the account (default: the configuration's only tenant)")
@@ -103,8 +103,18 @@ func (c *cli) accountAdd(args []string) error {
 		if err := configfile.CheckName("account", id); err != nil {
 			return err
 		}
-	} else if a, err = auth.account(*tenant, id); err != nil {
-		return err
+	} else {
+		if !auth.given() && c.interactive {
+			if err := configfile.CheckName("account", id); err != nil {
+				return err
+			}
+			if auth, err = c.askAuth(c.prompter(), *tenant, id, auth.mode); err != nil {
+				return err
+			}
+		}
+		if a, err = auth.account(*tenant, id); err != nil {
+			return err
+		}
 	}
 	ch := &configfile.Change{Doc: doc, Now: c.now}
 	if err := doc.AddAccount(a); err != nil {
@@ -135,11 +145,10 @@ func (c *cli) accountAdd(args []string) error {
 	if res.Backup != "" {
 		fmt.Fprintf(c.out, "Previous configuration saved as %s.\n", res.Backup)
 	}
-	fmt.Fprintf(c.out, "To grant access, run gramux access add NAME --account %s%s --chats IDS\n", a.ID, diag.ConfigArg(file, c.getenv))
-	if doc.Engine() == config.EngineGotd && a.Session == nil {
-		fmt.Fprintf(c.out, "After (re)starting serve, connect it with: gramux login --account %s%s\n", a.ID, diag.ConfigArg(file, c.getenv))
+	if err := c.connectNew(ctx, doc, a, owner, ownerState != "elsewhere"); err != nil {
+		return err
 	}
-	c.restartNote(doc.Path, doc.Listen())
+	fmt.Fprintf(c.out, "To let an agent use it: gramux access add NAME --account %s%s --chats IDS\n", a.ID, diag.ConfigArg(file, c.getenv))
 	return nil
 }
 

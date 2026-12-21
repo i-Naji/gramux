@@ -98,7 +98,7 @@ func (c *cli) oauthDoor(ctx context.Context, what string, args []string) error {
 	}
 	base := diag.BaseURL(cfg.Listen)
 	if !c.running(cfg.Listen) {
-		return fmt.Errorf("no service answers at %s: start gramux serve first. It lets no new client in until you run this", base)
+		return fmt.Errorf("no service answers at %s: start Gramux first: %s. It lets no new client in until you run this", base, c.startHow(file))
 	}
 	owner := anyOwner(file, slices.DeleteFunc(slices.Clone(cfg.Tokens), func(t config.Token) bool { return t.Tenant != offers[0].Tenant }))
 	var body any

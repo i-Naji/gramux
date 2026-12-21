@@ -150,7 +150,7 @@ func TestSetupLiveAccountsAndAccessAreExplicit(t *testing.T) {
 	os.MkdirAll(tdata, 0o700)
 
 	out := w.must("setup", "--non-interactive", "--live", "--config", w.cfg, "--listen", "127.0.0.1:0", "--account", "main", "--qr", "--chats", "user:777")
-	contains(t, out, "TELEGRAM_API_ID", "gramux login --account main", "managed login")
+	contains(t, out, "TELEGRAM_API_ID", "gramux login main", "managed login")
 	cfg := w.load()
 	if cfg.Engine != "gotd" || cfg.AccountList[0].Tenant != "home" || cfg.AccountList[0].Session != nil {
 		t.Fatalf("%+v", cfg.AccountList)
@@ -309,7 +309,7 @@ func TestFirstRunWithNoKnownChatIDs(t *testing.T) {
 	if err := c.run(t.Context(), []string{"setup", "--client", "codex", "--config", w.cfg, "--listen", "127.0.0.1:0"}); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	contains(t, out.String(), "QR code", "chat list and public lookup (no messages)", "gramux login --account main", "include their IDs",
+	contains(t, out.String(), "QR code", "chat list and public lookup (no messages)", "gramux login main", "include their IDs",
 		"An owner bot lets you answer agent questions and permission prompts in Telegram.", "my.telegram.org/apps")
 	if strings.Contains(out.String(), testAPIHash) {
 		t.Fatal("setup printed the API hash")
@@ -360,7 +360,7 @@ func TestABotAccountIsAddedWithAPrivateTokenFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := w.must("account", "add", "mybot", "--config", w.cfg, "--bot-token-file", token, "--allow-users", "user:42")
-	contains(t, out, "bot, token file", "gramux login --account mybot")
+	contains(t, out, "bot, token file", "gramux login mybot")
 	if strings.Contains(out, "123:abc") || strings.Contains(fileText(t, w.cfg), "123:abc") {
 		t.Error("the token leaked")
 	}

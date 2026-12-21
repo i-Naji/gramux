@@ -103,7 +103,7 @@ func (c *cli) registerClient(ctx context.Context, id string, reg clients.Registr
 	}
 	fmt.Fprintln(c.out, out.Message)
 	if out.Done && !c.interactive {
-		fmt.Fprintf(c.out, "Restart %s, or start a new session, to load it. It needs gramux serve running.\n", id)
+		fmt.Fprintf(c.out, "Restart %s, or start a new session, to load it. Gramux has to run for it.\n", id)
 	}
 	return nil
 }

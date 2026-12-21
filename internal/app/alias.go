@@ -49,7 +49,7 @@ func (s *Service) ResolveChat(ctx context.Context, g policy.Grant, account, alia
 		}
 		if !ok {
 			s.aliases.Delete(key)
-			return "", &InputError{Field: "chat", Problem: "is me, but the bot " + account + " has no paired owner yet: the owner runs gramux login --account " + account}
+			return "", &InputError{Field: "chat", Problem: "is me, but the bot " + account + " has no paired owner yet: the owner runs gramux login " + account}
 		}
 		s.aliases.Store(key, owner)
 		return owner, nil

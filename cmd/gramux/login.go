@@ -26,6 +26,7 @@ type loginOptions struct {
 	URL       string // base URL of the service
 	Account   string
 	ConfigArg string // for the next command printed after pairing
+	StartHow  string // how to start a service that does not answer
 	Token     string // a token with the accounts scope
 	Poll      time.Duration
 	Out       io.Writer
@@ -88,7 +89,7 @@ func (o loginOptions) call(ctx context.Context, method, path string, body any) (
 		if ctx.Err() != nil {
 			return engine.LoginState{}, err
 		}
-		return engine.LoginState{}, errors.New(diag.Unreachable(o.URL, err) + "; run gramux serve" + o.ConfigArg + " in another terminal and keep it running")
+		return engine.LoginState{}, errors.New(diag.Unreachable(o.URL, err) + "; start Gramux first: " + or(o.StartHow, "gramux serve"+o.ConfigArg+" in another terminal"))
 	}
 	defer func() { _ = res.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
@@ -137,7 +138,7 @@ func login(ctx context.Context, o loginOptions) error {
 		switch st.State {
 		case engine.LoginDone:
 			if strings.HasPrefix(st.Reason, "paired with ") {
-				p("%s is %s. To pair someone else, run gramux login --account %s --repair%s", o.Account, st.Reason, o.Account, o.ConfigArg)
+				p("%s is %s. To pair someone else, run gramux login %s --repair%s", o.Account, st.Reason, o.Account, o.ConfigArg)
 				return nil
 			}
 			p("%s is connected.", o.Account)
@@ -233,14 +234,18 @@ func (c *cli) loginCmd(ctx context.Context, args []string) error {
 	fs := c.flags("login", c.out)
 	path := fs.String("config", "", "configuration file; supplies the address and the owner token file")
 	address := fs.String("url", "", "address of the running service (default from the configuration, else http://127.0.0.1:8787)")
-	account := fs.String("account", "", "account id, as in the configuration")
+	account := fs.String("account", "", "account id, as in the configuration (default: its only one)")
 	tokenFile := fs.String("token-file", "", "file holding a token with the accounts scope")
 	repair := fs.Bool("repair", false, "bot accounts: forget the paired owner and pair again")
-	if done, err := parse(fs, args); done {
+	words, done, err := parseMixed(fs, args)
+	if done {
 		return err
 	}
-	if *account == "" {
-		return errors.New("login needs --account ID")
+	if len(words) > 1 || len(words) == 1 && *account != "" {
+		return errors.New("name one account: gramux login ACCOUNT")
+	}
+	if len(words) == 1 {
+		*account = words[0]
 	}
 	token, err := c.tokenFrom(*tokenFile)
 	if err != nil {
@@ -252,11 +257,15 @@ func (c *cli) loginCmd(ctx context.Context, args []string) error {
 			return err
 		}
 	}
-	var configArg string
+	var configArg, startHow string
+	var cfg *config.Config
 	// The configuration supplies what was not given.
 	if file, err := c.configPath(*path); err == nil {
-		if cfg, err := config.Load(file); err == nil {
-			configArg = diag.ConfigArg(file, c.getenv)
+		if cfg, err = config.Load(file); err == nil {
+			configArg, startHow = diag.ConfigArg(file, c.getenv), c.startHow(file)
+			if *account, err = loginAccount(*account, cfg); err != nil {
+				return err
+			}
 			own := diag.BaseURL(cfg.Listen)
 			if base == "" {
 				base = own
@@ -269,6 +278,9 @@ func (c *cli) loginCmd(ctx context.Context, args []string) error {
 			return err
 		}
 	}
+	if *account, err = loginAccount(*account, nil); err != nil {
+		return err
+	}
 	if base == "" {
 		base = "http://127.0.0.1:8787"
 	}
@@ -278,6 +290,6 @@ func (c *cli) loginCmd(ctx context.Context, args []string) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	return login(ctx, loginOptions{
-		URL: base, Account: *account, ConfigArg: configArg, Token: token, Poll: 2 * time.Second, Out: c.out, Password: askPassword(c.out), Repair: *repair,
+		URL: base, Account: *account, ConfigArg: configArg, StartHow: startHow, Token: token, Poll: 2 * time.Second, Out: c.out, Password: askPassword(c.out), Repair: *repair,
 	})
 }

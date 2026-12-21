@@ -374,7 +374,7 @@ func TestHelpAndInvalidInput(t *testing.T) {
 	if err := os.WriteFile(token, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.run("login", "--account", "U1", "--token-file", token, "--url", "http://127.0.0.1:1"); err == nil || !strings.Contains(err.Error(), "run gramux serve") {
+	if _, err := w.run("login", "--account", "U1", "--token-file", token, "--url", "http://127.0.0.1:1"); err == nil || !strings.Contains(err.Error(), "start Gramux first: gramux serve") {
 		t.Errorf("login without a service: %v", err)
 	}
 	for _, args := range [][]string{{"frobnicate"}, {"help", "frobnicate"}, {"setup", "--bogus"}, {"mcp", "list"}, {"account"}, {"access", "add"}, {"skill", "install"}, {"mcp", "add", "vim", "--config", w.cfg}, {"backup", "--config", w.cfg}} {

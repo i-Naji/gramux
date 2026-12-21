@@ -331,6 +331,24 @@ func (c *cli) setupNewLiveAccount(s *setup, p *prompter, required bool) error {
 			return err
 		}
 	}
+	auth, err := c.askAuth(p, tenant, id, f.auth.mode)
+	if err != nil {
+		return err
+	}
+	if auth.botToken != "" {
+		fmt.Fprintln(c.out, "After starting the service, pair the bot with gramux login "+id+diag.ConfigArg(s.file, c.getenv))
+	}
+	a, err := auth.account(tenant, id)
+	if err != nil {
+		return err
+	}
+	s.newAccount = &a
+	return s.doc.AddAccount(a)
+}
+
+// askAuth asks how a new account signs in.
+func (c *cli) askAuth(p *prompter, tenant, id, mode string) (authFlags, error) {
+	auth := authFlags{mode: mode}
 	how, err := p.choose("How do you want to sign in?", []string{
 		"QR code (scan with the Telegram app)",
 		"Telegram Desktop session (tdata folder)",
@@ -338,9 +356,8 @@ func (c *cli) setupNewLiveAccount(s *setup, p *prompter, required bool) error {
 		"A bot (token from @BotFather): agents act as the bot, not as you",
 	}, 0)
 	if err != nil {
-		return err
+		return auth, err
 	}
-	auth := authFlags{mode: f.auth.mode}
 	switch how {
 	case 0:
 		auth.qr = true
@@ -355,7 +372,7 @@ func (c *cli) setupNewLiveAccount(s *setup, p *prompter, required bool) error {
 			}
 			return nil
 		}); err != nil {
-			return err
+			return auth, err
 		}
 		n, err := p.askValid("Which account of that folder, from 0", "0", func(v string) error {
 			if n, err := strconv.Atoi(v); err != nil || n < 0 {
@@ -364,7 +381,7 @@ func (c *cli) setupNewLiveAccount(s *setup, p *prompter, required bool) error {
 			return nil
 		})
 		if err != nil {
-			return err
+			return auth, err
 		}
 		auth.tdataAccount, _ = strconv.Atoi(n)
 		if auth.passcode, err = p.askValid("File holding Telegram Desktop's local passcode (empty if none)", "", func(v string) error {
@@ -377,7 +394,7 @@ func (c *cli) setupNewLiveAccount(s *setup, p *prompter, required bool) error {
 			}
 			return refuseOpen("the file", fp)
 		}); err != nil {
-			return err
+			return auth, err
 		}
 		fmt.Fprintln(c.out, sharedLogin)
 	case 2:
@@ -389,7 +406,7 @@ func (c *cli) setupNewLiveAccount(s *setup, p *prompter, required bool) error {
 			_, err = authFlags{sessionStr: fp}.account(tenant, id)
 			return err
 		}); err != nil {
-			return err
+			return auth, err
 		}
 		fmt.Fprintln(c.out, sharedLogin)
 	case 3:
@@ -398,16 +415,10 @@ func (c *cli) setupNewLiveAccount(s *setup, p *prompter, required bool) error {
 			_, err := authFlags{botToken: v}.account(tenant, "check")
 			return err
 		}); err != nil {
-			return err
+			return auth, err
 		}
-		fmt.Fprintln(c.out, "After starting the service, pair the bot with gramux login --account "+id+diag.ConfigArg(s.file, c.getenv))
 	}
-	a, err := auth.account(tenant, id)
-	if err != nil {
-		return err
-	}
-	s.newAccount = &a
-	return s.doc.AddAccount(a)
+	return auth, nil
 }
 
 // sharedLogin is what to know before a login is borrowed from another app.
@@ -767,17 +778,16 @@ func (c *cli) nextSteps(ctx context.Context, s *setup, changed, running bool) {
 		if live && !s.api.ready() {
 			step("save the Telegram API ID and hash (from %s): run gramux setup%s again, or export TELEGRAM_API_ID and TELEGRAM_API_HASH", apiAppsURL, cfgArg)
 		}
-		step("start the service and keep it running: gramux serve%s", cfgArg)
-		fmt.Fprintln(c.out, "  Then, in a second terminal:")
+		step("start Gramux: %s", c.startHow(s.file))
 	}
 	if live {
 		accounts, _ := s.doc.Accounts()
 		for _, a := range accounts {
 			if a.Tenant == s.tenant && a.Session == nil && slices.Contains(s.accounts, a.ID) && !sessionSaved(s, a) {
 				if a.IsBot() {
-					step("pair the bot %s with your own Telegram account: gramux login --account %s%s", a.ID, a.ID, cfgArg)
+					step("pair the bot %s with your own Telegram account: gramux login %s%s", a.ID, a.ID, cfgArg)
 				} else {
-					step("connect %s by QR code: gramux login --account %s%s", a.ID, a.ID, cfgArg)
+					step("connect %s by QR code: gramux login %s%s", a.ID, a.ID, cfgArg)
 				}
 			}
 		}
@@ -786,7 +796,9 @@ func (c *cli) nextSteps(ctx context.Context, s *setup, changed, running bool) {
 	step("%s", s.firstPrompt(cfgArg)) // or how to connect a client, without one
 	if running && !changed {
 		fmt.Fprintln(c.out, "\nThe service is running; checking it now:")
-		checks := diag.Doctor(ctx, diag.Options{ConfigPath: s.file, Access: agent, Getenv: c.getenv})
+		o := c.diagOptions(s.file, 0)
+		o.Access = agent
+		checks := diag.Doctor(ctx, o)
 		diag.Write(c.out, checks)
 	}
 }
@@ -853,8 +865,8 @@ func (c *cli) finishSetup(ctx context.Context, s *setup, p *prompter, changed bo
 	log := slog.New(slog.NewTextHandler(c.errOut, nil))
 	return serve(ctx, cfg, c.getenv, log, func(ctx context.Context, base string) error {
 		if qr {
-			if err := c.setupLogin(ctx, s, cfg, base); err != nil {
-				return fmt.Errorf("sign-in failed: %w. To retry, run gramux serve%s and then gramux login --account %s%s in a second terminal", err, diag.ConfigArg(s.file, c.getenv), s.newAccount.ID, diag.ConfigArg(s.file, c.getenv))
+			if err := c.ownerLogin(ctx, cfg, s.file, s.owner, *s.newAccount, base); err != nil {
+				return fmt.Errorf("sign-in failed: %w. To retry, start Gramux (%s), then run gramux login %s%s", err, c.startHow(s.file), s.newAccount.ID, diag.ConfigArg(s.file, c.getenv))
 			}
 		}
 		fmt.Fprintln(c.out, "Gramux is running. Press Ctrl-C here to stop it. Closing the terminal does not stop it.")
@@ -900,41 +912,15 @@ func (c *cli) setupService(ctx context.Context, s *setup, p *prompter, qr bool) 
 	switch {
 	case qr && p == nil:
 		// A QR code needs someone to scan it, and may ask a password.
-		fmt.Fprintf(c.out, "\nConnect %s by QR code: gramux login --account %s%s\n", s.newAccount.ID, s.newAccount.ID, arg)
+		fmt.Fprintf(c.out, "\nConnect %s by QR code: gramux login %s%s\n", s.newAccount.ID, s.newAccount.ID, arg)
 	case qr:
-		if err := c.setupLogin(ctx, s, cfg, base); err != nil {
-			return true, fmt.Errorf("sign-in failed: %w. The service keeps running; retry with gramux login --account %s%s", err, s.newAccount.ID, arg)
+		if err := c.ownerLogin(ctx, cfg, s.file, s.owner, *s.newAccount, base); err != nil {
+			return true, fmt.Errorf("sign-in failed: %w. The service keeps running; retry with gramux login %s%s", err, s.newAccount.ID, arg)
 		}
 	}
 	fmt.Fprintf(c.out, "\nGramux is running in the background. gramux service stop stops it; gramux status%s shows how it is.\n", arg)
 	fmt.Fprintln(c.out, s.firstPrompt(diag.ConfigArg(s.file, c.getenv)))
 	return true, c.offerHook(ctx, s, p, base)
-}
-
-// Use the local owner credential for the selected tenant. In particular,
-// never fall back to an agent token inherited from the shell.
-func (c *cli) setupLogin(ctx context.Context, s *setup, cfg *config.Config, base string) error {
-	a := s.newAccount
-	for _, t := range cfg.Tokens {
-		if t.Name != s.owner || t.Tenant != a.Tenant || !access.IsOwner(t) || !slices.Contains(t.Accounts, a.ID) {
-			continue
-		}
-		path, err := configfile.TokenPath(s.file, t.Name)
-		if err != nil {
-			return err
-		}
-		token, err := configfile.ReadToken(path)
-		if err != nil {
-			return err
-		}
-		if config.Hash(token) != t.SHA256 {
-			break
-		}
-		loginCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-		defer cancel()
-		return login(loginCtx, loginOptions{URL: base, Account: a.ID, Token: token, Poll: 2 * time.Second, Out: c.out, Password: askPassword(c.out)})
-	}
-	return errors.New("no matching owner token for QR login")
 }
 
 func (c *cli) offerHook(ctx context.Context, s *setup, p *prompter, base string) error {
@@ -954,7 +940,7 @@ func (c *cli) offerHook(ctx context.Context, s *setup, p *prompter, base string)
 			continue
 		}
 		if !b.Paired {
-			fmt.Fprintf(c.out, "Pair the owner bot with gramux login --account %s%s before installing the hook.\n", bot.User, arg)
+			fmt.Fprintf(c.out, "Pair the owner bot with gramux login %s%s before installing the hook.\n", bot.User, arg)
 			return nil
 		}
 		return c.offerPairedHook(ctx, s, p)

@@ -149,7 +149,7 @@ func TestTheLoginCommandReportsARefusedToken(t *testing.T) {
 	}
 }
 
-func TestSetupLoginUsesOnlyMatchingLocalOwner(t *testing.T) {
+func TestANewAccountSignsInWithItsLocalOwnerOnly(t *testing.T) {
 	w := newWorld(t)
 	w.must("setup", "--listen", "127.0.0.1:0", "--config", w.cfg, "--fixture", "--non-interactive")
 	cfg := w.load()
@@ -163,13 +163,12 @@ func TestSetupLoginUsesOnlyMatchingLocalOwner(t *testing.T) {
 	c, out := w.cli("", true)
 	w.env["GRAMUX_TOKEN"] = "unrelated"
 	account := cfg.AccountList[0]
-	s := &setup{owner: "owner", file: w.cfg, newAccount: &account}
-	if err := c.setupLogin(t.Context(), s, cfg, srv.URL); err != nil {
+	if err := c.ownerLogin(t.Context(), cfg, w.cfg, "owner", account, srv.URL); err != nil {
 		t.Fatal(err)
 	}
 	contains(t, out.String(), "U1 is connected")
 	account.Tenant = "other"
-	if err := c.setupLogin(t.Context(), s, cfg, srv.URL); err == nil {
+	if err := c.ownerLogin(t.Context(), cfg, w.cfg, "owner", account, srv.URL); err == nil {
 		t.Fatal("used a different tenant's credentials")
 	}
 }

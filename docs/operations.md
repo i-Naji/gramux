@@ -26,7 +26,7 @@ Doctor reports `ok`, `warn`, `fail`, `unavailable`, `unauthorized` or `skipped`.
 | `no configuration at …/config.json. live.json beside it is a Gramux configuration` | Your configuration has another name. Pass `--config` with it, or set `GRAMUX_CONFIG`. `gramux setup` without it offers that file |
 | `Gramux has no Telegram API ID and hash` | Run `gramux setup` once: it asks for them and keeps them, the ID in the configuration and the hash in the private file `api_hash` beside it |
 | `401` and `does not know this agent's token` from an agent | The running service uses another configuration than the one that made the token, or the access was revoked. `gramux status --config FILE` for each file shows which one has it |
-| `[unauthorized] mcp` right after setup, or after `access add` said that the service still uses the old permissions | Restart `gramux serve` |
+| `[unauthorized] mcp` right after setup, or after `access add` said that the service still uses the old permissions | `gramux service restart`, or stop and start `gramux serve` |
 | `agent credential: does not hold the token` | Use the token file made for that access, or `gramux access add NAME --rotate …` |
 | `account_not_connected` from a tool, or `problem` in `gramux status` | Telegram doesn't accept the account's login. The message says why and what to do; see [When a login ends](accounts.md#when-a-login-ends) |
 | `other_user` from a tool or `gramux login`, or `gramux import --force` in the log | The account signed in as another Telegram user than before. Sign in as the one it was, or [give the account to the new one](accounts.md#give-an-account-to-another-telegram-user) |

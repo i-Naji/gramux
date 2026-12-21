@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/i-Naji/gramux/internal/diag"
@@ -22,7 +23,7 @@ func (c *cli) statusCmd(ctx context.Context, args []string) error {
 	if c.elsewhere(file, *path) {
 		return errQuiet
 	}
-	lines, failed := diag.Summary(ctx, file, 2*time.Second, c.getenv)
+	lines, failed := diag.Summary(ctx, c.diagOptions(file, 2*time.Second))
 	for _, l := range lines {
 		fmt.Fprintln(c.out, l)
 	}
@@ -31,6 +32,12 @@ func (c *cli) statusCmd(ctx context.Context, args []string) error {
 		return errQuiet
 	}
 	return nil
+}
+
+// diagOptions are what the checks need to know of a configuration here.
+func (c *cli) diagOptions(file string, timeout time.Duration) diag.Options {
+	how := c.restartHow(file)
+	return diag.Options{ConfigPath: file, Timeout: timeout, Getenv: c.getenv, Start: c.startHow(file), Restart: strings.ToLower(how[:1]) + how[1:]}
 }
 
 func (c *cli) doctorCmd(ctx context.Context, args []string) error {
@@ -53,7 +60,8 @@ func (c *cli) doctorCmd(ctx context.Context, args []string) error {
 	if c.elsewhere(file, *path) {
 		return errQuiet
 	}
-	o.ConfigPath, o.Getenv = file, c.getenv
+	about := c.diagOptions(file, 0)
+	o.ConfigPath, o.Getenv, o.Start, o.Restart = file, c.getenv, about.Start, about.Restart
 	if o.TokenFile != "" {
 		if o.TokenFile, err = absPath(o.TokenFile); err != nil {
 			return err

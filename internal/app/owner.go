@@ -39,7 +39,7 @@ func (s *Service) ownerLine(ctx context.Context, g policy.Grant, what string) (*
 		return c, "", err
 	}
 	if !ok {
-		return c, "", fmt.Errorf("%w: the owner bot %s has no paired owner yet; the owner runs gramux login --account %s",
+		return c, "", fmt.Errorf("%w: the owner bot %s has no paired owner yet; the owner runs gramux login %s",
 			ErrUnsupported, bot.User, bot.User)
 	}
 	c.target = owner

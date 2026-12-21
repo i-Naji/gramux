@@ -30,7 +30,8 @@ const greeting = `Gramux gives your agent access to Telegram, within limits you 
 
   gramux demo      see it work on made-up chats, without an account
   gramux setup     connect your Telegram account and choose what the agent may do
-  gramux serve     run the service; the agent needs it running
+  gramux serve     run Gramux in this terminal, or gramux service install to run
+                   it in the background; the agent needs it running
   gramux status    what is connected, and what to do next
   gramux doctor    check every step from the config to the agent's tools
   gramux help      all commands
@@ -49,7 +50,7 @@ Get started
 
 Accounts
   account list|add|remove      your Telegram accounts and bots
-  login --account ID           scan a QR code, or pair a bot with you
+  login [ACCOUNT]              scan a QR code, or pair a bot with you
   import --account ID          copy a session from Telethon, Pyrogram, GramJS, gogram
                                or Telegram Desktop
 
@@ -133,9 +134,9 @@ copy. The service can keep running. It also lists incomplete backups left by
 interrupted commands. Sessions, the configuration and tokens are not in it.
 To restore: stop the service, move the database and its -wal and -shm files
 away, and put FILE in the database's place.`,
-	"login": `gramux login --account ID [--config FILE] [--url URL] [--token-file FILE] [--repair]
+	"login": `gramux login [ACCOUNT] [--config FILE] [--url URL] [--token-file FILE] [--repair]
 
-Start gramux serve first. For a user account, scan the QR code in Telegram
+Gramux has to run. ACCOUNT can be left out if there is only one. For a user account, scan the QR code in Telegram
 under Settings, Devices, Link Desktop Device. Enter your two-step password
 if asked. For a bot, open the private link and press Start. Use --repair
 only to forget its paired owner and pair again.
@@ -187,13 +188,15 @@ gramux account add ID [--tenant T] (--qr | --tdata DIR [--tdata-account N]
 gramux account add ID --bot-token-file FILE [--allow-users IDS] [--tenant T]
 gramux account remove ID [--tenant T] [--dry-run] [--yes] [--config FILE]
 
-add configures another account. --qr is a managed login made with gramux login;
---tdata and --session-file use an existing authorization in place and are read
-only when the service connects.
+add configures another account. At a terminal it asks how to sign in, restarts
+the background service and signs in; elsewhere it says what to do. --qr is a
+login of its own; --tdata and --session-file use an existing authorization in
+place and are read only when the service connects.
 
-remove requires a stopped service. It clears local account data, its managed
-session and its access grants. Preview with --dry-run. Without a terminal,
-pass --yes to confirm. The Telegram login stays open.`,
+remove clears the account's local data, its own session and its access grants.
+It stops the background service for this and starts it again; a gramux serve in
+a terminal you stop yourself. Preview with --dry-run. Without a terminal, pass
+--yes to confirm. The Telegram login stays open.`,
 	"access": `gramux access list [--config FILE]
 gramux access show NAME [--tenant T]
 gramux access allow   NAME read|send CHAT...|all
@@ -283,7 +286,7 @@ gramux alert remove NAME
 An alert pushes new messages to you through your owner bot: in the chats named
 ("*" for every chat), those from the people in --from, with one of --keywords,
 or (--mentions) mentioning you. With none of these, every new message in the
-chats is pushed. Restart gramux serve after a change.`,
+chats is pushed. Restart Gramux after a change.`,
 	"audit": `gramux audit [--config FILE] [--access NAME] [--account ID] [--since 7d] [--denied]
              [--limit 100] [--json]
 

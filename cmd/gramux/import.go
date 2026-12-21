@@ -180,12 +180,12 @@ func (c *cli) importSession(ctx context.Context, args []string) error {
 			}
 		}
 		arg := diag.ConfigArg(configured, c.getenv)
-		next := "start gramux serve" + arg + ", then sign in with gramux login --account " + target.User + arg
+		next := "start Gramux (" + c.startHow(configured) + "), then sign in with gramux login " + target.User + arg
 		switch {
 		case account.IsBot():
-			next = "check bot_token_file, start gramux serve" + arg + ", then pair the bot with gramux login --account " + target.User + arg
+			next = "check bot_token_file, start Gramux (" + c.startHow(configured) + "), then pair the bot with gramux login " + target.User + arg
 		case account.Session != nil:
-			next = "start gramux serve" + arg + " to use the configured session"
+			next = "start Gramux to use the configured session: " + c.startHow(configured)
 		}
 		fmt.Fprintf(out, "%s can be another Telegram user now. Next: %s\n", target, next)
 		return nil
@@ -208,7 +208,7 @@ func (c *cli) importSession(ctx context.Context, args []string) error {
 		return err
 	}
 	fmt.Fprintf(out, "Imported a %s authorization for %s (DC %d) into %s.\n", from, target, data.DC, file)
-	fmt.Fprintf(out, "Start gramux serve%s to use it. Keep the original app disconnected. Telegram may end the shared session if both connect at once.\n", diag.ConfigArg(configured, c.getenv))
+	fmt.Fprintf(out, "Start Gramux to use it: %s.\nKeep the original app disconnected. Telegram may end the shared session if both connect at once.\n", c.startHow(configured))
 	return nil
 }
 

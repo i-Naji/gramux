@@ -20,8 +20,12 @@ type fakeService struct {
 	up          bool
 	onLoad      func()
 	stops       int
+	did         []string     // what control was asked, but status
+	answer      http.Handler // what the service answers, nothing by default
 	forgot      int
 	plan        servicePlan
+	hold        func() (func(), error) // takes the locks that the real one has
+	free        func()
 	srv         *http.Server
 }
 
@@ -39,9 +43,13 @@ func (f *fakeService) forget(context.Context, *cli) error   { f.forgot++; return
 func (f *fakeService) control(ctx context.Context, c *cli, action string) error {
 	if action != "status" {
 		f.stops++
+		f.did = append(f.did, action)
 	}
-	if action == "stop" {
+	switch action {
+	case "stop":
 		return f.unload(ctx, c)
+	case "start":
+		return f.load(ctx, c, "")
 	}
 	return nil
 }
@@ -54,6 +62,13 @@ func (f *fakeService) load(ctx context.Context, _ *cli, _ string) error {
 	if f.onLoad != nil {
 		f.onLoad()
 	}
+	if f.hold != nil {
+		free, err := f.hold()
+		if err != nil {
+			return err
+		}
+		f.free = free
+	}
 	if f.broken {
 		return nil
 	}
@@ -61,7 +76,10 @@ func (f *fakeService) load(ctx context.Context, _ *cli, _ string) error {
 	if err != nil {
 		return err
 	}
-	f.srv = &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})}
+	f.srv = &http.Server{Handler: f.answer}
+	if f.answer == nil {
+		f.srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
+	}
 	go func() { _ = f.srv.Serve(ln) }()
 	return nil
 }
@@ -71,6 +89,10 @@ func (f *fakeService) unload(ctx context.Context, _ *cli) error {
 		return err
 	}
 	f.up = false
+	if f.free != nil {
+		f.free()
+		f.free = nil
+	}
 	if f.srv != nil {
 		_ = f.srv.Close()
 		f.srv = nil
@@ -302,5 +324,5 @@ func TestSetupWithoutATerminalLeavesTheQRCodeForLater(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("setup without a terminal waited for a QR code")
 	}
-	contains(t, out.String(), "Connect main by QR code: gramux login --account main", "running in the background")
+	contains(t, out.String(), "Connect main by QR code: gramux login main", "running in the background")
 }
