@@ -344,7 +344,7 @@ func main() {
 	context.AfterFunc(ctx, stop)
 	colours()
 	c := &cli{
-		in: os.Stdin, out: os.Stdout, errOut: os.Stderr, getenv: os.Getenv, exe: os.Executable,
+		in: os.Stdin, out: os.Stdout, errOut: os.Stderr, getenv: os.Getenv, exe: ownPath,
 		runner: clients.System(), interactive: term.IsTerminal(int(os.Stdin.Fd())), now: time.Now,
 	}
 	if err := c.run(ctx, os.Args[1:]); err != nil {
@@ -360,7 +360,7 @@ var errQuiet = errors.New("failed")
 
 // run is the command line with standard streams except stdin.
 func run(ctx context.Context, args []string, out io.Writer, getenv func(string) string) error {
-	c := &cli{in: strings.NewReader(""), out: out, errOut: out, getenv: getenv, exe: os.Executable,
+	c := &cli{in: strings.NewReader(""), out: out, errOut: out, getenv: getenv, exe: ownPath,
 		runner: clients.System(), now: time.Now}
 	return c.run(ctx, args)
 }
