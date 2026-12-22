@@ -59,7 +59,7 @@ When it says that the change takes effect now, ask:
 
 The messages stay unread. `forbidden` means that the chat isn't on the list: `gramux access show claude` shows it. `gramux access remove claude read user:123` takes it off again.
 
-That's all you need. [Agents and permissions](agents.md) explains how to let an agent reply, or read everything but some chats.
+That's all you need. [Agents and permissions](permissions.md) explains how to let an agent reply, or read everything but some chats.
 
 ## Next time
 

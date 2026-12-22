@@ -37,7 +37,7 @@ An agent can't read or write in any chat until you allow it. Allow single chats,
 | Write to a chat | `gramux access allow claude send user:123` |
 | Lose its access | `gramux access revoke claude` |
 
-`gramux access show claude` shows what it can do now. [Agents and permissions](docs/agents.md) has the rest.
+`gramux access show claude` shows what it can do now. [Agents and permissions](docs/permissions.md) has the rest.
 
 - Reading leaves messages unread.
 - Sending needs its own permission. You can also have sends, edits and deletions wait until you approve them on your phone.
@@ -123,7 +123,7 @@ To end the Telegram login too, run `gramux logout`, or end the session in Telegr
 ## Documentation
 
 - [First steps](docs/start.md)
-- [Agents and permissions](docs/agents.md): what an agent may do, clients, limits, the log
+- [Agents and permissions](docs/permissions.md): what an agent may do, clients, limits, the log
 - [Your own bot](docs/owner-bot.md): approvals, questions, permission prompts, alerts
 - [Tools](docs/tools.md): what agents can call
 - [Accounts](docs/accounts.md): sign in, import a session, add bots
