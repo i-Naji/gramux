@@ -4,7 +4,7 @@ Please report a vulnerability privately: open the repository's **Security** tab 
 
 Fixes go into the newest release.
 
-## What Gramux protects, and what not
+## What Gramux can and can't protect
 
 Gramux keeps an agent inside its access: the accounts, chats and actions you gave it, and the approvals you asked for. A way around that is a vulnerability.
 

@@ -12,6 +12,8 @@ Agents can read your chat with the bot if you allow it. They can't write there o
 
 You can require approval before an agent sends, edits or deletes a message. The bot sends you a card, and nothing happens until you tap **✅ Approve** or **❌ Deny**.
 
+This command replaces the whole access. Look at `gramux access show claude` first and add what you want to keep, such as blocks or `--allow-owner`:
+
 ```sh
 gramux access add claude --account main --profile reply --chats me,user:123 --send-to me,user:123 \
   --approve send,edit --approve-chats user:123 --approval-bot mybot --replace-access
@@ -43,7 +45,7 @@ Long texts are shortened, and the card says so. Approving a shortened preview au
 
 For forwards and copies, the card shows who wrote each message and what it says. If Gramux can't read them, or they don't fit on a card, the agent gets an error and you aren't asked.
 
-A card waits 10 minutes (`approvals.minutes`). Its times are those of the computer that runs Gramux. The card for a scheduled message ends a minute before it is due, and one due in less than a minute and a half is refused. Up to 20 requests of one access can wait at a time, with up to 6 GB of files.
+A card waits 10 minutes (`approvals.minutes`). Its times are those of the computer that runs Gramux. The card for a scheduled message ends a minute before it is due, and one due in less than a minute and a half is refused. Up to 20 requests of one access can wait at a time. The files that wait can be up to 6 GB, for all accesses together.
 
 ### After you decide
 

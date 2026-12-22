@@ -2,7 +2,7 @@
 
 [Gramux](../README.md)
 
-What agents can call. This page is for people who write agents or want to know what each permission opens.
+What agents can call. This page is for people who write agents or want to know what each permission opens. "The token" here means the [access](permissions.md) that the agent uses.
 
 ## Choose tools
 
@@ -27,6 +27,8 @@ Over HTTP, write `?tools=core,watch`. Single names work too, such as `?tools=fin
 | `all` | Everything the access allows |
 
 A permission alone doesn't add a tool: an agent that may read still needs the `watch` set for `catch_up`. `gramux mcp add` picks the sets that fit an access, and `--tools` overrides that. `gramux doctor --access NAME --tools core,watch` shows what an agent gets with a choice.
+
+Some tools are in no set, such as `search_global`, `thread_read` and `chat_export`. Ask for them by name or with `--tools all`. The access must still allow them.
 
 The `core` tools:
 
@@ -55,7 +57,7 @@ The `core` tools:
 - Each received message has `from_id` and `from_username` beside the display name. `mentions_me` marks messages that mention the account or reply to it. `reply_preview` shows the start of a replied-to message that isn't on the page.
 - Comments under a channel's post belong to its discussion group, so `thread_read` needs that group on the read list too. If it is missing, the answer names its ID.
 
-To page, use `before_id` for older messages and `after_id` for newer ones, and keep passing `next` in the same direction while `more` is true. To wait for new messages, start from the `newest_id` of the latest page.
+To page, use `before_id` for older messages and `after_id` for newer ones, and keep passing `next` in the same direction while `more` is true. To wait for new messages, start from the `newest_id` of the latest page. `search` in one chat gives `next_before_id`; pass it as `before_id`. Across chats it gives `next`; pass that as `cursor`, even after an empty page.
 
 ## Follow changes
 
@@ -77,11 +79,13 @@ By default it reads 20 chats with 40 messages each; `max_chats` goes up to 50 an
 
 ## Look at files
 
-`view`, in the `media` set, saves a file like `download` and shows it to the agent:
+`view`, in the `media` set, saves a file of up to 20 MB like `download` does, and shows it to the agent:
 
-- Images up to 1 MB as an image.
+- JPEG, PNG, WebP and GIF images up to 1 MB as an image.
 - Text files up to 512 KB as text, also code, CSV, JSON and subtitles.
 - For any other file, the path where it was saved.
+
+Use `download` for larger files.
 
 ## Write
 
@@ -93,7 +97,7 @@ A `send` that is too long for one message goes out in up to 10 parts, cut betwee
 
 ### Keys and retries
 
-Tools that send take an `idempotency_key`. The same request with the same key, on the same account, is never made twice, so after a lost answer an agent can safely ask again. The arguments must be identical: with others, the key is refused. Keys are kept for 30 days by default. Use a new key for a new message, and only then.
+Tools that send take an `idempotency_key`. While Gramux remembers a key, it makes that request only once, so after a lost answer an agent can safely ask again. The access, the account and the arguments must be the same; with other arguments the key is refused. Gramux remembers a key for 30 days by default. After that, the same key sends a second copy. Use a new key for a new message, and only then.
 
 Some tools have no key, such as drafts and most of the management tools. Before repeating one of those, look whether the first try worked.
 

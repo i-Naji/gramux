@@ -2,7 +2,7 @@
 
 [Gramux](../README.md)
 
-At the end of this page your agent has read something in your Telegram. The commands use Claude Code. For Codex, write `codex` where they say `claude`.
+At the end of this page your agent has read something in your Telegram. The commands use Claude Code. For Codex or Cursor, write `codex` or `cursor` where they say `claude`. Install the client first: Gramux connects Claude Code and Codex through their own commands.
 
 You need `gramux` [installed](../README.md#install), and two terminals.
 
@@ -35,9 +35,11 @@ Wait for `main is connected`.
 
 ## 3. Ask your agent
 
-Open a new Claude Code session in the second terminal and ask:
+Open a new Claude Code session in the second terminal, or reopen Cursor, and ask:
 
 > Summarize my last five Saved Messages.
+
+If you chose another chat in step 2, ask about that one. If you pressed Enter there, the agent sees only your chat list: go on with step 4.
 
 If the agent has no Telegram tools, type `/mcp` in the session to see whether the client loaded `telegram`. Then run `gramux doctor --access claude`, which checks Gramux's side.
 

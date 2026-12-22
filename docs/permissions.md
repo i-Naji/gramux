@@ -20,9 +20,13 @@ Each agent has a named access with its own token. The token is in a private file
 | Work 30 days longer | `gramux access renew helper 30d` |
 | Lose its access | `gramux access revoke helper` |
 
-`gramux access list` shows every access in a line, and `gramux access show helper` all of one, also whether the running service uses it.
+`gramux access list` shows every access in a line, and `gramux access show helper` shows one in full, and whether the running service uses it yet.
 
-These commands change one thing and keep the rest: the expiry, limits and approvals. Each prints the access before and after and takes effect at once. If the running service couldn't be told, the command fails; run it again, or restart Gramux. After `renew`, only restart: a second `renew` adds the time twice. `--dry-run` shows the change and writes nothing. Every change first saves the old configuration as `config.json.bak-DATE-TIME`.
+`allow`, `remove`, `block`, `unblock` and `renew` change one thing and keep the rest, such as limits and approvals. They show the access before and after. With `--dry-run` they only show it and write nothing; `revoke` has no `--dry-run`.
+
+A change counts at once if Gramux is running, and the last line says so. If the command couldn't reach the running service, it fails, and the old permissions still work there. Run it again, or restart Gramux. After a failed `renew`, only restart, because a second `renew` adds the time twice.
+
+Every change first saves the old configuration as `config.json.bak-DATE-TIME`.
 
 ### Name chats
 
@@ -61,14 +65,18 @@ There are two lists for reading and two for sending: what is allowed and what is
 
 ### Set all of an access at once
 
-`access add` makes an access, or sets an existing one anew with `--replace-access`. What you leave out is gone, including blocks and an expiry. `--rotate` makes a new token.
+`access add` makes a new access. With `--replace-access` it replaces everything in an existing one: what you leave out is gone, including blocks and an expiry. `--rotate` makes a new token.
 
 ```sh
 gramux access add reader --account main --chats user:123,chat:456
 gramux access add helper --account main --profile reply --chats user:123 --send-to user:123
-gramux access add helper --account main --profile reply --all-chats --send-to-all --block @boss --approve send
+gramux access add assistant --account main --profile reply --all-chats --send-to-all --block @boss --approve send,edit
 gramux access add analyst --account main --profile research --sources @channel_one,@channel_two
 ```
+
+The third one asks you before it sends or edits, which needs [approvals](owner-bot.md#approve-writes) to be set up. Reactions, votes and deletions wait only if you name them too.
+
+A scope is one permission, such as reading. A profile is a ready set of them:
 
 | Profile | What the agent can do |
 |---|---|
@@ -80,7 +88,7 @@ gramux access add analyst --account main --profile research --sources @channel_o
 | Option | What it does |
 |---|---|
 | `--chats`, `--all-chats` | What it may read |
-| `--send-to`, `--send-to-all` | Where it may write. Add `--approve send` to [see each message first](owner-bot.md#approve-writes) |
+| `--send-to`, `--send-to-all` | Where it may write. Add `--approve send,edit` to [see each message first](owner-bot.md#approve-writes) |
 | `--block`, `--block-read`, `--block-send` | Chats to block for both, for reading or for sending |
 
 ### More limits

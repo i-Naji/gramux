@@ -2,54 +2,43 @@
 
 [Gramux](../README.md)
 
-## Use an existing configuration
-
-Set `GRAMUX_CONFIG` to the file's absolute path in both terminals and run `gramux setup`. Choose an existing account, the allowed chats and a client. Review the preview before confirming. Restart the service to pick up the change.
-
 ## Sign in
 
-The [first steps](start.md) show a first login with a QR code. `gramux setup` asks for the API ID and hash once and keeps them.
-
-For a separate installation, keep the database and tokens in their own directory. Set the same config path in every terminal that manages that installation.
+[First steps](start.md) shows the first login, with a QR code. To sign in again later, with Gramux running:
 
 ```sh
-export GRAMUX_CONFIG="$HOME/.config/gramux/live/config.json"
-gramux setup --live
+gramux login
 ```
 
-For a new QR login, start Gramux when prompted and scan the code from **Settings → Devices → Link Desktop Device** in Telegram. Later, with Gramux running, `gramux login` does the same. If several accounts sign in here, name one: `gramux login main`. You can end this session in Telegram's device list.
+Scan the code in Telegram under **Settings → Devices → Link Desktop Device**. If several accounts sign in here, name one, such as `gramux login main`. Telegram lists this login under Devices, and you can end it there.
 
 ### With your phone number
 
-No second device to scan with? Choose **Phone number** in `gramux setup`, or run:
+If you can't scan a code, choose **Phone number** in `gramux setup`, or run:
 
 ```sh
 gramux login main --phone
 ```
 
-Type the number with its country code, then the code that Telegram sends you, and your two-step password if you have one. The code comes to your Telegram app if you use one, else by SMS or a call. Press Enter without a code to have it sent again. Codes run out, and Telegram gives few of them, so use the QR code if you can.
+Type the number with its country code, then the code that Telegram sends you, and your two-step password if you have one. The code comes to your Telegram app if you use one, else by SMS or a call. Press Enter without a code to have it sent again. Codes expire, and Telegram sends only a few of them, so use the QR code if you can.
 
 - It needs a terminal. Gramux does not take the number, the code or the password as an option, and does not save or log them.
 - Type the code only into your own terminal. Never give it to an agent or anyone else.
 - It does not make new Telegram accounts, and does not take codes sent by email. Use the QR code there.
 
-### With an existing session
-
-To reuse an existing session, choose the Telegram Desktop data folder or a session string file. For Desktop, choose the account index starting at zero and supply a passcode file if needed. Gramux reads the source without modifying it. Keep the original client disconnected while using that authorization.
-
-## Scripted setup
-
-For scripted setup, choose **one** of the following commands. Replace the example chat ID and paths with your own.
+## Add an account
 
 ```sh
-gramux setup --non-interactive --live --account main --qr --chats user:123456
-gramux setup --non-interactive --live --account desk --tdata ~/Library/Application\ Support/Telegram\ Desktop/tdata --tdata-account 0 --chats user:123456
-gramux setup --non-interactive --live --account work --session-file ~/private/work.session --chats user:123456
+gramux account add work
 ```
 
-## Import an existing session
+It asks how to sign in. If Gramux runs in the background, it then restarts it and signs you in. To answer in the command, add `--qr`, `--phone`, `--tdata FOLDER`, `--session-file FILE` or `--bot-token-file FILE`. Without a terminal, or if `gramux serve` runs in one, it says what to do next.
 
-There are two ways to use a login that another app made:
+`gramux account list` shows each account's ID, how it signs in, its mode and which tokens can use it. It never shows the login itself. No agent can use a new account until you give it access.
+
+## Use the login of another app
+
+Gramux can use a login that Telegram Desktop or another program made. There are two ways:
 
 | | Use it in place | Import it (copy) |
 |---|---|---|
@@ -66,42 +55,28 @@ There are two ways to use a login that another app made:
 
 Whoever has such a file has the whole Telegram account, so Gramux refuses a session or passcode file that others can read (`chmod 600 FILE`). It only warns about one that an account already uses.
 
-An external session and an imported copy both reuse an existing authorization. Avoid running two clients with that authorization at once. QR login creates a separate authorization. To import a copy, stop the service first and choose one source for a managed account.
+Both ways share one login with the other app. Don't run both at the same time: Telegram can end the login for both. A QR code or phone number gives Gramux a login of its own, without this problem.
+
+For Telegram Desktop, `--tdata-account` picks the account, starting at 0, and `--passcode-file` names a file with the passcode if you set one.
+
+To import, stop Gramux first and name one source:
 
 ```sh
 gramux import --account main --session-file /private/session.txt
 gramux import --account main --tdata /path/to/tdata --tdata-account 0
 ```
 
-Import writes a local session plus an adjacent `.imported` marker. Keep them together. Replacing an existing session needs `--force`, which also [clears what the account left](#give-an-account-to-another-telegram-user). Pass `--tenant` if the same account ID exists in several tenants.
+The import writes a session file and a small `.imported` file beside it. Keep them together. Replacing an existing session needs `--force`, which also [clears what the account left](#give-an-account-to-another-telegram-user). Add `--tenant` if several tenants (groups of accounts) have an account with this ID.
 
-## Give an account to another Telegram user
+## Sign out
 
-Gramux remembers which Telegram user first signed in to each account. Approvals, research jobs and caches go by the account's name, so a session, login or bot token of someone else is refused with `other_user`, and the session that was there stays. A login that is refused is signed out again.
+```sh
+gramux logout work
+```
 
-Stop Gramux before switching an account to a different Telegram user. Then it depends on how the new user signs in:
+This ends the login at Telegram and keeps the account, its accesses and its data here. `gramux login work` signs in again. Gramux has to run for it.
 
-- **Imported session.** Supply the source even if an earlier import was refused.
-
-  ```sh
-  gramux import --force --account main --session-file /private/session.txt
-  ```
-
-- **QR login or a new bot token.** Omit the source. Gramux sets the saved session aside.
-
-  ```sh
-  gramux import --force --account main
-  ```
-
-  Then start Gramux and run `gramux login main`. For a bot, put the new token in its `bot_token_file` first and pair it afterwards.
-
-Either one:
-
-- **clears** the account's pending approvals, its research jobs and results, its chat list and other caches, and a bot's pairing with its owner. The output says how much. If the account never connected, Gramux does not know who it was. What is kept by Telegram user, such as the chat list, then stays, and the output says so; the new user does not see it.
-- **sets the old session aside** as `ACCOUNT.session.old-DATE-TIME` beside it, readable only by you. Its authorization stays open at Telegram. If nobody needs it, end it in Telegram under Settings, Devices, and delete the file. To go back, stop the service, run the command again, and rename the file to `ACCOUNT.session`, with its `.imported` file if it has one.
-- **keeps** the journal of sends, the audit log, and the files in `FILES/TENANT/ACCOUNT`. Downloads and exports of the old user can no longer be sent by an agent. What you put into `owner/` can, also as the new user, so move it away if it should not.
-
-The clearing comes before the new session is written, so if the command is cut off, run it again.
+Gramux only signs out a login that it made itself. A login from Telegram Desktop, a session string or an import also belongs to the app it came from, so end that one in Telegram under Settings, Devices. The same goes for logins made by a Gramux that had no `gramux logout` yet, because it kept no note of them.
 
 ## When a login ends
 
@@ -125,27 +100,6 @@ How to sign in again depends on where the login came from:
 
 The two used in place need no restart: Gramux sees the new login at the next call. Without a new one it tries the old login again once an hour. Telegram often says only that a login is no longer valid, not why; Gramux then says just that.
 
-## Connection modes
-
-Sessions used in place and imported ones default to light mode, and QR logins to normal. Override this per account with `"mode":"normal"` or `"mode":"light"`. Finish QR login in normal mode before switching it to light.
-
-- **Normal mode** follows updates while connected. It connects on demand and disconnects after 20 idle minutes by default. Set `"connection":{"idle_minutes":0}` to stay connected.
-- **Light mode** skips update synchronization:
-  - The chat list covers recent dialogs and may be partial.
-  - Waits poll on demand at intervals of one, two and four seconds, then every five.
-  - The account-wide `wait_all` needs normal mode.
-  - A light connection normally lasts up to five minutes after the last MCP call, with a 20-second grace period after an explicit session close.
-
-## Add an account
-
-```sh
-gramux account add work
-```
-
-It asks how to sign in. If Gramux runs in the background, it then restarts it and signs you in. To answer in the command, add `--qr`, `--phone`, `--tdata FOLDER`, `--session-file FILE` or `--bot-token-file FILE`. Without a terminal, or if `gramux serve` runs in one, it says what to do next.
-
-`gramux account list` shows IDs, how each account is authorized, its mode and which tokens can use it. It never shows session material. A new account is usable by no agent until you grant access to it.
-
 ## Remove an account
 
 Preview the paths and accesses that will change, then remove it. The background service is stopped for this and started again. A `gramux serve` in a terminal you stop yourself.
@@ -161,17 +115,67 @@ Gramux ends pending approvals and clears the account's jobs, bot pairing and cac
 
 The command saves a backup of the configuration and writes the new configuration last. If interrupted, repeat the command. The audit log and journal of sends follow their retention rules. Files in `owner/`, `.old-` session copies, bot token files and authorizations used in place (`tdata` or `string_file`) stay where they are.
 
-**The login stays open at Telegram**, unless you add `--sign-out`. Gramux then signs the account out first, and removes nothing if Telegram doesn't confirm it. This needs the background service. Otherwise end the login under Settings, Devices. A bot's login ends when you revoke its token with @BotFather.
+**The login stays open at Telegram**, unless you add `--sign-out`. Gramux then signs the account out first, and removes nothing if Telegram doesn't confirm it. This needs the background service. If you run `gramux serve` in a terminal, run `gramux logout work` first, then stop Gramux and remove the account. You can also end the login under Settings, Devices. A bot's login ends when you revoke its token with @BotFather.
 
-## Sign out
+## Give an account to another Telegram user
+
+Gramux remembers which Telegram user first signed in to each account. Approvals, research jobs and caches go by the account's name, so a session, login or bot token of someone else is refused with `other_user`, and the session that was there stays. A login that is refused is signed out again.
+
+Stop Gramux before switching an account to a different Telegram user. Then it depends on how the new user signs in:
+
+- **With a session of another app.** Name the source, even if an earlier import was refused.
+
+  ```sh
+  gramux import --force --account main --session-file /private/session.txt
+  ```
+
+- **With a QR code, a phone number or a new bot token.** Name no source. Gramux sets the saved session aside.
+
+  ```sh
+  gramux import --force --account main
+  ```
+
+  Then start Gramux and run `gramux login main`. For a bot, put the new token in its `bot_token_file` first and pair it afterwards.
+
+Both commands do this:
+
+- **clears** the account's pending approvals, its research jobs and results, its chat list and other caches, and a bot's pairing with its owner. The output says how much. If the account never connected, Gramux doesn't know who it was. The chat list and other things kept for that user then stay, and the output says so. The new user doesn't see them.
+- **sets the old session aside** as `ACCOUNT.session.old-DATE-TIME` beside it, readable only by you. That login stays open at Telegram. If nobody needs it, end it in Telegram under Settings, Devices, and delete the file. To go back, stop the service, run the command again, and rename the file to `ACCOUNT.session`, with its `.imported` file if it has one.
+- **keeps** the journal of sends, the audit log, and the files in `FILES/TENANT/ACCOUNT`. Downloads and exports of the old user can no longer be sent by an agent. What you put into `owner/` can, also as the new user, so move it away if it should not.
+
+The clearing comes before the new session is written, so if the command is cut off, run it again.
+
+## Connection modes
+
+In normal mode Gramux gets every new message while it is connected. In light mode it asks Telegram only when an agent does. Logins with a QR code or phone number start in normal mode, and logins of another app in light mode. To change it, set `"mode": "normal"` or `"mode": "light"` on the account in the configuration. Sign in with the QR code before you switch to light mode.
+
+- **Normal mode** connects when it is needed and disconnects after 20 idle minutes by default. Set `"connection": {"idle_minutes": 0}` to stay connected.
+- **Light mode** has these limits:
+  - The chat list has only recent chats and may be incomplete.
+  - While an agent waits for a message, Gramux asks Telegram after one, two and four seconds, then every five.
+  - The account-wide `wait_all` needs normal mode.
+  - A light connection normally lasts up to five minutes after the last MCP call, with a 20-second grace period after an explicit session close.
+
+## Scripted setup
+
+Without questions, for a script. Use **one** of these, with your own chat ID and paths:
 
 ```sh
-gramux logout work
+gramux setup --non-interactive --live --account main --qr --chats user:123456
+gramux setup --non-interactive --live --account desk --tdata ~/Library/Application\ Support/Telegram\ Desktop/tdata --tdata-account 0 --chats user:123456
+gramux setup --non-interactive --live --account work --session-file ~/private/work.session --chats user:123456
 ```
 
-This ends the login at Telegram and keeps the account, its accesses and its data here. `gramux login work` signs in again. Gramux has to run for it.
+## Use another configuration
 
-Gramux only signs out a login that it made itself. A login from Telegram Desktop, a session string or an import also belongs to the app it came from, so end that one in Telegram under Settings, Devices. The same goes for logins made by a Gramux that had no `gramux logout` yet, because it kept no note of them.
+A second installation needs a folder of its own for its configuration, database and tokens. Set the path in every terminal that you use for it:
+
+```sh
+export GRAMUX_CONFIG="$HOME/.config/gramux/live/config.json"
+gramux setup --live
+```
+
+If the file exists already, `gramux setup` lets you choose one of its accounts, the chats and a client, and shows the changes before it writes them. Restart Gramux afterwards.
 
 ## Add a bot account
 
