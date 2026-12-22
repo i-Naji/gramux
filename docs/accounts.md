@@ -171,7 +171,7 @@ gramux logout work
 
 This ends the login at Telegram and keeps the account, its accesses and its data here. `gramux login work` signs in again. Gramux has to run for it.
 
-Gramux only signs out a login that it made itself. A login from Telegram Desktop, a session string or an import also belongs to the app it came from, so end that one in Telegram under Settings, Devices. The same goes for logins made before version 1.0, because Gramux kept no note of them.
+Gramux only signs out a login that it made itself. A login from Telegram Desktop, a session string or an import also belongs to the app it came from, so end that one in Telegram under Settings, Devices. The same goes for logins made by a Gramux that had no `gramux logout` yet, because it kept no note of them.
 
 ## Add a bot account
 

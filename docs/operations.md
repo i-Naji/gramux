@@ -39,9 +39,19 @@ Doctor reports `ok`, `warn`, `fail`, `unavailable`, `unauthorized` or `skipped`.
 
 ## Upgrading
 
-Make a [backup](#backup-and-restore), stop the service, replace the binary, and start the new one. This first public build uses one database schema and leaves a database of any other version unchanged.
+1. Make a [backup](#backup-and-restore).
+2. Replace the program: `brew upgrade gramux`, or run the [install command](../README.md#install) again.
+3. Restart Gramux: `gramux service restart`, or stop `gramux serve` and start it again. Agents reconnect by themselves or need a new session.
+4. Run `gramux doctor`.
 
+Use new settings only after the restart. A running older version doesn't know them.
 
+**Going back.** An older version doesn't start with settings that it doesn't know. The database is the same as in 0.1.1, and Gramux leaves a database of any other schema unchanged. To go back to 0.1.1:
+
+1. Run `gramux service uninstall`: 0.1.1 has no background service.
+2. Put the old program back, and as `config.json` a copy from before the update. Every command that changes the configuration saves the previous one as `config.json.bak-DATE-TIME`.
+3. Look through its accesses. One that you revoked later works again if its token file is still somewhere, and 0.1.1 has no blocks.
+4. Set `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` in the terminal and run `gramux serve`.
 
 ## Reload permissions
 

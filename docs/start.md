@@ -25,7 +25,7 @@ gramux setup --client claude
 Press Enter to take the suggested answer, except here:
 
 - **api_id** and **api_hash:** paste them from the page. The hash isn't shown as you type.
-- **Chats to read:** type `me`. That is your Saved Messages, a safe place to begin.
+- **Chats to read:** type `me`. That is your Saved Messages. The agent can then read all of them, so if you keep private things there, name another chat.
 - **Write these changes:** answer `y`.
 - **Run Gramux in the background, now and at every login:** press Enter. It keeps running when you close the terminal.
 

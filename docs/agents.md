@@ -22,7 +22,7 @@ Each agent has a named access with its own token. The token is in a private file
 
 `gramux access list` shows every access in a line, and `gramux access show helper` all of one, also whether the running service uses it.
 
-These commands change one thing and keep the rest: the expiry, limits and approvals. Each prints the access before and after and takes effect at once. If the running service couldn't be told, the command fails; run it again. `--dry-run` shows the change and writes nothing. Every change first saves the old configuration as `config.json.bak-DATE-TIME`.
+These commands change one thing and keep the rest: the expiry, limits and approvals. Each prints the access before and after and takes effect at once. If the running service couldn't be told, the command fails; run it again, or restart Gramux. After `renew`, only restart: a second `renew` adds the time twice. `--dry-run` shows the change and writes nothing. Every change first saves the old configuration as `config.json.bak-DATE-TIME`.
 
 ### Name chats
 
