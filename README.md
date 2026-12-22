@@ -1,52 +1,21 @@
 # Gramux
 
-Gramux lets an AI agent read and use your Telegram, within limits you set. It works with Claude Code, Codex, Cursor and other MCP clients.
+[![Release](https://img.shields.io/github/v/release/i-Naji/gramux)](https://github.com/i-Naji/gramux/releases/latest)
+[![CI](https://github.com/i-Naji/gramux/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/i-Naji/gramux/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/github/license/i-Naji/gramux)](LICENSE)
 
-> **You:** What did I miss in the climbing group since yesterday?
->
-> **Agent:** 34 messages. Sara moved Saturday's trip to 8:00 and asked twice who has a second rope. You haven't answered her. The messages are still unread.
+Gramux connects Claude Code, Codex, Cursor and other MCP clients to your Telegram. You choose which chats each agent may read and write to, and you can have it ask you before it sends anything. Your Telegram login stays on your computer.
 
-## How it works
+![An agent sums up a group chat, saves a file and sends another one after the person approves it in Telegram. It is refused a chat that isn't allowed.](https://vhs.charm.sh/vhs-22ur5W4liZCr8535xTytHn.gif)
 
-```text
- Claude Code, Codex, Cursor        Gramux, on your computer            Telegram
- ┌────────────────────────┐        ┌─────────────────────────┐        ┌───────────┐
- │ asks to read or send   │ ─────> │ checks what this agent  │ ─────> │ your      │
- │ has only its own token │ <───── │ may do, holds the login │ <───── │ account   │
- └────────────────────────┘        └─────────────────────────┘        └───────────┘
-```
+## What you can ask
 
-1. You sign in once, with a QR code or your phone number. Telegram then lists Gramux under Settings → Devices, as it does Telegram on another computer.
-2. You give each agent an access: the chats it may read, the chats it may write to, and a token of its own. The agent never gets your Telegram login.
-3. When an agent asks for messages, Gramux checks its access, fetches them from Telegram and passes them on. It refuses anything outside the access.
+- "What did I miss in the climbing club since yesterday?"
+- "Find the message where Sara sent the address."
+- "Draft a reply to Tom, but don't send it."
+- "Save the PDF from the last message."
 
-Your login, the accesses, your chat list and the log of what agents changed are in `~/.config/gramux/` on your computer. Protect that folder like a password. Agents on the same computer talk to Gramux directly, without a server in between.
-
-Gramux doesn't save the chats that an agent reads. It saves research results and downloaded files for 30 days, and messages that your bots receive for 90. You can [change that](docs/operations.md#retention). See [what stays on disk](docs/operations.md#what-stays-on-disk) for the full list.
-
-If the agent uses a cloud model, what it reads goes to the company that runs that model, like anything else you show it.
-
-## What you control
-
-An agent can't read or write in any chat until you allow it. Allow single chats, or allow all and block some:
-
-| I want the agent to | I type |
-|---|---|
-| Read one more chat | `gramux access allow claude read user:123` |
-| Read every chat except one | `gramux access block claude @boss`<br>`gramux access allow claude read all` |
-| Write to a chat | `gramux access allow claude send user:123` |
-| Lose its access | `gramux access revoke claude` |
-
-`gramux access show claude` shows what it can do now. [Agents and permissions](docs/permissions.md) has the rest.
-
-- Reading leaves messages unread.
-- Sending needs its own permission. You can also have sends, edits and deletions wait until you approve them on your phone.
-- Every write and every refused call is logged, without the message text.
-- An agent that can list chats sees all of them, blocked ones too: names, usernames, unread counts and last activity, but no messages.
-
-Gramux can't protect you from a program that runs as you: such a program can read the token files and change the configuration.
-
-With a bot of your own, an agent can ask you a question on Telegram, and you can answer the permission prompts of Claude Code and Codex there. See [your own bot](docs/owner-bot.md).
+The agent can do this only in the chats you allow. You decide separately whether it may save files or send messages.
 
 ## Install
 
@@ -109,6 +78,50 @@ gramux mcp add codex
 ```
 
 `gramux mcp add manual --access NAME` prints the settings for other clients.
+
+`gramux setup` also offers an optional [skill](docs/permissions.md#the-skill), a short guide that helps Claude Code and Codex use Telegram well.
+
+## How it works
+
+```text
+ Claude Code, Codex, Cursor        Gramux, on your computer            Telegram
+ ┌────────────────────────┐        ┌─────────────────────────┐        ┌───────────┐
+ │ asks to read or send   │ ─────> │ checks what this agent  │ ─────> │ your      │
+ │ has only its own token │ <───── │ may do, holds the login │ <───── │ account   │
+ └────────────────────────┘        └─────────────────────────┘        └───────────┘
+```
+
+1. You sign in once, with a QR code or your phone number. Telegram then lists Gramux under Settings → Devices, as it does Telegram on another computer.
+2. You give each agent an access: the chats it may read, the chats it may write to, and a token of its own. The agent never gets your Telegram login.
+3. When an agent asks for messages, Gramux checks its access, fetches them from Telegram and passes them on. It refuses anything outside the access.
+
+Your login, the accesses, your chat list and the log of what agents changed are in `~/.config/gramux/` on your computer. Protect that folder like a password. Agents on the same computer talk to Gramux directly, without a server in between.
+
+Gramux doesn't save the chats that an agent reads. It saves research results and downloaded files for 30 days, and messages that your bots receive for 90. You can [change that](docs/operations.md#retention). See [what stays on disk](docs/operations.md#what-stays-on-disk) for the full list.
+
+If the agent uses a cloud model, what it reads goes to the company that runs that model, like anything else you show it.
+
+## What you control
+
+An agent can't read or write in any chat until you allow it. Allow single chats, or allow all and block some:
+
+| I want the agent to | I type |
+|---|---|
+| Read one more chat | `gramux access allow claude read user:123` |
+| Read every chat except one | `gramux access block claude @boss`<br>`gramux access allow claude read all` |
+| Write to a chat | `gramux access allow claude send user:123` |
+| Lose its access | `gramux access revoke claude` |
+
+`gramux access show claude` shows what it can do now. [Agents and permissions](docs/permissions.md) has the rest.
+
+- Reading leaves messages unread.
+- Sending needs its own permission. You can also have sends, edits and deletions wait until you approve them on your phone.
+- Every write and every refused call is logged, without the message text.
+- An agent that can list chats sees all of them, blocked ones too: names, usernames, unread counts and last activity, but no messages.
+
+Gramux can't protect you from a program that runs as you: such a program can read the token files and change the configuration.
+
+With a bot of your own, an agent can ask you a question on Telegram, and you can answer the permission prompts of Claude Code and Codex there. See [your own bot](docs/owner-bot.md).
 
 ## Disconnect
 
