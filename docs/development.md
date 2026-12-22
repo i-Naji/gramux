@@ -84,8 +84,9 @@ Other command tests need permission to bind a local TCP listener.
 
 A pushed tag such as `v0.1.0` starts the [release workflow](../.github/workflows/release.yml). It runs the checks, builds the archives with [GoReleaser](../.goreleaser.yaml), adds checksums, SBOMs and a build attestation, and publishes the release with the notes for that version from the [changelog](../CHANGELOG.md).
 
-1. Add a section for the version to `CHANGELOG.md`, change the version in the README's install commands, and push to `main`.
+1. Add a section for the version to `CHANGELOG.md` and push to `main`.
 2. Wait for CI to pass.
 3. `git tag -a v0.1.0 -m "Gramux 0.1.0"` and `git push origin v0.1.0`.
+4. When the release is out, put the new `url` and `sha256` in `Formula/gramux.rb` of [homebrew-tap](https://github.com/i-Naji/homebrew-tap).
 
 To try the packaging without publishing, install GoReleaser and Syft and run `make snapshot`. The archives are then in `dist/`.
